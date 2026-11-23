@@ -40,6 +40,67 @@ export async function listDatabase(kind: DatabaseKind, search: string, page: num
   return { success: true, kind, columns: columns[kind].map(key => ({ key, label: labels[key] })), rows, total: result.rows[0].total, page, pageSize };
 }
 
+export type DatabaseContactFilter = 'all' | 'email' | 'phone';
+
+export async function browseDatabaseUsers(search: string, contact: DatabaseContactFilter, page: number, pageSize: number) {
+  // The expressions are a fixed allowlist; search text is always a bound value.
+  const filters = {
+    all: "concat_ws(' ',u.id::text,u.full_name,u.email,u.phone_number) ILIKE $1",
+    email: "NULLIF(btrim(u.email),'') IS NOT NULL AND u.email ILIKE $1",
+    phone: "NULLIF(btrim(u.phone_number),'') IS NOT NULL AND u.phone_number ILIKE $1",
+  };
+  const filter = filters[contact];
+  const searchValue = '%' + search + '%';
+  const total = (await db.query(`SELECT count(*)::int AS total FROM users u WHERE ${filter}`, [searchValue])).rows[0].total;
+  const users = (await db.query(`SELECT u.id,u.full_name,u.email,u.phone_number,
+    (SELECT count(*)::int FROM homes h WHERE h.owner_id=u.id) AS homes,
+    (SELECT count(*)::int FROM devices d JOIN homes h ON h.id=d.home_id WHERE h.owner_id=u.id) AS devices
+    FROM users u WHERE ${filter} ORDER BY u.created_at DESC,u.id LIMIT $2 OFFSET $3`, [searchValue, pageSize, (page - 1) * pageSize])).rows;
+  return { success: true, users, total, page, pageSize };
+}
+
+async function requireDatabaseUser(userId: string) {
+  if (!(await db.query('SELECT 1 FROM users WHERE id=$1', [userId])).rowCount) throw new DatabaseAdminError('User not found.', 404);
+}
+
+async function requireOwnedDatabaseHome(userId: string, homeId: string) {
+  await requireDatabaseUser(userId);
+  if (!(await db.query('SELECT 1 FROM homes WHERE id=$1 AND owner_id=$2', [homeId, userId])).rowCount) throw new DatabaseAdminError('Owned home not found for this user.', 404);
+}
+
+export async function browseDatabaseHomes(userId: string) {
+  await requireDatabaseUser(userId);
+  const homes = (await db.query(`SELECT h.id,h.name,
+    (SELECT count(*)::int FROM rooms r WHERE r.home_id=h.id) AS rooms,
+    (SELECT count(*)::int FROM devices d WHERE d.home_id=h.id) AS devices
+    FROM homes h WHERE h.owner_id=$1 ORDER BY h.name,h.id`, [userId])).rows;
+  return { success: true, homes };
+}
+
+export async function browseDatabaseRooms(userId: string, homeId: string) {
+  await requireOwnedDatabaseHome(userId, homeId);
+  const rooms = (await db.query(`SELECT r.id,r.name,
+    (SELECT count(*)::int FROM devices d WHERE d.home_id=h.id AND d.room_id=r.id) AS devices
+    FROM rooms r JOIN homes h ON h.id=r.home_id WHERE h.id=$1 AND h.owner_id=$2 ORDER BY r.name,r.id`, [homeId, userId])).rows;
+  const unassignedDevices = (await db.query(`SELECT count(*)::int AS total FROM devices d JOIN homes h ON h.id=d.home_id
+    WHERE h.id=$1 AND h.owner_id=$2 AND d.room_id IS NULL`, [homeId, userId])).rows[0].total;
+  return { success: true, rooms, unassignedDevices };
+}
+
+export async function browseDatabaseDevices(userId: string, homeId: string, roomId: string, page: number, pageSize: number) {
+  await requireOwnedDatabaseHome(userId, homeId);
+  if (roomId !== 'all' && roomId !== 'unassigned' && !(await db.query('SELECT 1 FROM rooms WHERE id=$1 AND home_id=$2', [roomId, homeId])).rowCount) {
+    throw new DatabaseAdminError('Room not found in this home.', 404);
+  }
+  const scope = `FROM devices d JOIN homes h ON h.id=d.home_id LEFT JOIN rooms r ON r.id=d.room_id AND r.home_id=h.id
+    WHERE h.owner_id=$1 AND h.id=$2 AND ($3::text='all' OR ($3::text='unassigned' AND d.room_id IS NULL) OR d.room_id::text=lower($3))`;
+  const total = (await db.query(`SELECT count(*)::int AS total ${scope}`, [userId, homeId, roomId])).rows[0].total;
+  const devices = (await db.query(`SELECT d.id,d.device_id,d.custom_name,d.model_code,d.room_id,r.name AS room_name,d.firmware_version,
+    COALESCE(d.is_online AND d.last_seen_at>NOW()-INTERVAL '12 seconds',false) AS is_online,d.created_at
+    ${scope} ORDER BY d.created_at DESC,d.id LIMIT $4 OFFSET $5`, [userId, homeId, roomId, pageSize, (page - 1) * pageSize])).rows;
+  return { success: true, devices, total, page, pageSize };
+}
+
 async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string) {
   const targetFields = kind === 'users' ? 'id,full_name,email,phone_number,created_at' : kind === 'rooms' ? 'id,home_id,name,created_at' : 'id,home_id,room_id,device_id,custom_name,model_code,created_at';
   const record = (await client.query(`SELECT ${targetFields} FROM ${kind} WHERE id=$1`, [id])).rows[0];

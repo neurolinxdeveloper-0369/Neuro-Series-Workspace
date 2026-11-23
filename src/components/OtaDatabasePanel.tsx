@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { otaApi, OtaRequestError } from '../services/ota';
+import { OtaDatabaseBrowser } from './OtaDatabaseBrowser';
 import './OtaDatabasePanel.css';
 
 type RecordKind = 'users' | 'rooms' | 'devices';
@@ -91,6 +92,7 @@ function DeleteRecordDialog({ preview, onClose, onDeleted }: {
 }
 
 export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; onDeleted: () => void }) {
+  const [view, setView] = useState<'browse' | 'records'>('browse');
   const [kind, setKind] = useState<RecordKind>('users');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -107,6 +109,7 @@ export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; o
     if (!isActive) { previewRequest.current?.abort(); setPreview(undefined); setPreviewId(''); }
   }, [isActive]);
   useEffect(() => {
+    if (!isActive || view !== 'records') return;
     const controller = new AbortController();
     setLoading(true); setError(''); setData(undefined);
     const timer = setTimeout(() => {
@@ -120,14 +123,14 @@ export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; o
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [kind, query, page, pageSize, revision]);
+  }, [kind, query, page, pageSize, revision, isActive, view]);
   useEffect(() => () => previewRequest.current?.abort(), []);
-  const inspectDelete = async (record: DatabaseRow) => {
+  const inspectDelete = async (record: { id: string }, targetKind: RecordKind = kind) => {
     previewRequest.current?.abort();
     const controller = new AbortController(); previewRequest.current = controller;
     setPreviewId(record.id); setError(''); setNotice('');
     try {
-      const result = await otaApi.request<{ preview: DeletionPreview }>(`/ota/database/${kind}/${encodeURIComponent(record.id)}/preview`, {}, { signal: controller.signal });
+      const result = await otaApi.request<{ preview: DeletionPreview }>(`/ota/database/${targetKind}/${encodeURIComponent(record.id)}/preview`, {}, { signal: controller.signal });
       if (!controller.signal.aborted) setPreview(result.preview);
     } catch (failure) { if (!controller.signal.aborted) setError(errorMessage(failure)); }
     finally { if (!controller.signal.aborted) setPreviewId(''); }
@@ -135,14 +138,21 @@ export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; o
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return <section className="ota-card ota-db-panel" aria-labelledby="ota-database-heading">
-    <div className="ota-heading"><div><h2 id="ota-database-heading">Database</h2><p>Browse registered users, rooms and devices. Review a record’s impact before deleting it.</p></div>
-      <button type="button" disabled={loading || !!previewId} onClick={() => setRevision(value => value + 1)}>Refresh database</button></div>
+    <div className="ota-heading"><div><h2 id="ota-database-heading">Database</h2><p>Browse users, their owned homes and rooms. Review a record’s impact before deleting it.</p></div>
+      <button type="button" disabled={(view === 'records' && loading) || !!previewId} onClick={() => setRevision(value => value + 1)}>Refresh database</button></div>
+    <div className="ota-db-views" role="group" aria-label="Database browsing mode">
+      <button type="button" aria-pressed={view === 'browse'} disabled={!!previewId} onClick={() => { setView('browse'); setError(''); }}>Browse by user</button>
+      <button type="button" aria-pressed={view === 'records'} disabled={!!previewId} onClick={() => { setView('records'); setError(''); }}>All records</button>
+    </div>
+    {error && <p className="ota-error" role="alert">{error}</p>}
+    {notice && <p className="ota-notice" role="status">{notice}</p>}
+    <div hidden={view !== 'browse'} className="ota-tab-panel"><OtaDatabaseBrowser isActive={isActive && view === 'browse'} revision={revision} deletionBusy={!!previewId}
+      onReviewDelete={(targetKind, record) => void inspectDelete(record, targetKind)} /></div>
+    <div hidden={view !== 'records'} className="ota-tab-panel">
     <div className="ota-db-kinds" role="group" aria-label="Database record type">{kinds.map(item => <button key={item.id} type="button" aria-pressed={kind === item.id} disabled={!!previewId}
       onClick={() => { if (item.id !== kind) { setKind(item.id); setPage(1); setQuery(''); setNotice(''); } }}>{item.label}</button>)}</div>
     <div className="ota-db-search"><label>Search {kind}<input type="search" placeholder={`Search ${kind} by name or ID`} maxLength={160} value={query} disabled={!!previewId}
       onChange={event => { setQuery(event.target.value); setPage(1); }} /></label><label>Rows per page<select value={pageSize} disabled={!!previewId} onChange={event => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label></div>
-    {error && <p className="ota-error" role="alert">{error}</p>}
-    {notice && <p className="ota-notice" role="status">{notice}</p>}
     <div aria-busy={loading}>
       {loading ? <p role="status">Loading {kind}…</p> : data && <>
         <p className="ota-muted" role="status">{total.toLocaleString()} {kind} found{query ? ` for “${query}”` : ''}.</p>
@@ -153,6 +163,7 @@ export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; o
         <nav className="ota-db-pagination" aria-label="Database pages"><button type="button" disabled={page <= 1 || !!previewId} onClick={() => setPage(value => value - 1)}>Previous</button>
           <span>Page {page.toLocaleString()} of {pages.toLocaleString()}</span><button type="button" disabled={page >= pages || !!previewId} onClick={() => setPage(value => value + 1)}>Next</button></nav>
       </>}
+    </div>
     </div>
     {preview && <DeleteRecordDialog preview={preview} onClose={() => setPreview(undefined)} onDeleted={() => {
       setNotice(`Deleted ${preview.label}.`); setPreview(undefined); setRevision(value => value + 1); onDeleted();

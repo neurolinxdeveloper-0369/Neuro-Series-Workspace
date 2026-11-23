@@ -2,3 +2,5 @@
 
 /* The app shell locks body/root scrolling; this web portal owns its viewport. */
 .ota-page{height:100vh;height:100dvh;overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch}
+/* Administrative tables and the user/room browser use the available desktop width. */
+.ota-shell{max-width:1920px}.ota-page{padding-left:24px;padding-right:24px}@media(max-width:760px){.ota-page{padding-left:12px;padding-right:12px}}

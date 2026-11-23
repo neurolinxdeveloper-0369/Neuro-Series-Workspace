@@ -19,8 +19,22 @@ The API permits at most six code attempts per minute per API instance. It never 
 ## Database administration
 
 The **Database** tab uses the same OTA access-code session; no email or mobile login is required.
-It provides searchable, paginated views of **Users**, **Rooms** and **Devices** through allowlisted API queries.
+Its default **Browse by user** view lets an operator find a user by email or phone number, select one of their owned homes, then browse that home's rooms and devices.
+Homes shared with a user through membership are excluded from this hierarchy; selecting a user identifies the home owner, not every home that user can access in the app.
+The **All records** view preserves the searchable, paginated **Users**, **Rooms** and **Devices** tables.
+Both views use allowlisted API queries.
 It is not a SQL console and does not expose Wi-Fi passwords, verification codes, authentication identities, access-code hashes or firmware download capabilities.
+
+In **Browse by user**:
+
+1. Search for a user and select them from the user list. Contact filters narrow the user list; they do not grant or change access.
+2. Select the intended owned home. A user with multiple homes must be reviewed home by home; the selected home determines the room and device lists.
+3. Select **All rooms** to see every device in that home, a room to see its assigned devices, or **Unassigned devices** to see devices with no room.
+4. Use **Review deletion** for a user, room or device to open the existing confirmation flow. Home selection is for navigation; this portal does not add home deletion.
+
+A user with no owned homes has no home, room or device results in this view, even if they are a member of another person's home.
+An empty home can have no rooms or devices. A room with no devices shows an empty result, while unassigned devices remain available under their home.
+Changing the user or home clears dependent selections. Requests from an earlier selection are ignored so records from different users or homes are not mixed.
 
 Select **Review deletion** beside a record to load its deletion preview. Review the affected records and warnings, type the exact record ID shown, then confirm.
 The server verifies a short-lived, signed preview and rechecks its impact before committing the deletion; a changed record requires a fresh preview.
@@ -32,11 +46,19 @@ Keep this shared administration code restricted to trusted operators. Developmen
 
 Database API routes (all below `/neuro-series/api/ota`):
 
+- `GET /database/browse/users?search=&contact=all&page=1&pageSize=50`
+- `GET /database/browse/users/:userId/homes`
+- `GET /database/browse/users/:userId/homes/:homeId/rooms`
+- `GET /database/browse/users/:userId/homes/:homeId/devices?roomId=all&page=1&pageSize=50`
 - `GET /database/:kind?search=&page=1&pageSize=25`
 - `POST /database/:kind/:id/preview`
 - `DELETE /database/:kind/:id` with JSON `{ "confirmation": "<record UUID>", "previewToken": "<signed preview>" }`
 
 `:kind` is restricted to `users`, `rooms` or `devices`.
+User browsing accepts `contact=all`, `email` or `phone`. Email and phone filters include only users with that contact field and search only that field; `all` searches names, email addresses, phone numbers and user IDs.
+Device browsing accepts `roomId=all`, `unassigned` or a room UUID. A room UUID must belong to the selected owned home.
+The hierarchy rejects missing records or mismatched user/home/room combinations with 404, and malformed identifiers or query parameters with 400.
+User and device pages contain at most 50 records. Homes and rooms belong to the selected hierarchy and are not combined across users or homes.
 
 `OTA_PUBLIC_BASE_URL` defaults to `https://neurolinx.in/neuro-series/api/ota`.
 This address must be reachable by hardware, with TLS supported by the deployed firmware. Do not point it at a container-only hostname.
