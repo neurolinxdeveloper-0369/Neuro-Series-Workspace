@@ -3,13 +3,15 @@ import type { Device } from '../services/device';
 import type { Room } from '../services/home';
 import { getAssetUrl } from '../utils/assets';
 
-export function SmartHomeOverview({ rooms, devices, homeName, onExplore, onAssistant }: {
+export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onExplore, onAssistant }: {
   rooms: Room[]; devices: Device[]; homeName: string;
-  onExplore: () => void; onAssistant?: () => void;
+  onOpenDevices: () => void; onExplore: () => void; onAssistant?: () => void;
 }) {
   const online = devices.filter(device => device.is_online === true).length;
   return <div className="w-full max-w-sm shrink-0 space-y-4 sm:max-w-md md:max-w-2xl lg:max-w-5xl">
     <section aria-label="Smart Home overview" className="relative isolate overflow-hidden rounded-[28px] border border-white bg-sky-100 shadow-sm">
+      <button type="button" onClick={onOpenDevices} aria-label="Open all devices"
+        className="absolute inset-0 z-10 w-full cursor-pointer rounded-[28px] bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-sky-700" />
       <img src={getAssetUrl('Rooms%20Images/Smart%20Home.png')} alt="" className="pointer-events-none absolute inset-y-0 right-0 -z-20 h-full w-[85%] object-cover object-right" />
       <div aria-hidden="true" className="absolute inset-0 -z-10" style={{ background: 'linear-gradient(90deg, #e9f8ff 0%, #e9f8fff2 25%, #e9f8ffb3 50%, transparent 85%)' }} />
       <div className="flex min-h-48 w-[70%] flex-col items-start justify-center gap-2 p-5 sm:min-h-56 sm:p-6">
@@ -21,6 +23,7 @@ export function SmartHomeOverview({ rooms, devices, homeName, onExplore, onAssis
           <div className="rounded-full bg-lime-100 px-2 py-0.5 text-lime-800"><dt className="sr-only">Online devices</dt><dd>{online} online</dd></div>
         </dl>
       </div>
+      <span aria-hidden="true" className="pointer-events-none absolute bottom-4 right-4 grid size-9 place-items-center rounded-full bg-white/90 text-sky-600 shadow-sm"><ArrowRight className="size-5" /></span>
     </section>
     <section aria-label="Explore devices">
       <header className="mb-2 flex items-center justify-between gap-2 px-1">

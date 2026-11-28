@@ -41,7 +41,7 @@ test('owner can invite, grant access to one home, and revoke membership', {
   const addresses = [];
   try {
     const suffix = randomBytes(8).toString('hex');
-    addresses.push(...['owner', 'member', 'other'].map(role => role + '-' + suffix + '@example.test'));
+    addresses.push(...['owner', 'member', 'other', 'viewer', 'controller', 'claimant-one', 'claimant-two', 'expired'].map(role => role + '-' + suffix + '@example.test'));
     const users = await db.query(
       "INSERT INTO users (email, full_name) SELECT email, email FROM unnest($1::text[]) AS email RETURNING id",
       [addresses]
@@ -177,6 +177,103 @@ test('owner can invite, grant access to one home, and revoke membership', {
     const observed = (await (await request(owner, '/devices/' + panel.deviceId + '/activity')).json()).entries;
     assert.equal(observed[0].outcome, 'observed');
     assert.ok(observed[0].observed_at);
+
+    const [, , , viewer, controller, claimantOne, claimantTwo, expiredMember] = ids;
+    const createLink = async role => {
+      const response = await request(owner, '/homes/' + sharedHome + '/invitations', 'POST', {
+        access: { role, roomIds: null, deviceIds: null },
+      });
+      assert.equal(response.status, 201);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return response.json();
+    };
+    const membership = async userId => (await db.query(
+      'SELECT role,room_ids,device_ids FROM home_members WHERE home_id=$1 AND user_id=$2', [sharedHome, userId]
+    )).rows[0];
+
+    await context.test('a view-only link keeps its stored grant despite recipient permission changes', async () => {
+      const invite = await createLink('view');
+      assert.ok(new Date(invite.expiresAt).getTime() > Date.now());
+      assert.equal((await request(owner, '/homes/join', 'POST', { code: invite.code })).status, 400);
+      assert.equal((await request(viewer, '/homes/join', 'POST', {
+        code: invite.code, role: 'control', access: { role: 'control', roomIds: null, deviceIds: null },
+      })).status, 200);
+      assert.deepEqual(await membership(viewer), { role: 'view', room_ids: null, device_ids: null });
+      const visible = (await (await request(viewer, '/devices/home/' + sharedHome)).json()).devices;
+      assert.ok(visible.length >= 2);
+      assert.ok(visible.every(device => device.can_control === false));
+      assert.equal((await request(viewer, '/devices/' + panel.deviceId)).status, 200);
+      const before = publish.mock.calls.length;
+      assert.equal((await request(viewer, '/devices/' + panel.deviceId + '/action', 'POST', { action: 'on', channel: 1 })).status, 404);
+      assert.equal(publish.mock.calls.length, before);
+      assert.equal((await request(other, '/homes/join', 'POST', { code: invite.code })).status, 400);
+      assert.equal(await membership(other), undefined);
+    });
+
+    await context.test('full access controls devices without receiving home ownership or sharing rights', async () => {
+      const invite = await createLink('control');
+      assert.equal((await request(controller, '/homes/join', 'POST', {
+        code: invite.code, role: 'view', access: { role: 'view', roomIds: [], deviceIds: [] },
+      })).status, 200);
+      assert.deepEqual(await membership(controller), { role: 'control', room_ids: null, device_ids: null });
+      const visible = (await (await request(controller, '/devices/home/' + sharedHome)).json()).devices;
+      assert.ok(visible.length >= 2);
+      assert.ok(visible.every(device => device.can_control === true));
+      await deviceService.handleTelemetryUpdate(panel.deviceId, { switches: { '1': true } });
+      const before = publish.mock.calls.length;
+      assert.equal((await request(controller, '/devices/' + panel.deviceId + '/action', 'POST', { action: 'off', channel: 1 })).status, 200);
+      assert.equal(publish.mock.calls.length, before + 1);
+      assert.deepEqual(publish.mock.calls.at(-1).arguments, [panel.deviceId, 1, false]);
+
+      for (const userId of [viewer, controller]) {
+        for (const [path, method, body] of [
+          ['/homes/' + sharedHome + '/invitations', 'POST', { access: { role: 'control', roomIds: null, deviceIds: null } }],
+          ['/homes/' + sharedHome + '/invitations', 'GET'],
+          ['/homes/' + sharedHome + '/invitations/' + invite.id, 'DELETE'],
+          ['/homes/' + sharedHome + '/members', 'GET'],
+          ['/homes/' + sharedHome + '/members/' + userId, 'PATCH', { role: 'control', roomIds: null, deviceIds: null }],
+          ['/homes/' + sharedHome + '/members/' + member, 'DELETE'],
+          ['/homes/' + sharedHome + '/wifi', 'GET'],
+          ['/homes/' + sharedHome, 'PUT', { name: 'Not permitted' }],
+          ['/homes/' + sharedHome, 'DELETE'],
+          ['/homes/' + sharedHome + '/rooms', 'POST', { name: 'Not permitted' }],
+          ['/devices/' + panel.deviceId, 'PATCH', { name: 'Not permitted', roomId: room.id }],
+          ['/devices/' + panel.deviceId, 'DELETE'],
+          ['/devices/' + panel.deviceId + '/switches/config', 'POST', { configs: [] }],
+        ]) {
+          assert.equal((await request(userId, path, method, body)).status, 404, method + ' ' + path);
+        }
+        assert.equal((await request(userId, '/devices/home/' + privateHome)).status, 404);
+      }
+      assert.equal((await request(owner, '/homes/' + sharedHome + '/members')).status, 200);
+      assert.equal((await request(owner, '/homes/' + sharedHome + '/invitations', 'POST', { access: { role: 'owner' } })).status, 400);
+      assert.equal((await request(owner, '/homes/' + sharedHome + '/members/' + controller, 'DELETE')).status, 200);
+      assert.equal((await request(controller, '/devices/home/' + sharedHome)).status, 404);
+      assert.equal((await request(controller, '/devices/' + panel.deviceId + '/action', 'POST', { action: 'on', channel: 1 })).status, 404);
+      assert.equal(publish.mock.calls.length, before + 1);
+    });
+
+    await context.test('links expire, can be revoked, and can be claimed by only one recipient', async () => {
+      const expired = await createLink('view');
+      await db.query("UPDATE home_invitations SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1", [expired.id]);
+      assert.equal((await request(expiredMember, '/homes/join', 'POST', { code: expired.code })).status, 400);
+      assert.equal(await membership(expiredMember), undefined);
+      const revoked = await createLink('control');
+      assert.equal((await request(owner, '/homes/' + sharedHome + '/invitations/' + revoked.id, 'DELETE')).status, 200);
+      assert.equal((await request(expiredMember, '/homes/join', 'POST', { code: revoked.code })).status, 400);
+      assert.equal(await membership(expiredMember), undefined);
+
+      const singleUse = await createLink('view');
+      const claims = await Promise.all([claimantOne, claimantTwo].map(userId => request(userId, '/homes/join', 'POST', { code: singleUse.code })));
+      assert.deepEqual(claims.map(response => response.status).sort(), [200, 400]);
+      const winner = [claimantOne, claimantTwo][claims.findIndex(response => response.status === 200)];
+      const loser = winner === claimantOne ? claimantTwo : claimantOne;
+      assert.deepEqual(await membership(winner), { role: 'view', room_ids: null, device_ids: null });
+      assert.equal(await membership(loser), undefined);
+      assert.equal((await request(owner, '/homes/' + sharedHome + '/members/' + winner, 'DELETE')).status, 200);
+      assert.equal((await request(winner, '/devices/home/' + sharedHome)).status, 404);
+      assert.equal((await request(loser, '/homes/join', 'POST', { code: singleUse.code })).status, 400);
+    });
 
     const meter = await deviceService.provisionDevice({
       homeId: sharedHome, roomId: room.id, deviceId: 'energy-' + suffix, modelCode: 'EM1',

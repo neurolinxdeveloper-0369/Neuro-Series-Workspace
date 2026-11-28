@@ -1,5 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { CheckCircle2, Link, LoaderCircle, QrCode, UserRoundPlus, X } from 'lucide-react';
 import { homeApi } from '../services/home';
+import { buildHomeInvitationUrl, parseHomeInvitationCode } from '../utils/homeInvitation';
+import { HomeInviteQrScanner } from './HomeInviteQrScanner';
 
 export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
   initialCode: string;
@@ -7,46 +10,126 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
   onClose: () => void;
 }) {
   const [input, setInput] = useState(initialCode);
+  const [mode, setMode] = useState<'scan' | 'paste'>(initialCode ? 'paste' : 'scan');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [joinedHomeId, setJoinedHomeId] = useState<string | null>(null);
+  const joinedRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const previousFocus = document.activeElement;
+    return () => {
+      mountedRef.current = false;
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (joinedHomeId) return;
+    const focus = mode === 'paste' ? inputRef.current : formRef.current?.querySelector<HTMLElement>('[data-scan-start]');
+    focus?.focus();
+  }, [mode, joinedHomeId]);
+
+  function changeMode(next: 'scan' | 'paste') {
+    if (busyRef.current || joinedRef.current) return;
+    setError('');
+    setNotice('');
+    setMode(next);
+  }
+
+  function keyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if (event.key === 'Escape' && !busyRef.current) { event.preventDefault(); onClose(); return; }
+    if (event.key !== 'Tab') return;
+    const items = Array.from(formRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled), [tabindex="0"]') ?? []);
+    const first = items[0]; const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }
 
   async function join(event: FormEvent) {
     event.preventDefault();
-    const value = input.trim();
-    let code = value;
-    try { code = new URLSearchParams(new URL(value).hash.slice(1)).get('invite') ?? ''; } catch {}
-    if (!/^[A-Za-z0-9_-]{32}$/.test(code)) {
-      setError('Paste a valid invitation link or app invite code.');
+    if (busyRef.current) return;
+    const code = parseHomeInvitationCode(input);
+    if (!joinedRef.current && !code) {
+      setError('Paste a valid Neurolinx invitation link or 32-character invite code.');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
+    setMode('paste');
     setError('');
+    setNotice('');
     try {
-      const id = await homeApi.joinLocation(code);
-      await onJoined(id);
-    } catch {
-      setError('Could not join. The invitation may have expired, already been used, or belong to a different account.');
+      if (!joinedRef.current) {
+        try {
+          const id = await homeApi.joinLocation(code!);
+          joinedRef.current = id;
+          if (mountedRef.current) setJoinedHomeId(id);
+        } catch {
+          if (mountedRef.current) setError('Could not join this home. Check your connection. The invitation may have expired, already been used, or belong to a different account.');
+          return;
+        }
+      }
+      // Redemption succeeded. A refresh retry must never consume the invitation again.
+      if (!mountedRef.current) return;
+      try { await onJoined(joinedRef.current!); }
+      catch {
+        if (mountedRef.current) setError('You joined this home, but its details could not be loaded. Tap Try loading home to retry.');
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-300/55 p-4" role="dialog" aria-modal="true" aria-labelledby="join-title">
-      <form onSubmit={join} className="w-full max-w-md space-y-4 rounded-3xl bg-white p-5 text-slate-900 sm:p-6">
-        <h2 id="join-title" className="text-lg font-bold">Join a location</h2>
-        <label className="grid gap-1.5 text-sm font-medium">
-          Invitation link or code
-          <input value={input} onChange={event => setInput(event.target.value)} required autoFocus
-            className="min-h-11 rounded-xl border border-slate-300 px-3 text-base" />
-        </label>
-        {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
-        <div className="flex gap-3">
-          <button type="button" onClick={onClose} className="min-h-11 rounded-xl bg-slate-100 px-4 text-sm font-semibold">Cancel</button>
-          <button type="submit" disabled={busy} className="min-h-11 rounded-xl bg-sky-700 px-4 text-sm font-semibold text-white disabled:opacity-50">
-            {busy ? 'Joining?' : 'Join location'}
-          </button>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-900/35 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="join-title" aria-describedby="join-description">
+      <form ref={formRef} onSubmit={join} onKeyDown={keyDown} className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-[28px] bg-white text-slate-900 shadow-xl">
+        <header className="flex shrink-0 items-start gap-3 border-b border-sky-50 p-5 pb-4 sm:px-6">
+          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-sky-50 text-sky-600"><UserRoundPlus size={23} /></span>
+          <div className="min-w-0 flex-1"><h2 id="join-title" className="text-xl font-bold">Join a home</h2><p id="join-description" className="mt-1 text-sm leading-relaxed text-slate-500">Scan an invitation QR code or paste a link to get started.</p></div>
+          <button type="button" onClick={onClose} disabled={busy} aria-label="Close join home" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-50 text-slate-500 disabled:opacity-40"><X size={20} /></button>
+        </header>
+        <div className="space-y-4 overflow-y-auto p-5 sm:px-6">
+          {joinedHomeId ? (
+            <div className="rounded-2xl border border-sky-100 bg-sky-50 p-5 text-center">
+              <CheckCircle2 size={36} className="mx-auto text-sky-600" />
+              <h3 className="mt-3 font-bold">You joined this home</h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">{busy ? 'Loading your home details…' : 'Your access is saved. Load the home to continue.'}</p>
+            </div>
+          ) : <>
+            <div role="group" aria-label="Invitation method" className="grid grid-cols-2 gap-1 rounded-2xl bg-sky-50 p-1">
+              {(['scan', 'paste'] as const).map(tab => <button key={tab} type="button" aria-pressed={mode === tab} disabled={busy} onClick={() => changeMode(tab)}
+                className={`flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold transition ${mode === tab ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500'} disabled:opacity-50`}>
+                {tab === 'scan' ? <QrCode size={18} /> : <Link size={18} />}{tab === 'scan' ? 'Scan QR' : 'Paste link'}
+              </button>)}
+            </div>
+            {mode === 'scan' ? <HomeInviteQrScanner onDetected={code => {
+              setInput(buildHomeInvitationUrl(code)); setMode('paste'); setError(''); setNotice('Invitation scanned. Tap Join home when you are ready.');
+            }} /> : (
+              <label className="grid gap-2 text-sm font-semibold text-slate-700">
+                Invitation link or code
+                <textarea ref={inputRef} value={input} onChange={event => { setInput(event.target.value); setError(''); setNotice(''); }} rows={3} maxLength={512} required={!joinedHomeId} readOnly={busy} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off"
+                  placeholder="Paste your Neurolinx invitation link or code" className="min-h-28 w-full resize-none rounded-2xl border border-sky-100 bg-sky-50/50 px-4 py-3 text-base font-normal leading-relaxed outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100" />
+                <span className="text-xs font-normal leading-relaxed text-slate-500">Use the invitation shared by the home owner.</span>
+              </label>
+            )}
+          </>}
+          {notice && <p role="status" className="rounded-xl bg-sky-50 px-3 py-2 text-sm leading-relaxed text-sky-800">{notice}</p>}
+          {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-sm leading-relaxed text-rose-800">{error}</p>}
         </div>
+        <footer className="flex shrink-0 gap-3 border-t border-sky-50 bg-white p-5 pt-4 sm:px-6">
+          <button type="button" onClick={onClose} disabled={busy} className="min-h-12 flex-1 rounded-2xl border border-sky-100 bg-white px-4 text-sm font-semibold text-slate-600 disabled:opacity-50">{joinedHomeId ? 'Close' : 'Cancel'}</button>
+          {(mode === 'paste' || joinedHomeId) && <button type="submit" disabled={busy || (!joinedHomeId && !input.trim())} className="flex min-h-12 flex-[1.5] items-center justify-center gap-2 rounded-2xl bg-sky-600 px-4 text-sm font-semibold text-white shadow-sm disabled:opacity-50">
+            {busy && <LoaderCircle size={17} className="animate-spin" />}{busy ? (joinedHomeId ? 'Loading…' : 'Joining…') : joinedHomeId ? 'Try loading home' : 'Join home'}
+          </button>}
+        </footer>
       </form>
     </div>
   );

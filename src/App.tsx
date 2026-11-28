@@ -1192,7 +1192,7 @@ export function App() {
             {canManageLocation && <button
               onClick={() => setIsInviteMemberOpen(true)}
               className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center transition-all duration-200 hover:scale-105 active:scale-95 shadow-sm border border-white/80 cursor-pointer"
-              aria-label="Invite to location"
+              aria-label="Share home"
             >
               <QrCode className="w-5 h-5 text-slate-800" strokeWidth={2.3} />
             </button>}
@@ -1302,6 +1302,12 @@ export function App() {
           <>
             {isSignedIn && activeRoomTab === 'all' ? (
               <SmartHomeOverview rooms={rooms} devices={devices} homeName={activeHome?.name || 'Home'}
+                onOpenDevices={() => {
+                  setDeviceRoomFilter('all');
+                  setDeviceStatusFilter('all');
+                  setDeviceSearch('');
+                  setActiveTab('devices');
+                }}
                 onExplore={() => setIsCatalogOpen(true)}
                 onAssistant={canManageLocation ? () => setIsAiAssistantOpen(true) : undefined} />
             ) : (<>
@@ -1696,7 +1702,9 @@ export function App() {
       />
 
       {isInviteMemberOpen && activeHome && canManageLocation && (
-        <InviteMemberModal key={activeHome.id} home={activeHome} rooms={rooms} devices={devices} onClose={() => setIsInviteMemberOpen(false)} />
+        <InviteMemberModal key={activeHome.id} home={activeHome} rooms={rooms} devices={devices}
+          onJoinHome={() => { setIsInviteMemberOpen(false); setInviteCode(''); setIsJoinOpen(true); }}
+          onClose={() => setIsInviteMemberOpen(false)} />
       )}
       {isJoinOpen && isSignedIn && !isInitializing && (
         <JoinHomeDialog
@@ -1707,11 +1715,20 @@ export function App() {
             if (window.location.hash.startsWith('#invite=')) history.replaceState(null, '', window.location.pathname + window.location.search);
           }}
           onJoined={async id => {
+            const token = authStorage.getToken();
+            if (!token) throw new Error('Sign in again to load this home.');
+            const userHomes = await homeApi.getHomes();
+            if (authStorage.getToken() !== token) throw new Error('The signed-in account changed.');
+            const joinedHome = userHomes.find(home => home.id === id);
+            if (!joinedHome) throw new Error('Home joined. Refresh the home list to continue.');
+            setHomes(userHomes);
+            setActiveHome(joinedHome);
+            setHomesLoadFailed(false);
+            setIsSetupHomeOpen(false);
             homeStorage.setActiveHomeId(id);
             setIsJoinOpen(false);
             setInviteCode('');
             history.replaceState(null, '', window.location.pathname + window.location.search);
-            await loadHomes(false);
             setActiveTab('home');
           }}
         />
