@@ -1,6 +1,7 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import { ENV } from '../../config/env.js';
 import { MQTT_TOPICS } from './emqx.topics.js';
+import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
 
 class EmqxService {
   private client: MqttClient | null = null;
@@ -31,6 +32,32 @@ class EmqxService {
         clearTimeout(timeout);
         if (error) reject(error); else resolve();
       });
+    });
+  }
+
+  public async sendSwitchDisplayConfig(deviceId: string, channel: number, patch: SwitchDisplayConfigPatch): Promise<void> {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Invalid switch display configuration');
+    const keys = Object.keys(patch);
+    if (typeof deviceId !== 'string' || deviceId.length < 1 || deviceId.length > 64 || /[^A-Za-z0-9_-]/.test(deviceId) || !Number.isInteger(channel) || channel < 1 || channel > 12 ||
+      !keys.length || keys.some(key => !['color_on', 'color_off', 'brightness'].includes(key)) ||
+      keys.some(key => key === 'brightness'
+        ? !Number.isInteger(patch.brightness) || patch.brightness! < 0 || patch.brightness! > 100
+        : typeof patch[key as 'color_on' | 'color_off'] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(patch[key as 'color_on' | 'color_off']!) || patch[key as 'color_on' | 'color_off']!.length !== 7)) {
+      throw new Error('Invalid switch display configuration');
+    }
+    const client = this.client;
+    if (!client?.connected) throw new Error('MQTT broker is offline');
+    const payload = JSON.stringify({ switch: channel, ...patch });
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Switch display publish timed out')), 8000);
+      try {
+        client.publish(MQTT_TOPICS.getDisplayConfigTopic(deviceId), payload, { qos: 1, retain: false }, (error, packet) => {
+          clearTimeout(timeout);
+          if (error) reject(error);
+          else if (packet && 'reasonCode' in packet && typeof packet.reasonCode === 'number' && packet.reasonCode >= 128) reject(new Error('Switch display publish rejected'));
+          else resolve();
+        });
+      } catch (error) { clearTimeout(timeout); reject(error); }
     });
   }
 

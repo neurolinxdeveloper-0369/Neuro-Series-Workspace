@@ -5,7 +5,7 @@ import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middl
 import { canAccessHome, findOwnedDevice, ownsHome, requireHomeOwner } from '../homes/home.access.js';
 import { homeService } from '../homes/home.service.js';
 import { Router, type Response, type NextFunction } from 'express';
-import { deviceService } from './device.service.js';
+import { deviceService, SwitchDisplayConfigError } from './device.service.js';
 
 export const deviceRouter = Router();
 
@@ -23,7 +23,8 @@ deviceRouter.param('homeId', async (req: AuthenticatedRequest, res, next, homeId
 });
 deviceRouter.param('id', async (req: AuthenticatedRequest, res: Response, next: NextFunction, id: string) => {
   try {
-    const includeMembers = req.method === 'GET' || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
+    const displayControl = req.method === 'PATCH' && /^\/[^/]+\/switches\/[^/]+\/display-config\/?$/.test(req.path);
+    const includeMembers = req.method === 'GET' || displayControl || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
     const device = req.user && await findOwnedDevice(req.user.id, id, includeMembers, req.method !== 'GET');
     if (!device) return res.status(404).json({ success: false, error: 'Device not found' });
     req.params.id = device.device_id;
@@ -156,6 +157,28 @@ deviceRouter.get('/:id/pairing-status', async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+const displayChannel = (value: unknown) => typeof value === 'string' && /^(?:[1-9]|1[0-2])$/.test(value) && String(Number(value)) === value ? Number(value) : null;
+const displayConfigFailure = (res: Response, error: unknown) => res.status(error instanceof SwitchDisplayConfigError ? error.status : 503)
+  .json({ success: false, error: error instanceof SwitchDisplayConfigError ? error.message : 'Could not complete switch display settings. Please try again.' });
+
+deviceRouter.get('/:id/switches/:channel/display-config', async (req: AuthenticatedRequest, res) => {
+  const channel = displayChannel(req.params.channel);
+  if (channel === null) return res.status(400).json({ success: false, error: 'Choose a switch number from 1 to 12.' });
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await deviceService.getSwitchDisplayConfig(String(req.params.id), channel, req.user!.id) });
+  } catch (error) { return displayConfigFailure(res, error); }
+});
+
+deviceRouter.patch('/:id/switches/:channel/display-config', async (req: AuthenticatedRequest, res) => {
+  const channel = displayChannel(req.params.channel);
+  if (channel === null) return res.status(400).json({ success: false, error: 'Choose a switch number from 1 to 12.' });
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await deviceService.updateSwitchDisplayConfig(String(req.params.id), channel, req.body, req.user!.id) });
+  } catch (error) { return displayConfigFailure(res, error); }
 });
 
 // GET /api/devices/:id - Get single device

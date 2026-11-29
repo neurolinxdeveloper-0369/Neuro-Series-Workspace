@@ -4,7 +4,59 @@ import { normalizeReadings, normalizeSwitches } from './telemetry.js';
 import { emqxService } from '../mqtt/emqx.client.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
-import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO } from './device.types.js';
+import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
+
+export class SwitchDisplayConfigError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
+const defaultDisplayConfig: SwitchDisplayConfig = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 100 };
+const displaySwitchCounts: Record<string, number> = { TP4: 4, TP6: 6, TP8: 8, TP12: 12, SN: 2, PN: 1 };
+const validDisplayColor = (value: unknown): value is string => typeof value === 'string' && value.length === 7 && /^#[0-9a-fA-F]{6}$/.test(value);
+
+export function validateSwitchDisplayConfigPatch(value: unknown): SwitchDisplayConfigPatch {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SwitchDisplayConfigError('Provide at least one switch display setting.', 400);
+  const values = value as Record<string, unknown>;
+  const keys = Object.keys(values);
+  if (!keys.length || keys.some(key => !['color_on', 'color_off', 'brightness'].includes(key))) throw new SwitchDisplayConfigError('Only color_on, color_off and brightness can be changed.', 400);
+  const patch: SwitchDisplayConfigPatch = {};
+  for (const key of keys) {
+    if (key === 'brightness') {
+      if (typeof values.brightness !== 'number' || !Number.isInteger(values.brightness) || values.brightness < 0 || values.brightness > 100) throw new SwitchDisplayConfigError('Brightness must be a whole number from 0 to 100.', 400);
+      patch.brightness = values.brightness;
+    } else {
+      if (!validDisplayColor(values[key])) throw new SwitchDisplayConfigError('Choose colors in #RRGGBB format.', 400);
+      patch[key as 'color_on' | 'color_off'] = values[key].toUpperCase();
+    }
+  }
+  return patch;
+}
+
+function savedSwitchDisplayConfig(value: unknown): SwitchDisplayConfig {
+  const saved = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return {
+    color_on: validDisplayColor(saved.color_on) ? saved.color_on.toUpperCase() : defaultDisplayConfig.color_on,
+    color_off: validDisplayColor(saved.color_off) ? saved.color_off.toUpperCase() : defaultDisplayConfig.color_off,
+    brightness: typeof saved.brightness === 'number' && Number.isInteger(saved.brightness) && saved.brightness >= 0 && saved.brightness <= 100 ? saved.brightness : defaultDisplayConfig.brightness,
+  };
+}
+
+type DisplayEndpoint = { endpoint_id: string; device_id: string; model_code: string; is_online: boolean; last_seen_at: Date | string | null; display_config: unknown };
+const displayEndpointQuery = `SELECT e.id AS endpoint_id,e.display_config,d.device_id,d.model_code,d.is_online,d.last_seen_at
+  FROM device_endpoints e JOIN devices d ON d.device_id=e.device_id JOIN homes h ON h.id=d.home_id
+  WHERE (d.device_id=$1 OR d.id::text=$1) AND e.endpoint_index=$2 AND e.endpoint_type='RELAY'
+    AND d.model_code IN ('TP4','TP6','TP8','TP12','SN','PN')
+    AND (h.owner_id=$3 OR EXISTS (SELECT 1 FROM home_members m WHERE m.home_id=h.id AND m.user_id=$3
+      AND ${memberDeviceScope} AND (NOT $4::boolean OR m.role='control')))`;
+
+function requireDisplayEndpoint(row: DisplayEndpoint | undefined, channel: number): DisplayEndpoint {
+  if (!row || channel > (displaySwitchCounts[row.model_code] ?? 0)) throw new SwitchDisplayConfigError('Switch not found or display settings are not supported.', 404);
+  return row;
+}
+
+function validateDisplayChannel(channel: number) {
+  if (!Number.isInteger(channel) || channel < 1 || channel > 12) throw new SwitchDisplayConfigError('Choose a switch number from 1 to 12.', 400);
+}
 
 interface EndpointConfig {
   name: string;
@@ -71,6 +123,8 @@ class DeviceService {
       );
 
       CREATE INDEX IF NOT EXISTS idx_endpoints_device_id ON device_endpoints(device_id);
+      ALTER TABLE device_endpoints ADD COLUMN IF NOT EXISTS display_config JSONB NOT NULL
+        DEFAULT '{"color_on":"#33B5E5","color_off":"#FFFFFF","brightness":100}'::jsonb;
     `;
     try {
       await db.query(query);
@@ -593,9 +647,50 @@ class DeviceService {
   }
 
   /**
-   * Controls a specific switch channel (1-8) for a device.
-   * Publishes command envelope to devices/{deviceId}/set via MQTT and updates DB + WebSockets.
+   * Reads the last broker-accepted appearance settings for one registered switch.
    */
+  public async getSwitchDisplayConfig(identifier: string, channel: number, userId: string) {
+    validateDisplayChannel(channel);
+    const result = await db.query<DisplayEndpoint>(displayEndpointQuery, [identifier, channel, userId, false]);
+    const endpoint = requireDisplayEndpoint(result.rows[0], channel);
+    return { channel, config: savedSwitchDisplayConfig(endpoint.display_config) };
+  }
+
+  public async updateSwitchDisplayConfig(identifier: string, channel: number, input: unknown, userId: string) {
+    validateDisplayChannel(channel);
+    const patch = validateSwitchDisplayConfigPatch(input);
+    const client = await db.connect();
+    let brokerAccepted = false;
+    let deviceId = '';
+    let config: SwitchDisplayConfig;
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout='3s'");
+      const params = [identifier, channel, userId, true];
+      const locked = await client.query<DisplayEndpoint>(displayEndpointQuery + ' FOR UPDATE OF e', params);
+      requireDisplayEndpoint(locked.rows[0], channel);
+      // Recheck scope and liveness after acquiring the lock, including after any wait.
+      const current = await client.query<DisplayEndpoint>(displayEndpointQuery, params);
+      const endpoint = requireDisplayEndpoint(current.rows[0], channel);
+      if (!endpoint.is_online || !endpoint.last_seen_at || Date.now() - new Date(endpoint.last_seen_at).getTime() > 12000) throw new SwitchDisplayConfigError('Device is offline. Reconnect it before sending display settings.', 409);
+      deviceId = endpoint.device_id;
+      config = { ...savedSwitchDisplayConfig(endpoint.display_config), ...patch };
+      try { await emqxService.sendSwitchDisplayConfig(deviceId, channel, patch); }
+      catch { throw new SwitchDisplayConfigError('The broker did not confirm the display command. It may still reach the switch; saved settings were not changed.', 503); }
+      brokerAccepted = true;
+      await client.query('UPDATE device_endpoints SET display_config=$1::jsonb WHERE id=$2', [JSON.stringify(config), endpoint.endpoint_id]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (brokerAccepted) throw new SwitchDisplayConfigError('The broker accepted the command, but settings could not be saved. Reload before retrying. Hardware confirmation is unavailable.', 503);
+      if (error && typeof error === 'object' && 'code' in error && error.code === '55P03') throw new SwitchDisplayConfigError('This switch is being updated. Please try again.', 409);
+      throw error;
+    } finally { client.release(); }
+    socketManager.broadcastDeviceUpdate(deviceId, { deviceId, switchDisplayConfig: { channel, config }, hardwareConfirmed: false });
+    return { channel, config, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
+  }
+
+  /** Publishes a relay command; firmware telemetry confirms the resulting state. */
   public async controlSwitch(
     identifier: string,
     channel: number,

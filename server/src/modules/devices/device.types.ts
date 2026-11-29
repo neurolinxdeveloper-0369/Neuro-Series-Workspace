@@ -38,6 +38,14 @@ export interface DeviceRecord {
   updated_at: string;
 }
 
+export interface SwitchDisplayConfig {
+  color_on: string;
+  color_off: string;
+  brightness: number;
+}
+
+export type SwitchDisplayConfigPatch = Partial<SwitchDisplayConfig>;
+
 export interface DeviceEndpointRecord {
   id: string;
   device_id: string;
@@ -47,6 +55,7 @@ export interface DeviceEndpointRecord {
   endpoint_type: 'RELAY' | 'PHASE' | 'SENSOR';
   state: Record<string, unknown>;
   is_favorite: boolean;
+  display_config: SwitchDisplayConfig;
   created_at: string;
 }
 

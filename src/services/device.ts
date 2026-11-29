@@ -1,6 +1,28 @@
 import { api } from './api';
 import { Capacitor } from '@capacitor/core';
 
+export interface SwitchDisplayConfig {
+  color_on: string;
+  color_off: string;
+  brightness: number;
+}
+
+export type SwitchDisplayConfigPatch = Partial<SwitchDisplayConfig>;
+
+export const DEFAULT_SWITCH_DISPLAY_CONFIG: Readonly<SwitchDisplayConfig> = {
+  color_on: '#33B5E5',
+  color_off: '#FFFFFF',
+  brightness: 100,
+};
+
+export interface SwitchDisplayConfigResult {
+  success: boolean;
+  channel: number;
+  config: SwitchDisplayConfig;
+  delivery: 'broker_accepted';
+  hardwareConfirmed: false;
+}
+
 export interface DeviceReading {
   channel: number;
   value: number | boolean;
@@ -13,6 +35,7 @@ export interface DeviceEndpoint {
   endpoint_index: number;
   name: string;
   endpoint_type: 'RELAY' | 'SENSOR' | 'PHASE';
+  display_config?: SwitchDisplayConfig;
   state?: { reading?: DeviceReading };
 }
 
@@ -176,6 +199,22 @@ export const deviceApi = {
       deviceId: string;
       switchConfigs: Array<{ index: number; name: string; iconPath?: string }>;
     }>(`/devices/${id}/switches/config`, { configs });
+  },
+
+  getSwitchDisplayConfig: async (id: string, channel: number): Promise<SwitchDisplayConfig> => {
+    const result = await api.get<{ success: boolean; channel: number; config: SwitchDisplayConfig }>(
+      `/devices/${encodeURIComponent(id)}/switches/${channel}/display-config`
+    );
+    if (!result.success || !result.config) throw new Error('Could not load the switch colors and brightness.');
+    return result.config;
+  },
+
+  updateSwitchDisplayConfig: async (id: string, channel: number, patch: SwitchDisplayConfigPatch): Promise<SwitchDisplayConfigResult> => {
+    const result = await api.patch<SwitchDisplayConfigResult>(
+      `/devices/${encodeURIComponent(id)}/switches/${channel}/display-config`, patch
+    );
+    if (!result.success || !result.config) throw new Error('Could not send the switch colors and brightness.');
+    return result;
   },
 
   resetEnergy: async (id: string): Promise<{ success: boolean; message: string }> => {

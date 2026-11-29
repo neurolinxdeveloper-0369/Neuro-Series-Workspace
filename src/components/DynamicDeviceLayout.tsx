@@ -1,6 +1,7 @@
 import { ApplianceIcon } from './ApplianceIcon';
 import { SwitchCommandState } from '../../server/src/utils/switch-command-state';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
+import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
@@ -188,6 +189,7 @@ interface TouchPanelProps {
   modelCode: string;
   deviceName?: string;
   deviceId?: string;
+  configDeviceId?: string;
   initialSwitches?: Record<string, boolean>;
   switchConfigs?: Array<{ index: number; name: string; iconPath?: string }>;
   isOnline?: boolean;
@@ -207,6 +209,7 @@ export const TouchPanelLayout = ({
   deviceName: _deviceName,
   lastSeenAt,
   deviceId, 
+  configDeviceId,
   initialSwitches,
   switchConfigs,
   isOnline = true
@@ -643,6 +646,13 @@ export const TouchPanelLayout = ({
             </span>
           </div>
 
+          <SwitchDisplayConfigEditor
+            key={`${configDeviceId || deviceId}:${editingIndex + 1}`}
+            deviceId={configDeviceId || deviceId}
+            channel={editingIndex + 1}
+            online={isOnline}
+          />
+
           {/* Switch Name Input Field */}
           <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2">
             <label className="text-xs font-bold text-slate-700 block">
@@ -658,7 +668,6 @@ export const TouchPanelLayout = ({
                 }}
                 placeholder={`e.g. Switch ${editingIndex + 1}`}
                 className="w-full bg-transparent text-sm text-slate-900 font-sans outline-none placeholder:text-slate-400"
-                autoFocus
               />
               {draftName && (
                 <button
@@ -1784,6 +1793,14 @@ export const DynamicDeviceLayout = ({
   device
 }: DynamicDeviceLayoutProps) => {
   const registered = MODEL_REGISTRY[modelCode] || MODEL_REGISTRY['TP8'];
+  const endpointSwitchCount = Array.isArray(device?.endpoints)
+    ? device.endpoints.reduce((highest: number, endpoint: { endpoint_type?: unknown; endpoint_index?: unknown } | null) => {
+      const index = endpoint?.endpoint_index;
+      return endpoint?.endpoint_type === 'RELAY' && typeof index === 'number' && Number.isInteger(index) && index >= 1 && index <= 12
+        ? Math.max(highest, index) : highest;
+    }, 0)
+    : 0;
+  const touchSwitchCount = endpointSwitchCount || registered.switchCount || 8;
 
   switch (registered?.layoutType) {
     case 'gate_controller':
@@ -1799,9 +1816,10 @@ export const DynamicDeviceLayout = ({
     case 'touch_panel':
       return (
         <TouchPanelLayout
-          key={deviceId}
+          key={`${deviceId || modelCode}:${touchSwitchCount}`}
+          configDeviceId={device?.id || deviceId}
           lastSeenAt={device?.last_seen_at}
-          switchCount={registered.switchCount || 8}
+          switchCount={touchSwitchCount}
           modelCode={modelCode}
           deviceName={deviceName}
           deviceId={deviceId}

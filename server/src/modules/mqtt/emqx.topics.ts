@@ -13,6 +13,9 @@ export const MQTT_TOPICS = {
   // Example: devices/nt8k-BC88-TP8/set
   getCommandTopic: (deviceId: string) => `devices/${deviceId}/set`,
 
+  // Per-switch appearance settings; the firmware switch number is in the JSON body.
+  getDisplayConfigTopic: (deviceId: string) => `devices/${deviceId}/config`,
+
   // Dedicated Hardware Energy Reset Topic (subscribed by energy meter firmware)
   // Example: devices/NEURO-EMS1-A1B2/reset_energy
   getEnergyResetTopic: (deviceId: string) => `devices/${deviceId}/reset_energy`,
