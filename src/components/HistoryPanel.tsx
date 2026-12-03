@@ -3,12 +3,13 @@ import { api } from '../services/api';
 import { Modal } from './Modal';
 
 type Outcome = 'sent' | 'pending' | 'observed' | 'unconfirmed' | 'failed' | 'reported';
-type Command = { id: string; channel: number; target: boolean; outcome: Outcome; created_at?: string; observed_at?: string; failure?: string; device?: string };
-type Run = { id: string; name: string; created_at: string; scheduled_at?: string; results: { device?: string; channel?: number; sent: boolean; reason?: string }[] | null; commands: Command[] };
+type Command = { id: string; deviceId?: string; hardwareId?: string; channel: number; target: boolean; outcome: Outcome; created_at?: string; observed_at?: string; failure?: string; device?: string };
+type RunAction = { index?: number; deviceId?: string; device?: string; channel?: number; switchName?: string; target?: 'on' | 'off' | boolean; sent: boolean; delivery?: 'broker_accepted' | 'not_sent' | 'unconfirmed'; hardwareConfirmed?: boolean; code?: string; reason?: string };
+type Run = { id: string; name: string; created_at: string; scheduled_at?: string; results: RunAction[] | null; commands: Command[] };
 type Energy = { periods: { period: string; kwh: number }[]; watts: number | null };
 
 const labels: Record<Outcome, string> = {
-  pending: 'Sending', sent: 'Sent ? awaiting telemetry', observed: 'Matching state reported',
+  pending: 'Awaiting broker acknowledgement', sent: 'Broker accepted — awaiting telemetry', observed: 'Matching state reported',
   unconfirmed: 'No matching state reported', failed: 'Failed', reported: 'State changed on device',
 };
 
@@ -16,15 +17,41 @@ function when(date: string) {
   return new Date(date).toLocaleString();
 }
 
-function CommandList({ commands }: { commands: Command[] }) {
+function CommandList({ commands, showTarget = true }: { commands: Command[]; showTarget?: boolean }) {
   return <ul className="divide-y divide-slate-200">
     {commands.map(item => <li key={item.id} className="space-y-1 py-3 text-sm">
-      <p className="font-semibold">{item.device ? item.device + ' ? ' : ''}Switch {item.channel} {item.target ? 'on' : 'off'}</p>
-      <p className="text-slate-700">{labels[item.outcome]}{item.failure ? ' ? ' + item.failure : ''}</p>
+      {showTarget && <p className="font-semibold">{item.device ? item.device + ' · ' : ''}Switch {item.channel} {item.target ? 'on' : 'off'}</p>}
+      <p className="text-slate-700">{labels[item.outcome]}{item.failure ? ' · ' + item.failure : ''}</p>
       {item.created_at && item.outcome !== 'reported' && <p className="text-xs text-slate-600">Requested {when(item.created_at)}</p>}
       {item.observed_at && <p className="text-xs text-slate-600">Reported {when(item.observed_at)}</p>}
     </li>)}
   </ul>;
+}
+
+export function RoutineRunDetails({ run }: { run: Run }) {
+  if (!run.results) return <><CommandList commands={run.commands} /><p className="py-2 text-sm">Run outcome has not been recorded yet. Review device telemetry before running it again.</p></>;
+  const usedCommands = new Set<number>();
+  return <>
+    <p className="py-2 text-xs text-slate-600">Broker acceptance records command delivery. Matching telemetry below reports device state.</p>
+    <ul className="divide-y divide-slate-200">{run.results.map((result, index) => {
+      const target = typeof result.target === 'boolean' ? result.target : result.target === undefined ? undefined : result.target === 'on';
+      const commandIndex = run.commands.findIndex((command, candidate) => !usedCommands.has(candidate)
+        && command.channel === result.channel && (target === undefined || command.target === target)
+        && (result.deviceId && (command.deviceId || command.hardwareId) ? [command.deviceId, command.hardwareId].includes(result.deviceId) : Boolean(result.device && result.device === command.device)));
+      if (commandIndex >= 0) usedCommands.add(commandIndex);
+      const command = run.commands[commandIndex];
+      // Legacy sent:false did not distinguish failures before and after publication.
+      const delivery = result.delivery ?? (result.sent ? 'broker_accepted' : 'unconfirmed');
+      const label = delivery === 'broker_accepted' ? 'Broker accepted command' : delivery === 'not_sent' ? 'Command not sent' : 'Command delivery unconfirmed';
+      return <li key={result.index ?? index} className="space-y-1 py-3 text-sm">
+        <p className="font-semibold">{result.device || 'Device'}{result.channel ? ' · Switch ' + result.channel : ''}{result.switchName ? ' · ' + result.switchName : ''}{target === undefined ? '' : target ? ' ON' : ' OFF'}</p>
+        <p className={delivery === 'broker_accepted' ? 'text-slate-700' : 'text-rose-800'}>{label}{result.code ? ' · ' + result.code : ''}</p>
+        {result.reason && <p className="text-slate-700">{result.reason}</p>}
+        {command && command.outcome !== 'failed' && <CommandList commands={[command]} showTarget={false} />}
+      </li>;
+    })}</ul>
+    <CommandList commands={run.commands.filter((_, index) => !usedCommands.has(index))} />
+  </>;
 }
 
 export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: {
@@ -103,7 +130,7 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
         </button>
       )}
     </div>
-    {loading && <p role="status" className="py-3 text-sm">Loading?</p>}
+    {loading && <p role="status" className="py-3 text-sm">Loading…</p>}
     {error && <p role="alert" className="py-2 text-sm text-rose-800">{error}</p>}
     {kind === 'device' && <>
       {!loading && !error && !commands.length && <p className="py-3 text-sm">No recorded commands yet.</p>}
@@ -112,16 +139,12 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
     {kind === 'routines' && <>
       {!loading && !error && !runs.length && <p className="py-3 text-sm">No routine runs recorded for this location yet.</p>}
       {runs.map(run => <details key={run.id} className="my-2 rounded-xl border border-slate-200 p-3">
-        <summary className="cursor-pointer text-sm font-semibold">{run.name} ? {run.scheduled_at ? 'Scheduled' : 'Manual'} ? {when(run.scheduled_at ?? run.created_at)}</summary>
-        <CommandList commands={run.commands} />
-        {run.results?.filter(result => !result.sent).map((result, index) =>
-          <p key={index} className="py-1 text-sm text-rose-800">{result.device || 'Device'}{result.channel ? ' ? Switch ' + result.channel : ''}: {result.reason}</p>
-        )}
-        {!run.results && <p className="py-2 text-sm">Run outcome has not been recorded yet.</p>}
+        <summary className="cursor-pointer text-sm font-semibold">{run.name} · {run.scheduled_at ? 'Scheduled' : 'Manual'} · {when(run.scheduled_at ?? run.created_at)}</summary>
+        <RoutineRunDetails run={run} />
       </details>)}
     </>}
     {kind === 'energy' && <>
-      <p className="my-3 text-sm text-slate-600">Observed increases in the meter?s cumulative energy counter, grouped in IST. The first reading establishes a baseline, and resets start a new baseline.</p>
+      <p className="my-3 text-sm text-slate-600">Observed increases in the meter’s cumulative energy counter, grouped in IST. The first reading establishes a baseline, and resets start a new baseline.</p>
       {!loading && !error && !energy?.periods.length && <p className="py-2 text-sm">No energy readings collected yet.</p>}
       <ul className="space-y-2">
         {energy?.periods.map(point => <li key={point.period} className="grid grid-cols-[6rem_1fr_auto] items-center gap-2 text-xs sm:text-sm">

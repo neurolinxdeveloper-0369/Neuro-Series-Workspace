@@ -50,11 +50,10 @@ test('scheduled off overrides an on action and the failure count is accurate', a
     home_id: homeId,
     actions: ['panel', 'offline'].map(deviceId => ({ deviceId, channel: 1, targetState: true })),
   };
-  assert.deepEqual(await routineService.dispatchActions(routine, false), {
-    success: false,
-    executedActions: 1,
-    failedActions: 1,
-  });
+  const outcome = await routineService.dispatchActions(routine, false);
+  assert.equal(outcome.success, false); assert.equal(outcome.executedActions, 1); assert.equal(outcome.failedActions, 1);
+  assert.deepEqual(outcome.results.map(result => result.target), ['off', 'off']);
+  assert.equal(outcome.results[0].delivery, 'broker_accepted'); assert.equal(outcome.hardwareConfirmed, false);
   assert.deepEqual(send.mock.calls.map(call => call.arguments), [
     ['panel', 1, 'off', 'test-run'],
     ['offline', 1, 'off', 'test-run'],

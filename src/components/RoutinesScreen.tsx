@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { CalendarDays, Clock3, Filter, House, Layers, Moon, MoreVertical, Plus, Shield, Sparkles, Sun, Zap } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CalendarDays, Clock3, Filter, House, Layers, LoaderCircle, Moon, MoreVertical, Play, Plus, Shield, Sparkles, Sun, Zap } from 'lucide-react';
 import { formatScheduleTimeToIst, type SmartRoutine } from '../services/routine';
+import { authStorage } from '../services/auth';
 import type { Room } from '../services/home';
 import { Modal } from './Modal';
 import './RoutinesScreen.css';
@@ -13,7 +14,41 @@ export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canM
 }) {
   const [filter, setFilter] = useState<'all' | 'active' | 'schedule' | 'scene'>('all');
   const [actions, setActions] = useState<SmartRoutine | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Set<string>>(() => new Set());
+  const [localRunning, setLocalRunning] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const toggling = useRef(new Set<string>());
+  const running = useRef(false);
+  const mounted = useRef(true);
+  const identity = useRef(authStorage.getSessionIdentity());
+  const currentRoutines = useRef(routines); currentRoutines.current = routines;
+  const permission = useRef(canManage); permission.current = canManage;
+  const externalRunning = useRef(runningId); externalRunning.current = runningId;
+  const current = () => mounted.current && permission.current && authStorage.isCurrentSession(identity.current);
+  const anyRunning = runningId !== null || localRunning !== null;
+  const selectedAction = actions && routines.find(routine => routine.id === actions.id);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { if (!canManage) setActions(null); }, [canManage]);
+
+  async function toggleRoutine(routine: SmartRoutine) {
+    if (!current() || toggling.current.has(routine.id) || running.current || externalRunning.current !== null) return;
+    const selected = currentRoutines.current.find(item => item.id === routine.id);
+    if (!selected) return;
+    toggling.current.add(selected.id); setBusy(new Set(toggling.current)); setError('');
+    try { await onToggle(selected); }
+    catch { if (current()) setError('Could not change this routine. Check your connection and access, then try again.'); }
+    finally { toggling.current.delete(selected.id); if (mounted.current && authStorage.isCurrentSession(identity.current)) setBusy(new Set(toggling.current)); }
+  }
+
+  async function runScene(routine: SmartRoutine) {
+    if (!current() || running.current || externalRunning.current !== null) return;
+    const selected = currentRoutines.current.find(item => item.id === routine.id);
+    if (!selected || selected.type !== 'scene') return;
+    running.current = true; setLocalRunning(selected.id); setActions(null); setError('');
+    try { await onRun(selected); }
+    catch { if (current()) setError('Scene results are unavailable. Check device activity before trying again.'); }
+    finally { running.current = false; if (mounted.current && authStorage.isCurrentSession(identity.current)) setLocalRunning(null); }
+  }
   const scoped = routines.filter(routine => roomFilter === 'all' || routine.roomId === 'all' || routine.roomId === roomFilter);
   const filtered = scoped.filter(routine => filter === 'all' || (filter === 'active' ? routine.isActive !== false : routine.type === filter));
   const tabs = [
@@ -29,6 +64,7 @@ export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canM
     </header>
     <div role="group" aria-label="Routine filters" className="routines-filter-chips">{tabs.map(({ value, label, count, Icon }) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{Icon && <Icon size={13} />}{label} ({count})</button>)}</div>
     {roomFilter !== 'all' && <p className="routines-room-label">{rooms.find(room => room.id === roomFilter)?.name || 'Selected room'}</p>}
+    {error && <p role="alert" className="routine-action-error">{error}</p>}
     <div className="routines-list">
       {filtered.map(routine => {
         const Icon = ({ sun: Sun, moon: Moon, zap: Zap, home: House, shield: Shield, sparkles: Sparkles, clock: Clock3 })[routine.icon] || Sparkles;
@@ -40,17 +76,17 @@ export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canM
           <span className={'routine-reference-icon ' + theme}><Icon aria-hidden="true" /></span>
           <div className="routine-reference-copy"><h2>{routine.name}</h2><p>{description}</p>
             <div className="routine-reference-tags">{routine.type === 'schedule' ? <><span><CalendarDays size={12} />{repeat}</span>{routine.scheduleTime && <span><Clock3 size={12} />ON {formatScheduleTimeToIst(routine.scheduleTime)}</span>}{routine.scheduleOffTime && <span><Clock3 size={12} />OFF {formatScheduleTimeToIst(routine.scheduleOffTime)}</span>}</> : <span><Layers size={12} />On tap</span>}</div>
+            {routine.type === 'scene' && canManage && <button type="button" className="routine-run-scene" aria-label={`Run ${routine.name} scene`} disabled={anyRunning} onClick={() => void runScene(routine)}>{(runningId || localRunning) === routine.id ? <><LoaderCircle aria-hidden="true" className="routine-run-spinner" />Sending commands…</> : <><Play aria-hidden="true" />Run scene</>}</button>}
           </div>
-          <div className="routine-reference-actions"><button type="button" role="switch" aria-checked={routine.isActive !== false} aria-label={(routine.isActive === false ? 'Enable ' : 'Pause ') + routine.name} disabled={!canManage || busy === routine.id}
-            className="routine-reference-switch" onClick={async () => { setBusy(routine.id); try { await onToggle(routine); } finally { setBusy(null); } }}><span /></button>
-            {canManage && <button type="button" className="routine-more" aria-label={'Options for ' + routine.name} onClick={() => setActions(routine)}><MoreVertical size={18} /></button>}
+          <div className="routine-reference-actions"><button type="button" role="switch" aria-checked={routine.isActive !== false} aria-label={(routine.isActive === false ? 'Enable ' : 'Pause ') + routine.name} disabled={!canManage || busy.has(routine.id) || anyRunning}
+            className="routine-reference-switch" onClick={() => void toggleRoutine(routine)}><span /></button>
+            {canManage && <button type="button" className="routine-more" aria-label={'Options for ' + routine.name} disabled={anyRunning} onClick={() => setActions(routine)}><MoreVertical size={18} /></button>}
           </div>
-          {runningId === routine.id && <span className="routine-running" role="status">Sending commands…</span>}
         </article>;
       })}
       {!filtered.length && <div className="routine-empty"><Sparkles /><h2>{routines.length ? 'No routines match this filter' : 'No routines yet'}</h2><p>{routines.length ? 'Choose another filter to view your routines.' : 'Create your first scene or schedule for your home.'}</p></div>}
     </div>
     {canManage && <div className="routines-footer"><button type="button" className="routine-create" onClick={onCreate}><Plus size={23} />Create Routine</button><button type="button" className="routine-history" onClick={onHistory}>Routine history</button></div>}
-    {actions && <Modal title={actions.name} onClose={() => setActions(null)}><div className="grid gap-3"><button type="button" className="min-h-11 rounded-xl bg-sky-50 px-4 text-left font-semibold text-sky-800" onClick={() => { setActions(null); onEdit(actions); }}>Edit routine</button>{actions.type === 'scene' && <button type="button" disabled={runningId === actions.id} className="min-h-11 rounded-xl bg-sky-500 px-4 text-left font-semibold text-white disabled:opacity-50" onClick={() => { const selected = actions; setActions(null); void onRun(selected); }}>Run now</button>}{actions.type === 'schedule' && <p className="text-sm leading-relaxed text-slate-600">Runs automatically at the saved ON/OFF times. Use its toggle to enable or pause the schedule.</p>}</div></Modal>}
+    {selectedAction && canManage && <Modal title={selectedAction.name} onClose={() => setActions(null)}><div className="grid gap-3"><button type="button" className="min-h-11 rounded-xl bg-sky-50 px-4 text-left font-semibold text-sky-800" disabled={anyRunning} onClick={() => { if (!current()) return; setActions(null); onEdit(selectedAction); }}>Edit routine</button>{selectedAction.type === 'scene' && <button type="button" disabled={anyRunning} className="min-h-11 rounded-xl bg-sky-600 px-4 text-left font-semibold text-white disabled:opacity-50" onClick={() => void runScene(selectedAction)}>Run scene</button>}{selectedAction.type === 'schedule' && <p className="text-sm leading-relaxed text-slate-600">Runs automatically at the saved ON/OFF times. Use its toggle to enable or pause the schedule.</p>}</div></Modal>}
   </section>;
 }

@@ -1,5 +1,7 @@
 import { validateSchedule } from '../server/src/modules/routines/schedule';
 import { RoutinesScreen } from './components/RoutinesScreen';
+import { SceneRunResults, SceneRetryReview } from './components/SceneRunResults';
+import { SceneRunController, sceneRunFailure } from './utils/sceneRunController';
 import { ExploreScreen } from './components/ExploreScreen';
 import { DevicesToolbar } from './components/DevicesToolbar';
 import { QuickControls } from './components/QuickControls';
@@ -73,7 +75,7 @@ import { homeApi, homeStorage, type Home as UserHome, type Room } from './servic
 import { deviceApi, type ManagedDevice } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
 import { realtimeSocket } from './services/socket';
-import { routineApi, formatScheduleTimeToIst, type SmartRoutine, type RoutineAction } from './services/routine';
+import { routineApi, formatScheduleTimeToIst, type SmartRoutine, type RoutineAction, type SceneRunResult } from './services/routine';
 import { formatIstTime, formatIstDate } from './utils/time';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -208,6 +210,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const activeHomeRef = useRef<UserHome | null>(null);
   const homesRef = useRef(homes); homesRef.current = homes;
   const homeScope = useRef(new HomeRequestScope()).current;
+  const sceneRunner = useRef(new SceneRunController()).current;
   const homesFetch = useRef(0);
   const deniedHomes = useRef(new Set<string>());
   const [loadState, setLoadState] = useState(() => homeLoadState());
@@ -223,6 +226,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setActiveHome(home);
     if (home) homeStorage.setActiveHomeId(home.id); else homeStorage.clearActiveHomeId();
     if (!changed) return;
+    sceneRunner.cancel(); setSceneResult(null); setSceneRetry(null); setSceneRetryReview(false); setSceneUnconfirmed(false); setRoutineRunError('');
     roomSelectionHome.current = null;
     setRooms([]); setDevices([]); setRoutines([]); setSelectedDeviceForControl(null);
     setLoadState(homeLoadState(!!home));
@@ -233,7 +237,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setIsCreateRoomOpen(false); setIsCreatingRoom(false); setNewRoomName('');
     setIsAddDeviceOpen(false); setIsCatalogOpen(false); setIsInviteMemberOpen(false); setIsSettingsOpen(false);
     setIsSetupHomeOpen(false);
-  }, [sessionIdentity, homeScope]);
+  }, [sessionIdentity, homeScope, sceneRunner]);
 
   const readFailed = (resource: HomeResource, error: unknown, homeId: string) => {
     if (error instanceof ApiError && [403, 404].includes(error.status)) {
@@ -673,18 +677,35 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   };
 
   const [routineRunError, setRoutineRunError] = useState('');
-  const handleRunRoutine = async (routine: SmartRoutine) => {
-    const context = homeScope.checkpoint();
-    if (!context.homeId || !canManageLocation) return;
-    if (routine.type !== 'scene') { setRoutineRunError('Schedules run only at their assigned ON/OFF times. Use the toggle to enable or pause them.'); return; }
+  const [sceneResult, setSceneResult] = useState<{ sceneName: string; sceneId: string; homeId: string; result: SceneRunResult } | null>(null);
+  const [sceneRetry, setSceneRetry] = useState<SmartRoutine | null>(null);
+  const [sceneUnconfirmed, setSceneUnconfirmed] = useState(false);
+  const [sceneRetryReview, setSceneRetryReview] = useState(false);
+  const handleRunRoutine = async (routine: SmartRoutine): Promise<SceneRunResult | null> => {
+    const context = homeCheckpoint;
+    if (!context.homeId || !canManageLocation || !inCurrentHome(context) || sceneRunner.busy) return null;
+    const currentRoutine = routines.find(item => item.id === routine.id);
+    if (!currentRoutine) { setRoutineRunError('This scene is no longer in the active home. Refresh your routines.'); return null; }
+    if (currentRoutine.type !== 'scene') { setRoutineRunError('Schedules run only at their assigned ON/OFF times. Use the toggle to enable or pause them.'); return null; }
     setRoutineRunError('');
-    setRunningRoutineId(routine.id);
+    setSceneRetry(null); setSceneResult(null); setSceneUnconfirmed(false); setSceneRetryReview(false);
+    setRunningRoutineId(currentRoutine.id);
     try {
-      if (!await routineApi.runRoutine(routine.id) && inCurrentHome(context)) {
-        setRoutineRunError('Some or all device commands could not be sent. Check your device connections and try again.');
+      const result = await sceneRunner.run({ homeId: context.homeId, sceneId: currentRoutine.id }, {
+        isCurrent: () => inCurrentHome(context), createRequestId: () => crypto.randomUUID(),
+        send: requestId => routineApi.runRoutine(currentRoutine.id, requestId),
+      });
+      if (!result || !inCurrentHome(context)) return null;
+      setSceneResult({ sceneName: currentRoutine.name, sceneId: currentRoutine.id, homeId: context.homeId, result });
+      setIsAiAssistantOpen(false);
+      return result;
+    } catch (error) {
+      if (inCurrentHome(context)) {
+        setRoutineRunError(sceneRunFailure(error));
+        if (sceneRunner.hasPending({ homeId: context.homeId, sceneId: currentRoutine.id })) setSceneRetry(currentRoutine);
+        setSceneUnconfirmed(error instanceof ApiError && error.code === 'SCENE_RUN_UNCONFIRMED');
       }
-    } catch {
-      if (inCurrentHome(context)) setRoutineRunError('Could not run this scene. Check your connection and access.');
+      return null;
     } finally {
       if (inCurrentHome(context)) setRunningRoutineId(null);
     }
@@ -1130,9 +1151,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   const renderQuickControls = () => {
     const roomId = activeRoomTab === 'all' ? null : rooms.find(room => room.id === activeRoomTab)?.id ?? '__missing__';
-    return <QuickControls key={(activeHome?.id || '') + ':' + (roomId ?? 'all')} devices={devices} roomId={roomId}
+    return <QuickControls key={(activeHome?.id || '') + ':' + homeCheckpoint.generation + ':' + (roomId ?? 'all')} devices={devices} roomId={roomId}
       roomName={activeRoomTab === 'all' ? 'all rooms' : rooms.find(room => room.id === activeRoomTab)?.name || 'selected room'} routines={routines}
-      onSeeAll={() => setActiveTab('routines')} />;
+      onSeeAll={() => setActiveTab('routines')} onRunScene={handleRunRoutine} runningId={runningRoutineId} canRunScenes={canManageLocation} />;
   };
   const renderDeviceHeading = (count: number) => (
     <header className="flex items-center justify-between gap-3 px-1">
@@ -1184,13 +1205,15 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     if (currentHomeId.current) { void loadDevices(currentHomeId.current); void loadRoutines(currentHomeId.current); }
   };
 
-  const canGoBack = Boolean(helpTopic || showNotifications || historyView || recoveryOpen || isSignInOpen ||
+  const canGoBack = Boolean(sceneRetryReview || sceneResult || helpTopic || showNotifications || historyView || recoveryOpen || isSignInOpen ||
     isHomeManagementOpen || isSettingsOpen || isSetupHomeOpen || isJoinOpen || isInviteMemberOpen || isAddDeviceOpen || isCatalogOpen ||
     isAiAssistantOpen || isRoutineModalOpen || isCreateRoomOpen || selectedDeviceForControl || isSearchOpen ||
     isHomeDropdownOpen || isPlusMenuOpen || isDotsMenuOpen || activeTab !== 'home');
   const goBack = () => {
     if (biometricLock.locked) return false;
-    if (helpTopic) setHelpTopic(undefined);
+    if (sceneRetryReview) setSceneRetryReview(false);
+    else if (sceneResult) setSceneResult(null);
+    else if (helpTopic) setHelpTopic(undefined);
     else if (isHomeManagementOpen) setIsHomeManagementOpen(false);
     else if (showNotifications) setShowNotifications(false);
     else if (historyView) setHistoryView(undefined);
@@ -1375,6 +1398,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         )}
 
         {scopeNotice && <div role="status" className="w-full max-w-lg rounded-2xl border border-sky-200 bg-white p-4 text-sm text-slate-800"><p>{scopeNotice}</p><button type="button" onClick={() => setScopeNotice('')} className="mt-2 min-h-10 font-semibold text-sky-700">Dismiss notice</button></div>}
+        {routineRunError && canManageLocation && <div role="alert" className="w-full max-w-lg rounded-xl bg-rose-50 p-3 text-sm text-rose-800"><p>{routineRunError}</p>{sceneRetry && <button type="button" disabled={!!runningRoutineId} onClick={() => { if (sceneUnconfirmed) setSceneRetryReview(true); else void handleRunRoutine(sceneRetry); }} className="mt-2 min-h-11 rounded-xl bg-white px-3 font-semibold disabled:opacity-50">{sceneUnconfirmed ? 'Review before a new run' : 'Retry this scene request'}</button>}<button type="button" className="ml-2 min-h-11 font-semibold" onClick={() => { setRoutineRunError(''); setSceneRetry(null); }}>Dismiss</button></div>}
         {isSignedIn && activeHome && ['home', 'devices', 'routines'].includes(activeTab) && visibleResources.map(resource =>
           loadState[resource].error ? <div key={resource} role="alert" className="w-full max-w-lg rounded-2xl border border-amber-200 bg-white p-4 text-sm text-slate-800">
             <p>{loadState[resource].error}</p>{loadState[resource].loaded && <p className="mt-1 text-xs text-slate-500">Showing the last successful snapshot; readings may be out of date.</p>}
@@ -1578,10 +1602,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
         {activeTab === 'routines' && activeHome && !canManageLocation && <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">Routines are managed by the home owner.</p>}
         {activeTab === 'routines' && activeHome && canManageLocation && loadState.routines.loaded && <>
-          {routineRunError && <p role="alert" className="w-full max-w-lg rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{routineRunError}</p>}
-          <RoutinesScreen routines={routines} rooms={rooms} roomFilter={routineRoomFilter} onRoomFilter={setRoutineRoomFilter}
+          <RoutinesScreen key={activeHome.id + ':' + homeCheckpoint.generation} routines={routines} rooms={rooms} roomFilter={routineRoomFilter} onRoomFilter={setRoutineRoomFilter}
             canManage={canManageLocation} runningId={runningRoutineId} onCreate={() => handleOpenCreateRoutine('scene')}
-            onEdit={handleOpenEditRoutine} onToggle={handleToggleRoutineActive} onRun={handleRunRoutine}
+            onEdit={handleOpenEditRoutine} onToggle={handleToggleRoutineActive} onRun={async routine => { await handleRunRoutine(routine); }}
             onHistory={() => setHistoryView('routines')} />
         </>}
 
@@ -2447,13 +2470,23 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           const target = targetState ? 'on' : 'off';
           deviceApi.controlSwitch(deviceId, channel, target).catch(() => {});
         }}
-        onRunRoutine={(routine) => {
-          handleRunRoutine(routine);
-        }}
+        onRunRoutine={handleRunRoutine}
         onNavigateTab={(tabId) => {
           setActiveTab(tabId);
         }}
       />
+
+      {sceneResult && canManageLocation && !biometricLock.locked && sceneResult.homeId === activeHomeId && <SceneRunResults
+        sceneName={sceneResult.sceneName} result={sceneResult.result} onClose={() => setSceneResult(null)}
+        onHistory={() => { setSceneResult(null); setHistoryView('routines'); }} />}
+      {sceneRetryReview && sceneRetry && activeHomeId && canManageLocation && !biometricLock.locked && <SceneRetryReview
+        sceneName={sceneRetry.name} onClose={() => setSceneRetryReview(false)}
+        onHistory={() => { setSceneRetryReview(false); setHistoryView('routines'); }}
+        onConfirm={() => {
+          if (!inCurrentHome(homeCheckpoint) || !sceneUnconfirmed || sceneRunner.busy) return;
+          if (!sceneRunner.forgetPending({ homeId: activeHomeId, sceneId: sceneRetry.id })) return;
+          setSceneRetryReview(false); void handleRunRoutine(sceneRetry);
+        }} />}
 
       {helpTopic && <HelpCenter topic={helpTopic} onSelect={setHelpTopic} onClose={() => setHelpTopic(undefined)} />}
       {showNotifications && isSignedIn && <NotificationCenter notifications={notifications} onClose={() => setShowNotifications(false)} />}

@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { transformWithOxc } from 'vite';
+
+const sources = new Map(await Promise.all(['AiAssistantModal', 'HistoryPanel'].map(async name => {
+  const source = await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8');
+  const compiled = await transformWithOxc(source, name + '.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } });
+  return [name, compiled.code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')];
+})));
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const scene = (id, name, type = 'scene') => ({ id, name, type, isActive: true, actions: [], roomId: 'all', icon: 'sun' });
+const action = (index, delivery, extra = {}) => ({ index, deviceId: 'panel-' + index, device: 'Panel ' + index, channel: index + 1, switchName: 'Light', target: 'on', sent: delivery === 'broker_accepted', delivery, hardwareConfirmed: false, ...extra });
+const result = actions => ({ success: actions.every(row => row.sent), runId: 'run-a', requestId: 'request-a', outcome: 'partial', executedActions: actions.filter(row => row.sent).length, failedActions: actions.filter(row => !row.sent).length, results: actions, hardwareConfirmed: false, historySaved: true });
+
+function fixture(name, props, exportName = name) {
+  let tree, cursor = 0, identity = 'session-a', changes = 0, backendCalls = 0;
+  const hooks = []; let effects = [];
+  const react = {
+    useState(initial) { const index = cursor++; if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial; return [hooks[index], value => { changes++; hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; }]; },
+    useRef(initial) { const index = cursor++; return hooks[index] ||= { current: initial }; },
+    useEffect(effect, deps) { const index = cursor++; const previous = hooks[index]; if (!previous || !deps || deps.some((value, key) => value !== previous.deps[key])) effects.push(() => { previous?.cleanup?.(); hooks[index] = { deps, cleanup: effect() }; }); },
+  };
+  const jsx = (type, props, ...children) => {
+    const complete = { ...props, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) };
+    return typeof type === 'function' ? type(complete) : { type, props: complete };
+  };
+  const icons = Object.fromEntries(['X', 'Send', 'Sparkles', 'RotateCcw', 'Mic', 'MicOff', 'CheckCircle2', 'ArrowRight', 'Cpu', 'ExternalLink'].map(key => [key, key]));
+  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', Modal: 'Modal',
+    getAssetUrl: value => value,
+    authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity },
+    aiApi: { getStatus: async () => ({ ollama: { available: false } }), chat: async () => { backendCalls++; throw new Error('Scene intents must not call a provider'); } },
+    console: { warn() {} }, Date, setTimeout: () => 1, clearTimeout() {}, window: {},
+  });
+  vm.runInContext(sources.get(name) + '\nglobalThis.TestComponent = ' + exportName + ';', context);
+  const render = () => { cursor = 0; effects = []; tree = context.TestComponent(props); const pending = effects; effects = []; pending.forEach(effect => effect()); return tree; };
+  const nodes = () => { const all = []; const visit = node => { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) all.push(node); visit(node.props?.children); }; visit(tree); return all; };
+  const text = () => { const content = node => Array.isArray(node) ? node.map(content).join(' ') : node && typeof node === 'object' ? content(node.props?.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''; return content(tree).replace(/\s+/g, ' ').trim(); };
+  render();
+  return { render, nodes, text, props, get changes() { return changes; }, get backendCalls() { return backendCalls; },
+    send(query) { nodes().find(node => node.type === 'input').props.onChange({ target: { value: query } }); render(); return nodes().find(node => node.type === 'button' && node.props.title === 'Send message').props.onClick; },
+    logout() { identity = 'session-b'; }, close() { hooks.forEach(hook => hook?.cleanup?.()); },
+  };
+}
+
+test('named scene intent bypasses providers, waits for each delivery outcome and suppresses synchronous repeat taps', async () => {
+  const pending = deferred(), runs = [];
+  const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, routines: [scene('morning', 'Morning'), scene('evening', 'Evening'), scene('schedule', 'Evening', 'schedule')], onRunRoutine: async row => { runs.push(row.id); return pending.promise; } });
+  const send = f.send('run Evening scene'); const first = send(); await send();
+  assert.deepEqual(runs, ['evening']); assert.equal(f.backendCalls, 0); f.render();
+  assert.doesNotMatch(f.text(), /Reviewed scene request|command\(s\) accepted/);
+  pending.resolve(result([action(0, 'broker_accepted'), action(1, 'not_sent'), action(2, 'unconfirmed')]));
+  await first; f.render();
+  assert.match(f.text(), /Evening: 1 command\(s\) accepted by the broker, 1 not sent, 1 delivery unconfirmed/);
+  assert.match(f.text(), /Device state is confirmed only by telemetry/); assert.doesNotMatch(f.text(), /Ran Scene|scene executed/i);
+  f.close();
+});
+
+test('unknown or ambiguous scene names never choose the first scene or a schedule', async () => {
+  for (const [query, routines] of [
+    ['run Unknown scene', [scene('a', 'Morning'), scene('b', 'Evening')]],
+    ['run Evening scene', [scene('a', 'Evening'), scene('b', 'Evening')]],
+    ['run Evening scene', [scene('a', 'Evening'), scene('b', 'Evening Scene')]],
+    ['good morning', [scene('a', 'Morning downstairs'), scene('b', 'Morning upstairs')]],
+    ['good morning', [scene('a', 'Morning'), scene('b', 'Morning upstairs')]],
+    ['run Evening scene', [scene('a', 'Morning'), scene('b', 'Evening', 'schedule')]],
+  ]) {
+    const runs = []; const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, routines, onRunRoutine: async row => { runs.push(row.id); return null; } });
+    await f.send(query)(); f.render(); assert.deepEqual(runs, [], query); assert.equal(f.backendCalls, 0);
+    assert.match(f.text(), /could not identify one matching scene/); f.close();
+  }
+  let selected; const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, routines: [scene('a', 'Morning'), scene('b', 'Evening')], onRunRoutine: async row => { selected = row.id; return null; } });
+  await f.send('good morning')(); assert.equal(selected, 'a'); f.close();
+  const named = fixture('AiAssistantModal', { isOpen: true, onClose() {}, routines: [scene('a', 'Morning'), scene('b', 'Evening Scene')], onRunRoutine: async row => { selected = row.id; return null; } });
+  await named.send('run "Evening Scene"')(); assert.equal(selected, 'b'); named.close();
+});
+
+test('a missing or rejected run acknowledgement stays unconfirmed without automatic retry', async () => {
+  for (const outcome of ['null', 'throw']) {
+    let runs = 0; const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, routines: [scene('a', 'Morning')], onRunRoutine: async () => { runs++; if (outcome === 'throw') throw new Error('response lost after publication'); return null; } });
+    await f.send('run Morning scene')(); f.render();
+    assert.equal(runs, 1); assert.match(f.text(), /Scene execution could not be confirmed/);
+    assert.match(f.text(), /before running it again/); assert.doesNotMatch(f.text(), /request sent|Ran Scene|no commands/i); f.close();
+  }
+});
+
+test('scene names containing generic control or room words never fall through to unrelated device actions', async () => {
+  for (const name of ['All Off', 'Turn On Light', 'Living Room']) {
+    const runs = [], controls = [];
+    const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, routines: [scene('selected', name)], devices: [{ device_id: 'unrelated-panel', switches: [true, true] }], onToggleSwitch: (...args) => controls.push(args), onRunRoutine: async row => { runs.push(row.id); return null; } });
+    await f.send('run ' + name + ' scene')(); f.render();
+    assert.deepEqual(runs, ['selected'], name); assert.deepEqual(controls, [], name); assert.equal(f.backendCalls, 0); f.close();
+  }
+});
+
+test('scene results cannot enter another session, home, or closed assistant', async () => {
+  for (const exit of ['logout', 'home', 'close']) {
+    const pending = deferred(); const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, routines: [scene('a', 'Morning')], onRunRoutine: () => pending.promise });
+    const work = f.send('run Morning scene')();
+    if (exit === 'home') { f.props.homeId = 'home-b'; f.render(); } else f[exit]();
+    const changes = f.changes; pending.resolve(result([action(0, 'broker_accepted')])); await work; await settle();
+    assert.equal(f.changes, changes, exit); f.close();
+  }
+});
+
+test('routine history shows mixed deliveries and matches later telemetry by UUID or hardware ID without duplicate failure rows', () => {
+  const f = fixture('HistoryPanel', { run: { results: [action(0, 'broker_accepted'), action(1, 'not_sent', { code: 'DEVICE_OFFLINE', reason: 'The device is offline.' }), action(2, 'unconfirmed', { reason: 'Broker acknowledgement timed out.' })], commands: [
+    { id: '1', deviceId: 'database-id', hardwareId: 'panel-0', device: 'Renamed panel', channel: 1, target: true, outcome: 'observed', observed_at: '2026-12-03T10:00:00Z' },
+    { id: '2', deviceId: 'panel-1', device: 'Panel 1', channel: 2, target: true, outcome: 'failed', failure: 'The device is offline.' },
+  ] } }, 'RoutineRunDetails');
+  assert.match(f.text(), /Broker accepted command/); assert.match(f.text(), /Matching state reported/); assert.match(f.text(), /Command not sent · DEVICE_OFFLINE/);
+  assert.match(f.text(), /Command delivery unconfirmed/); assert.match(f.text(), /Switch 1 · Light ON/);
+  assert.equal(f.text().match(/The device is offline\./g)?.length, 1); assert.doesNotMatch(f.text(), /Renamed panel|Switch 1 on|undefined/);
+});
+
+test('legacy failed results remain unconfirmed and a missing final history result does not invent success', () => {
+  const legacy = fixture('HistoryPanel', { run: { results: [{ device: 'Old panel', channel: 1, sent: false, reason: 'Connection lost' }], commands: [] } }, 'RoutineRunDetails');
+  assert.match(legacy.text(), /Command delivery unconfirmed/); assert.doesNotMatch(legacy.text(), /Command not sent|Broker accepted command/);
+  const pending = fixture('HistoryPanel', { run: { results: null, commands: [{ id: '1', device: 'Panel', channel: 1, target: false, outcome: 'sent' }] } }, 'RoutineRunDetails');
+  assert.match(pending.text(), /Broker accepted — awaiting telemetry/); assert.match(pending.text(), /Run outcome has not been recorded yet/);
+});

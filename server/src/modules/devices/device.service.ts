@@ -1,7 +1,7 @@
 import { markObserved } from '../history/history.service.js';
 import { memberDeviceScope } from '../homes/home.access.js';
 import { normalizeReadings, normalizeSwitches } from './telemetry.js';
-import { emqxService } from '../mqtt/emqx.client.js';
+import { emqxService, SwitchPublishError } from '../mqtt/emqx.client.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
 import { GatePulseController, GatePulseError } from './gate-pulse.js';
@@ -11,6 +11,9 @@ import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisp
 
 export class SwitchDisplayConfigError extends Error {
   constructor(message: string, public status: number) { super(message); }
+}
+export class SwitchCommandError extends Error {
+  constructor(public code: string, public delivery: 'not_sent' | 'unconfirmed', message: string) { super(message); }
 }
 
 const defaultDisplayConfig: SwitchDisplayConfig = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 100 };
@@ -758,9 +761,12 @@ class DeviceService {
     channel: number;
     state: boolean;
     switches: Record<string, boolean>;
+    delivery: 'broker_accepted';
+    hardwareConfirmed: false;
+    historySaved: boolean;
   }> {
     if (!Number.isInteger(channel) || channel < 1 || !['on', 'off', 'toggle'].includes(action)) {
-      throw new Error('Invalid switch command');
+      throw new SwitchCommandError('INVALID_ACTION', 'not_sent', 'Invalid switch command');
     }
     // 1. Resolve the control channel from the registered device capabilities.
     const devRes = await db.query(
@@ -770,16 +776,18 @@ class DeviceService {
          AND CASE WHEN d.model_code IN ('EMS1', 'EMS3') THEN $2::int = 1 ELSE e.endpoint_index = $2 END
        LIMIT 1`,
       [identifier, channel]
-    );
+    ).catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE', 'not_sent', 'The command could not be prepared. Please try again.'); });
     if (devRes.rows.length === 0) {
-      throw new Error(`Device ${identifier} not found in database`);
+      throw new SwitchCommandError('DEVICE_UNAVAILABLE', 'not_sent', 'Device or switch is unavailable in this location.');
     }
 
     const device = devRes.rows[0];
     if (device.model_code === 'GATE' && (this.gatePulses.isActive(device.device_id) || emqxService.isGatePulsePending(device.device_id))) {
       throw new GatePulseError('The previous gate pulse must finish before another command.', 409);
     }
-    const isOnline = device.is_online && device.last_seen_at && Date.now() - new Date(device.last_seen_at).getTime() <= 12000;
+    const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+    const now = Date.now();
+    const isOnline = device.is_online && Number.isFinite(seenAt) && seenAt >= now - 12000 && seenAt <= now + 5000;
     const deviceId = device.device_id;
     const currentSwitches = (device.switches as Record<string, boolean>) || {};
     const currentVal = Boolean(currentSwitches[String(channel)]);
@@ -794,16 +802,19 @@ class DeviceService {
     const { rows } = await db.query(
       'INSERT INTO device_activity (device_id, run_id, channel, target) VALUES ($1, $2, $3, $4) RETURNING id',
       [device.id, runId ?? null, channel, targetState]
-    );
+    ).catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE', 'not_sent', 'The command could not be prepared. Please try again.'); });
     try {
       if (!isOnline) throw new Error('Device offline');
       await emqxService.sendSwitchCommand(deviceId, channel, targetState);
     } catch (error) {
-      const reason = isOnline ? 'The broker did not accept the command' : 'Device offline';
-      await db.query("UPDATE device_activity SET status = 'failed', failure = $2 WHERE id = $1", [rows[0].id, reason]);
-      throw new Error(reason, { cause: error });
+      const delivery = !isOnline ? 'not_sent' : error instanceof SwitchPublishError ? error.delivery : 'unconfirmed';
+      const code = !isOnline ? 'DEVICE_OFFLINE' : delivery === 'not_sent' ? 'BROKER_UNAVAILABLE' : 'COMMAND_UNCONFIRMED';
+      const reason = !isOnline ? 'Device offline' : delivery === 'not_sent' ? 'The broker is unavailable. No command was sent.' : 'The broker did not confirm the command. It may still reach the device.';
+      try { await db.query('UPDATE device_activity SET status=$3,failure=$2 WHERE id=$1', [rows[0].id, reason, delivery === 'unconfirmed' ? 'unconfirmed' : 'failed']); } catch { /* preserve delivery uncertainty even if audit storage fails */ }
+      throw new SwitchCommandError(code, delivery, reason);
     }
-    await db.query("UPDATE device_activity SET status = 'sent' WHERE id = $1", [rows[0].id]);
+    let historySaved = true;
+    try { await db.query("UPDATE device_activity SET status = 'sent' WHERE id = $1", [rows[0].id]); } catch { historySaved = false; }
 
     // Confirmed state comes from firmware telemetry. This response describes the requested command.
     const updatedSwitches = { ...currentSwitches, [String(channel)]: targetState };
@@ -813,6 +824,9 @@ class DeviceService {
       channel,
       state: targetState,
       switches: updatedSwitches,
+      delivery: 'broker_accepted',
+      hardwareConfirmed: false,
+      historySaved,
     };
   }
 

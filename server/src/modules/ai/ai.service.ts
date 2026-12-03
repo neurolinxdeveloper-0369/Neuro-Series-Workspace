@@ -267,6 +267,14 @@ export class AiService {
     model: string;
   }> {
     const telemetry = await this.getRealtimeContext(userId, requestedHomeId);
+    // Explicit scene intent must never fall into generic "all off" / "turn on"
+    // controls or a provider-selected action. The client owns the confirmed run.
+    if (/\bscene\b/i.test(message) && /\b(run|start|activate|execute|trigger|launch)\b/i.test(message)) {
+      return { reply: 'Open Routines to choose the scene you want to run. No scene commands have been sent.',
+        action: { type: 'nav', tabId: 'routines', label: 'Open Routines' },
+        realtimeContext: { homeName: telemetry.homeName, totalDevices: telemetry.totalDevices, onlineDevices: telemetry.onlineDevices, offlineDevices: telemetry.offlineDevices },
+        provider: 'grounded-engine', model: 'scene-proposal' };
+    }
     const ollamaCheck = await this.isOllamaAvailable();
 
     // If Ollama is available locally, run grounded prompt through Ollama
@@ -338,7 +346,7 @@ When the user asks how many switches are turned ON or what switches are in a roo
 \`\`\`json
 {"action":"control","deviceId":"<deviceId>","channel":<channel_number>,"targetState":"on"|"off"}
 \`\`\`
-- If running a scene, include:
+- Scene actions are proposals only. Never claim that a scene has run or that its switches changed. Suggest opening Routines and include:
 \`\`\`json
 {"action":"scene","routineId":"<routineId>"}
 \`\`\``;
@@ -373,10 +381,12 @@ When the user asks how many switches are turned ON or what switches are in a roo
 
           // Parse any JSON action block
           let action: AiChatAction | undefined;
+          let sceneProposal = false;
           const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/);
           if (jsonMatch && jsonMatch[1]) {
             try {
               const parsed = JSON.parse(jsonMatch[1]);
+              sceneProposal = parsed.action === 'scene';
               if (parsed.action === 'control' && typeof parsed.deviceId === 'string' && Number.isInteger(parsed.channel) &&
                   (parsed.targetState === 'on' || parsed.targetState === 'off')) {
                 const device = await findOwnedDevice(userId, parsed.deviceId);
@@ -390,13 +400,12 @@ When the user asks how many switches are turned ON or what switches are in a roo
                   label: `${parsed.targetState === 'on' ? 'Turned ON' : 'Turned OFF'} Channel ${parsed.channel}`,
                 };
               } else if (parsed.action === 'scene' && typeof parsed.routineId === 'string') {
-                if (!telemetry.routines.some(routine => routine.id === parsed.routineId)) throw new Error('Routine not found in the active location');
-                const outcome = await routineService.executeRoutine(parsed.routineId, userId);
-                if (!outcome.success) throw new Error('Some or all routine commands could not be sent');
+                const scene = telemetry.routines.find(routine => routine.id === parsed.routineId && routine.type === 'scene');
+                if (!scene) throw new Error('Scene not found in the active location');
                 action = {
                   type: 'scene',
                   routineId: parsed.routineId,
-                  label: `Executed Scene`,
+                  label: `Open ${scene.name} in Routines`,
                 };
               } else if (parsed.action === 'whatsapp_support') {
                 action = {
@@ -409,7 +418,7 @@ When the user asks how many switches are turned ON or what switches are in a roo
             } catch {}
           }
 
-          const cleanReply = rawContent.replace(/```json[\s\S]*?```/g, '').trim();
+          const cleanReply = sceneProposal ? 'Open Routines to choose the scene you want to run. No scene commands have been sent.' : rawContent.replace(/```json[\s\S]*?```/g, '').trim();
 
           return {
             reply: cleanReply || rawContent,
@@ -662,19 +671,8 @@ When the user asks how many switches are turned ON or what switches are in a roo
 
     // I. Run Scene
     else if (q.includes('good morning') || (q.includes('run') && q.includes('scene'))) {
-      const routine = telemetry.routines.find(r => r.type === 'scene' && r.name.toLowerCase().includes('morning')) || telemetry.routines.find(r => r.type === 'scene');
-      if (routine) {
-        action = {
-          type: 'scene',
-          routineId: routine.id,
-          label: `Ran ${routine.name}`,
-        };
-        const outcome = await routineService.executeRoutine(routine.id, userId).catch(() => null);
-        if (outcome?.success) reply = 'Scene commands sent for ' + routine.name + '. Device confirmation updates the controls.';
-        else { action = undefined; reply = 'Could not run the scene completely. Check device connections and try again.'; }
-      } else {
-        reply = `🌅 Good morning! Your home is online and responsive. You have not configured a specific "Good Morning" scene yet—tap the **+** button in Routines to create one.`;
-      }
+      action = { type: 'nav', tabId: 'routines', label: 'Open Routines' };
+      reply = 'Open Routines to choose the scene you want to run. No scene commands have been sent.';
     }
 
     // J. Default fallback

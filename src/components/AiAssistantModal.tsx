@@ -14,6 +14,7 @@ import {
 import { getAssetUrl } from '../utils/assets';
 import { aiApi } from '../services/ai';
 import { authStorage } from '../services/auth';
+import type { SceneRunResult, SmartRoutine } from '../services/routine';
 
 // Brand-accurate WhatsApp SVG Icon
 const WhatsAppIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
@@ -42,10 +43,10 @@ interface AiAssistantModalProps {
   onClose: () => void;
   devices?: any[];
   rooms?: any[];
-  routines?: any[];
+  routines?: SmartRoutine[];
   currentHomeName?: string;
   onToggleSwitch?: (deviceId: string, switchIndex: number, targetState: boolean) => void;
-  onRunRoutine?: (routine: any) => void;
+  onRunRoutine?: (routine: SmartRoutine) => Promise<SceneRunResult | null>;
   onNavigateTab?: (tabId: 'devices' | 'explore' | 'home' | 'menu' | 'routines') => void;
 }
 
@@ -61,6 +62,8 @@ const QUICK_PROMPTS = [
 ];
 
 const SUPPORT_PHONE = '917995558994';
+const isSceneRequest = (query: string) => /\bgood morning\b/i.test(query)
+  || (/\bscene\b/i.test(query) && /\b(?:run|start|activate)\b/i.test(query));
 
 export const AiAssistantModal = ({
   isOpen,
@@ -92,11 +95,13 @@ export const AiAssistantModal = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const workGeneration = useRef(0);
+  const scenePending = useRef(false);
   const recognitionRef = useRef<{ abort: () => void } | null>(null);
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     workGeneration.current++;
+    scenePending.current = false;
     return () => {
       workGeneration.current++;
       recognitionRef.current?.abort(); recognitionRef.current = null;
@@ -149,6 +154,44 @@ export const AiAssistantModal = ({
   // Smart Home AI Grounded Response Generator (Real-time device & room telemetry fallback)
   const generateAiResponse = async (userInput: string): Promise<{ text: string; action?: ChatMessage['actionTaken'] }> => {
     const q = userInput.toLowerCase().trim();
+
+    // Scene names can contain control words (for example, "All Off"). Resolve
+    // their explicit intent before any generic telemetry or switch command.
+    if (isSceneRequest(userInput)) {
+      const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
+        .replace(/[“”"']/g, '').replace(/[.!?]+$/g, '').replace(/\s+/g, ' ').trim();
+      const scenes = routines.filter(routine => routine.type === 'scene');
+      const command = normalize(userInput);
+      let candidates: SmartRoutine[] = [];
+      if (command === 'good morning') {
+        candidates = scenes.filter(scene => /\bmorning\b/.test(normalize(scene.name)));
+      } else {
+        const match = command.match(/^(?:please )?(?:(?:can|could) you )?(?:please )?(?:run|start|activate) (?:the )?(.+?)(?: please)?$/);
+        const requested = match?.[1].replace(/^scene(?:\s+|$)/, '').replace(/\s+scene$/, '').trim();
+        const names = [match?.[1], requested];
+        candidates = requested === '' ? scenes : requested ? scenes.filter(scene => names.includes(normalize(scene.name))) : [];
+      }
+      const scene = candidates.length === 1 ? candidates[0] : undefined;
+      if (scene && onRunRoutine) {
+        let result: SceneRunResult | null;
+        try { result = await onRunRoutine(scene); } catch { result = null; }
+        if (!result) return {
+          text: 'Scene execution could not be confirmed. Review scene results or routine history before running it again.',
+        };
+        const accepted = result.results.filter(action => action.delivery === 'broker_accepted').length;
+        const notSent = result.results.filter(action => action.delivery === 'not_sent').length;
+        const unconfirmed = result.results.filter(action => action.delivery === 'unconfirmed').length;
+        return {
+          text: `${scene.name}: ${accepted} command(s) accepted by the broker, ${notSent} not sent, ${unconfirmed} delivery unconfirmed. Review scene results for each switch. Device state is confirmed only by telemetry.`,
+          action: { type: 'scene', label: `Reviewed scene request: ${scene.name}` },
+        };
+      }
+      return {
+        text: !scenes.length ? 'No scene is available to run. Create a scene in Routines first.'
+          : !onRunRoutine ? 'Scene controls are unavailable here. Open Routines to review your access.'
+          : 'I could not identify one matching scene. Open Routines and choose the scene you want to run.',
+      };
+    }
 
     // 1. Specific Room & Switch Status Breakdown (e.g. Living room, switches on, which are on, scene controlled)
     if (
@@ -397,21 +440,6 @@ export const AiAssistantModal = ({
       };
     }
 
-    // 9. Run Scene
-    if (q.includes('good morning') || (q.includes('run') && q.includes('scene'))) {
-      const scene = routines.find(r => r.type === 'scene' && r.name?.toLowerCase().includes('morning')) || routines.find(r => r.type === 'scene');
-      if (scene && onRunRoutine) {
-        onRunRoutine(scene);
-        return {
-          text: 'Scene request sent for ' + (scene.name || 'Scene') + '. Device confirmation updates the controls.',
-          action: { type: 'scene', label: `Ran Scene: ${scene.name}` },
-        };
-      }
-      return {
-        text: `No scene is available to run. Create a scene in Routines first.`,
-      };
-    }
-
     // 10. Navigation commands
     if (q.includes('routines') || q.includes('go to routines') || q.includes('open routines')) {
       if (onNavigateTab) onNavigateTab('routines');
@@ -446,7 +474,9 @@ export const AiAssistantModal = ({
     const generation = workGeneration.current;
     const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
     const query = (textToSend || inputText).trim();
-    if (!query || isTyping || !current()) return;
+    const sceneRequest = isSceneRequest(query);
+    if (!query || isTyping || !current() || (sceneRequest && scenePending.current)) return;
+    if (sceneRequest) scenePending.current = true;
 
     const userMsg: ChatMessage = {
       id: `msg_user_${Date.now()}`,
@@ -464,8 +494,14 @@ export const AiAssistantModal = ({
       let actionObj: ChatMessage['actionTaken'] | undefined;
       let providerName = ollamaStatus.available ? `Ollama (${ollamaStatus.model})` : 'Neuro Engine (Real-Time Grounded)';
 
-      // 1. Try hitting the Ollama backend API (grounded in live PostgreSQL + EMQX state)
-      try {
+      // Scene controls always use the explicit, reviewed run API. A provider reply is not a run acknowledgement.
+      if (sceneRequest) {
+        const localRes = await generateAiResponse(query);
+        if (!current()) return;
+        aiText = localRes.text;
+        actionObj = localRes.action;
+        providerName = 'Neuro AI (Scene request)';
+      } else try {
         const historyPayload = messages.slice(-5).map((m) => ({
           role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
           content: m.text,
@@ -539,7 +575,10 @@ export const AiAssistantModal = ({
         },
       ]);
     } finally {
-      if (current()) setIsTyping(false);
+      if (current()) {
+        if (sceneRequest) scenePending.current = false;
+        setIsTyping(false);
+      }
     }
   };
 

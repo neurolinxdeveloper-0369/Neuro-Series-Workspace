@@ -6,6 +6,7 @@ import { routineService } from './routine.service.js';
 import { validateSchedule } from './schedule.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
 import type { CreateRoutineDTO, UpdateRoutineDTO } from './routine.types.js';
+import { sceneFailure } from './scene-execution.js';
 
 export const routineRouter = Router();
 
@@ -32,7 +33,7 @@ routineRouter.get('/history/:homeId', async (req: AuthenticatedRequest, res, nex
     const runs = await db.query(`
       SELECT r.id, r.name, r.created_at, r.scheduled_at, r.results,
            COALESCE((SELECT jsonb_agg(to_jsonb(detail) ORDER BY detail.id)
-             FROM (SELECT a.id, d.custom_name AS device, a.channel, a.target, a.failure, a.observed_at, ${activityOutcome}
+             FROM (SELECT a.id, a.device_id AS "deviceId",d.device_id AS "hardwareId",d.custom_name AS device, a.channel, a.target, a.failure, a.observed_at,a.created_at, ${activityOutcome}
                    FROM device_activity a JOIN devices d ON d.id = a.device_id WHERE a.run_id = r.id) detail
            ), '[]'::jsonb) AS commands
       FROM routine_history r WHERE r.home_id = $1 AND r.user_id = $2 ORDER BY r.created_at DESC LIMIT 50
@@ -51,8 +52,7 @@ routineRouter.get('/:id', async (req: AuthenticatedRequest, res: Response) => {
     }
     return res.json({ success: true, routine });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch routine';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load this routine. Please try again.' });
   }
 });
 
@@ -76,8 +76,8 @@ routineRouter.post('/', async (req: AuthenticatedRequest, res: Response) => {
     const created = await routineService.createRoutine(userId, body);
     return res.status(201).json({ success: true, routine: created });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to create routine';
-    return res.status(500).json({ success: false, error: message });
+    const failure = sceneFailure(error);
+    return res.status(failure.status).json({ success: false, error: failure.message, code: failure.code });
   }
 });
 
@@ -98,8 +98,8 @@ routineRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
     }
     return res.json({ success: true, routine: updated });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to update routine';
-    return res.status(500).json({ success: false, error: message });
+    const failure = sceneFailure(error);
+    return res.status(failure.status).json({ success: false, error: failure.message, code: failure.code });
   }
 });
 
@@ -120,10 +120,12 @@ routineRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) =>
 routineRouter.post('/:id/run', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const result = await routineService.executeRoutine(id, req.user!.id);
+    const body = req.body;
+    if (body !== undefined && (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'requestId'))) return res.status(400).json({ success: false, error: 'Provide only a scene request ID.', code: 'INVALID_SCENE_REQUEST' });
+    const result = await routineService.executeRoutine(id, req.user!.id, body?.requestId);
     return res.json(result);
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to execute routine';
-    return res.status(error instanceof RangeError ? 400 : 500).json({ success: false, error: message });
+    const failure = sceneFailure(error);
+    return res.status(failure.status).json({ success: false, error: failure.message, code: failure.code });
   }
 });

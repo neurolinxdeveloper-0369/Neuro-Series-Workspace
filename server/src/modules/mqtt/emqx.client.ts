@@ -4,6 +4,10 @@ import { MQTT_TOPICS } from './emqx.topics.js';
 import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
 import { GatePulseTransport } from './gate-pulse-transport.js';
 
+export class SwitchPublishError extends Error {
+  constructor(public delivery: 'not_sent' | 'unconfirmed') { super(delivery === 'not_sent' ? 'MQTT broker is unavailable' : 'MQTT command delivery is unconfirmed'); }
+}
+
 class EmqxService {
   private client: MqttClient | null = null;
   private gatePulses = new GatePulseTransport(deviceId => ENV.MQTT_USE_LEGACY_COMMAND_TOPICS ? MQTT_TOPICS.getLegacyCommandTopic(deviceId) : MQTT_TOPICS.getCommandTopic(deviceId));
@@ -180,7 +184,7 @@ class EmqxService {
   public sendSwitchCommand(deviceId: string, channel: number | string, state: boolean): Promise<void> {
     return new Promise((resolve, reject) => {
       if (!this.client || !this.client.connected) {
-        return reject(new Error('MQTT Client not connected to EMQX broker'));
+        return reject(new SwitchPublishError('not_sent'));
       }
 
       const topic = ENV.MQTT_USE_LEGACY_COMMAND_TOPICS ? MQTT_TOPICS.getLegacyCommandTopic(deviceId) : MQTT_TOPICS.getCommandTopic(deviceId);
@@ -195,14 +199,16 @@ class EmqxService {
 
       const payloadStr = JSON.stringify(envelope);
       
-      this.client.publish(topic, payloadStr, { qos: 1 }, (err) => {
-        if (err) {
-          console.error(`❌ Failed to publish switch command to ${topic}:`, err);
-          return reject(err);
-        }
-        console.log(`📤 [EMQX HARDWARE COMMAND] Sent to ${topic}:`, payloadStr);
-        resolve();
-      });
+      let settled = false;
+      const finish = (error?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(new SwitchPublishError('unconfirmed')); else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('Broker acknowledgement timed out')), 8000);
+      try { this.client.publish(topic, payloadStr, { qos: 1, retain: false }, finish); }
+      catch { finish(new Error('Broker acknowledgement unavailable')); }
     });
   }
 

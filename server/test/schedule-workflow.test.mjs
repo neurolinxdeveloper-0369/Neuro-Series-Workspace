@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { dueScheduleTargets, parseScheduleTime, validateSchedule } from '../dist/modules/routines/schedule.js';
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 const { routineService } = await import('../dist/modules/routines/routine.service.js');
+const { db } = await import('../dist/config/database.js');
 
 const scheduled = {
   type: 'schedule', is_active: true, icon: 'sun', schedule_time: '07:00 AM IST', schedule_off_time: '10:00 PM IST', repeat_days: ['Fri'],
@@ -42,15 +43,17 @@ test('invalid and ambiguous times are rejected rather than wrapped into another 
 test('manual schedule execution is rejected without dispatching device actions', async context => {
   context.mock.method(routineService, 'getRoutineById', async () => scheduled);
   const dispatch = context.mock.method(routineService, 'dispatchActions', async () => ({ success: true }));
-  await assert.rejects(routineService.executeRoutine('schedule', 'owner'), /Schedules run automatically/);
+  await assert.rejects(routineService.executeRoutine(randomUUID(), randomUUID()), /Schedules run automatically/);
   assert.equal(dispatch.mock.calls.length, 0);
 });
 
 test('manual scene execution dispatches immediately, even with a clock icon', async context => {
-  const scene = { ...scheduled, type: 'scene', icon: 'clock' };
+  const scene = { ...scheduled, id: randomUUID(), user_id: randomUUID(), home_id: null, type: 'scene', icon: 'clock', actions: [{ deviceId: 'panel', channel: 1, targetState: true }] };
   context.mock.method(routineService, 'getRoutineById', async () => scene);
+  context.mock.method(db, 'query', async () => ({ rows: [{ id: 'panel', device_id: 'panel', home_id: null }] }));
+  context.mock.method(db, 'connect', async () => ({ query: async query => ({ rowCount: 1, rows: String(query?.text ?? query).includes('pg_try_advisory_lock') ? [{ locked: true }] : [] }), release() {} }));
   const dispatch = context.mock.method(routineService, 'dispatchActions', async () => ({ success: true, executedActions: 1, failedActions: 0 }));
-  assert.equal((await routineService.executeRoutine('scene', 'owner')).success, true);
+  assert.equal((await routineService.executeRoutine(scene.id, scene.user_id)).success, true);
   assert.equal(dispatch.mock.calls.length, 1);
   assert.equal(dispatch.mock.calls[0].arguments[0], scene);
 });
