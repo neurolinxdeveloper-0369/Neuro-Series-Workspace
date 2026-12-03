@@ -25,6 +25,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
 })
 public class DeviceFeaturesPlugin extends Plugin {
     private static final String CHANNEL = "device-alerts";
+    private CancellationSignal authenticationCancellation;
+    private PluginCall authenticationCall;
+    private AtomicBoolean authenticationFinished;
+
+    private void cancelActiveAuthentication() {
+        CancellationSignal cancellation = authenticationCancellation;
+        PluginCall call = authenticationCall;
+        AtomicBoolean finished = authenticationFinished;
+        authenticationCancellation = null;
+        authenticationCall = null;
+        authenticationFinished = null;
+        if (finished != null && finished.compareAndSet(false, true) && call != null) {
+            call.reject("Authentication cancelled");
+        }
+        if (cancellation != null) cancellation.cancel();
+    }
+
+    @PluginMethod
+    public void cancelAuthentication(PluginCall call) {
+        getActivity().runOnUiThread(() -> { cancelActiveAuthentication(); call.resolve(); });
+    }
 
     private boolean biometricsAvailable() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
@@ -46,12 +67,17 @@ public class DeviceFeaturesPlugin extends Plugin {
     @PluginMethod
     public void authenticate(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            cancelActiveAuthentication();
             if (!biometricsAvailable()) {
                 call.reject("Enroll fingerprint or face authentication in Android Settings.");
                 return;
             }
             try {
                 AtomicBoolean finished = new AtomicBoolean();
+                CancellationSignal cancellation = new CancellationSignal();
+                authenticationCancellation = cancellation;
+                authenticationCall = call;
+                authenticationFinished = finished;
                 BiometricPrompt.Builder builder = new BiometricPrompt.Builder(getActivity())
                     .setTitle("Unlock Neuro Touch");
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -61,18 +87,35 @@ public class DeviceFeaturesPlugin extends Plugin {
                         if (finished.compareAndSet(false, true)) call.reject("Authentication cancelled");
                     });
                 }
-                builder.build().authenticate(new CancellationSignal(), getContext().getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                builder.build().authenticate(cancellation, getContext().getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
                     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                        if (finished.compareAndSet(false, true)) call.resolve();
+                        if (finished.compareAndSet(false, true)) {
+                            if (authenticationCancellation == cancellation) {
+                                authenticationCancellation = null; authenticationCall = null; authenticationFinished = null;
+                            }
+                            call.resolve();
+                        }
                     }
                     @Override public void onAuthenticationError(int errorCode, CharSequence reason) {
-                        if (finished.compareAndSet(false, true)) call.reject(reason.toString());
+                        if (finished.compareAndSet(false, true)) {
+                            if (authenticationCancellation == cancellation) {
+                                authenticationCancellation = null; authenticationCall = null; authenticationFinished = null;
+                            }
+                            call.reject(reason.toString());
+                        }
                     }
                 });
             } catch (RuntimeException error) {
-                call.reject("Unable to start biometric authentication");
+                if (authenticationCall == call) cancelActiveAuthentication();
+                else call.reject("Unable to start biometric authentication");
             }
         });
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        cancelActiveAuthentication();
+        super.handleOnDestroy();
     }
 
     @PluginMethod

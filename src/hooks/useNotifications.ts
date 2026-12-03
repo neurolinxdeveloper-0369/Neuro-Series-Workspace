@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../services/api';
 import { deviceFeatures } from '../services/deviceFeatures';
+import { authStorage } from '../services/auth';
 
 export interface DeviceNotification {
   id: string;
@@ -13,6 +14,11 @@ export interface DeviceNotification {
 }
 
 export function useNotifications(account?: string) {
+  const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
+  const mounted = useRef(true);
+  const currentAccount = useRef(account); currentAccount.current = account;
+  const current = () => mounted.current && currentAccount.current === account && authStorage.isCurrentSession(sessionIdentity);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [entries, setEntries] = useState<{ account?: string; items: DeviceNotification[] }>({ items: [] });
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -27,7 +33,7 @@ export function useNotifications(account?: string) {
   useEffect(() => {
     if (!account) return;
     let active = true;
-    void deviceFeatures.notificationPermission().then(state => { if (active) setPermission(state); }, () => { if (active) setPermission('unavailable'); });
+    void deviceFeatures.notificationPermission().then(state => { if (active && current()) setPermission(state); }, () => { if (active && current()) setPermission('unavailable'); });
     return () => { active = false; };
   }, [account]);
 
@@ -36,11 +42,11 @@ export function useNotifications(account?: string) {
     let active = true;
     let busy = false;
     async function load() {
-      if (busy) return;
+      if (busy || !current()) return;
       busy = true;
       try {
         const response = await api.get<{ notifications: DeviceNotification[] }>('/notifications');
-        if (!active || !account) return;
+        if (!active || !account || !current()) return;
         const incoming = response.notifications;
         if (!Array.isArray(incoming)) throw new Error('Unexpected notification response');
         setEntries({ account, items: incoming });
@@ -56,7 +62,7 @@ export function useNotifications(account?: string) {
           lastSeen.current = { account, id: 0n };
         }
       } catch {
-        if (active) setError('Notifications could not be refreshed.');
+        if (active && current()) setError('Notifications could not be refreshed.');
       } finally {
         busy = false;
       }
@@ -73,29 +79,32 @@ export function useNotifications(account?: string) {
   }, [account, enabled, refresh]);
 
   async function setSystemEnabled(value: boolean) {
-    if (!account) return;
+    if (!account || !current()) return;
     setNotice('');
     try {
       const state = value ? await deviceFeatures.notificationPermission(true) : permission;
+      if (!current()) return;
       setPermission(state);
       const checked = value && state === 'granted';
       localStorage.setItem(prefKey, checked ? 'on' : 'off');
       setPref({ account, enabled: checked });
       if (value && !checked) setNotice('System alerts are unavailable or disabled. Check notification permissions in system settings.');
     } catch {
-      setNotice('Could not change system alerts. Check notification permissions in system settings.');
+      if (current()) setNotice('Could not change system alerts. Check notification permissions in system settings.');
     }
   }
 
   async function markRead(ids: string[]) {
+    if (!account || !current()) return;
     try {
       await api.post('/notifications/read', { ids });
+      if (!current()) return;
       setEntries(previous => previous.account === account ? {
         ...previous, items: previous.items.map(item => ids.includes(item.id) ? { ...item, read: true } : item),
       } : previous);
       setRefresh(value => value + 1);
     } catch {
-      setError('Could not mark notifications as read.');
+      if (current()) setError('Could not mark notifications as read.');
     }
   }
 

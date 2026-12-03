@@ -173,6 +173,10 @@ export const deviceApi = {
     await api.del(`/devices/${encodeURIComponent(id)}`);
   },
 
+  pulseGate: async (id: string): Promise<{ success: boolean; pulseMs: number; delivery: 'broker_accepted'; hardwareConfirmed: false }> => {
+    return api.post(`/devices/${encodeURIComponent(id)}/action`, { channel: 1, action: 'pulse' });
+  },
+
   controlSwitch: async (id: string, channel: number, action: 'on' | 'off' | 'toggle'): Promise<{
     success: boolean;
     deviceId: string;

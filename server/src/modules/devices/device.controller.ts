@@ -6,6 +6,7 @@ import { canAccessHome, findOwnedDevice, ownsHome, requireHomeOwner } from '../h
 import { homeService } from '../homes/home.service.js';
 import { Router, type Response, type NextFunction } from 'express';
 import { deviceService, SwitchDisplayConfigError } from './device.service.js';
+import { GatePulseError } from './gate-pulse.js';
 
 export const deviceRouter = Router();
 
@@ -200,7 +201,10 @@ deviceRouter.post('/:id/action', async (req, res) => {
     if (channel === undefined || channel === null) {
       return res.status(400).json({ success: false, error: 'Channel is required (1-8)' });
     }
-    const chNum = parseInt(String(channel), 10);
+    const chNum = typeof channel === 'number' ? channel : typeof channel === 'string' && /^(?:[1-9]|1[0-2])$/.test(channel) ? Number(channel) : NaN;
+    if (action === 'pulse') {
+      return res.json({ success: true, deviceId: id, channel: 1, ...await deviceService.pulseGate(id, chNum) });
+    }
     if (action !== 'on' && action !== 'off' && action !== 'toggle') {
       return res.status(400).json({ success: false, error: 'Invalid switch action' });
     }
@@ -209,7 +213,7 @@ deviceRouter.post('/:id/action', async (req, res) => {
     return res.json({ success: true, ...result });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Switch control failed';
-    return res.status(400).json({ success: false, error: message });
+    return res.status(error instanceof GatePulseError ? error.status : 400).json({ success: false, error: message });
   }
 });
 

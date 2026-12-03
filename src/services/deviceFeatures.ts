@@ -5,6 +5,7 @@ type Permission = 'granted' | 'denied' | 'prompt' | 'unavailable';
 const plugin = registerPlugin<{
   biometricStatus(): Promise<{ available: boolean }>;
   authenticate(): Promise<void>;
+  cancelAuthentication(): Promise<void>;
   notificationPermission(): Promise<{ state: Permission }>;
   requestNotifications(): Promise<{ state: Permission }>;
   showNotification(): Promise<void>;
@@ -18,6 +19,7 @@ export const deviceFeatures = {
     return (await plugin.biometricStatus()).available;
   },
   authenticate: () => plugin.authenticate(),
+  cancelAuthentication: () => plugin.cancelAuthentication(),
 
   async notificationPermission(request = false): Promise<Permission> {
     if (isNativeDevice) return (await (request ? plugin.requestNotifications() : plugin.notificationPermission())).state;

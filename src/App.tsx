@@ -14,6 +14,8 @@ import { NotificationCenter } from './components/NotificationCenter';
 import { LockedScreen } from './components/LockedScreen';
 import { useNotifications } from './hooks/useNotifications';
 import { useBiometricLock } from './hooks/useBiometricLock';
+import { useSessionLifecycle } from './hooks/useSessionLifecycle';
+import type { SessionSnapshot } from './services/sessionStore';
 import { DeviceManagement } from './components/DeviceManagement';
 import { Capacitor } from '@capacitor/core';
 import { useScreenGestures } from './hooks/useScreenGestures';
@@ -62,7 +64,7 @@ import { AddDeviceScreen, getRoomEmoji } from './components/AddDeviceScreen';
 import { NeuroLoader } from './components/NeuroLoader';
 import { AiAssistantModal } from './components/AiAssistantModal';
 import { getAssetUrl } from './utils/assets';
-import { authStorage, authApi, type UserProfile } from './services/auth';
+import { authStorage, authApi } from './services/auth';
 import { homeApi, homeStorage, type Home as UserHome, type Room } from './services/home';
 import { deviceApi, type DeviceReading, type DeviceEndpoint } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
@@ -98,15 +100,39 @@ function applyTelemetry(device: any, state: any) {
 }
 
 export function App() {
+  const session = useSessionLifecycle();
+  const logoutMessage = session.token && session.logoutStatus
+    ? session.logoutStatus.state === 'confirmed'
+      ? 'Your previous session was signed out on the server. Your current sign-in is unchanged.'
+      : session.logoutStatus.state === 'pending'
+        ? 'Confirming server sign-out for your previous session. Your current sign-in is unchanged.'
+        : 'Server sign-out for your previous session is unconfirmed; it may remain usable until it expires. Your current sign-in is unchanged.'
+    : session.logoutStatus?.message;
+  return <>
+    <AccountWorkspace key={session.identity} session={session} />
+    {session.logoutStatus && <aside role="status" className="fixed inset-x-3 top-[calc(var(--safe-inset-top)+0.75rem)] z-[300] mx-auto max-w-lg rounded-2xl border border-sky-200 bg-white p-4 text-sm text-slate-800 shadow-lg">
+      <p>{logoutMessage}</p>
+      <div className="mt-2 flex justify-end gap-3">
+        {session.logoutStatus.canRetry && <button type="button" className="min-h-11 rounded-xl bg-sky-700 px-3 font-semibold text-white" onClick={() => { void authApi.retryLogout(); }}>{session.token ? 'Retry previous sign-out' : 'Retry server sign-out'}</button>}
+        {session.logoutStatus.state !== 'pending' && <button type="button" className="min-h-11 rounded-xl bg-slate-100 px-3 font-semibold" onClick={() => authApi.dismissLogoutStatus()}>Dismiss</button>}
+      </div>
+    </aside>}
+    {!session.token && !session.logoutStatus && ['expired', 'invalid'].includes(session.endedReason || '') && <p role="status" className="pointer-events-none fixed inset-x-3 top-[calc(var(--safe-inset-top)+0.75rem)] z-[110] mx-auto max-w-lg rounded-2xl border border-sky-200 bg-white p-3 text-center text-sm text-slate-800 shadow-sm">Your session ended. Sign in again to continue.</p>}
+  </>;
+}
+
+// Every session transition remounts all account-scoped screens and their effects.
+function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   // Sign In & User Authentication State
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => authStorage.getUser());
-  const [isSignedIn, setIsSignedIn] = useState<boolean>(() => authStorage.isAuthenticated());
-  const [isSignInOpen, setIsSignInOpen] = useState(() => hasGoogleSignInError() || hasPendingGoogleNativeSignIn());
-  const accountId = isSignedIn ? currentUser?.id : undefined;
-  const biometricLock = useBiometricLock(accountId);
+  const currentUser = session.user;
+  const isSignedIn = !!session.token;
+  const sessionIdentity = session.identity;
+  const [isSignInOpen, setIsSignInOpen] = useState(() => !session.token && !!session.endedReason || hasGoogleSignInError() || hasPendingGoogleNativeSignIn());
+  const accountId = isSignedIn ? currentUser?.id || authStorage.getAccountId() : undefined;
+  const biometricLock = useBiometricLock(accountId, sessionIdentity);
   const notifications = useNotifications(biometricLock.locked ? undefined : accountId);
   const [helpTopic, setHelpTopic] = useState<HelpTopic>();
   const [historyView, setHistoryView] = useState<'device' | 'routines' | 'energy'>();
@@ -195,7 +221,7 @@ export function App() {
   const loadRooms = async (homeId: string) => {
     try {
       const homeRooms = await homeApi.getRooms(homeId);
-      if (currentHomeId.current === homeId) {
+      if (authStorage.isCurrentSession(sessionIdentity) && currentHomeId.current === homeId) {
         const firstLoad = roomSelectionHome.current !== homeId;
         roomSelectionHome.current = homeId;
         setRooms(homeRooms);
@@ -208,12 +234,12 @@ export function App() {
   };
 
   const loadDevices = useCallback(async (homeId: string) => {
-    if (currentHomeId.current !== homeId) return;
+    if (!authStorage.isCurrentSession(sessionIdentity) || currentHomeId.current !== homeId) return;
     const request = ++deviceFetch.current;
     const token = authStorage.getToken();
     try {
       const homeDevices = await deviceApi.getDevicesByHome(homeId);
-      if (currentHomeId.current !== homeId || request !== deviceFetch.current || token !== authStorage.getToken()) return;
+      if (!authStorage.isCurrentSession(sessionIdentity) || currentHomeId.current !== homeId || request !== deviceFetch.current || token !== authStorage.getToken()) return;
       const now = Date.now();
       const mapped = (homeDevices || []).map((d: any) => {
         const isOnline = Boolean(d.is_online) && d.last_seen_at && (now - new Date(d.last_seen_at).getTime() <= 12000);
@@ -239,12 +265,12 @@ export function App() {
     } catch {
       // Leave current readings visible while reconnecting.
     }
-  }, []);
+  }, [sessionIdentity]);
 
   const loadRoutines = async (homeId?: string) => {
     try {
       const dbRoutines = await routineApi.getRoutines(homeId);
-      if (currentHomeId.current === homeId) setRoutines(dbRoutines);
+      if (authStorage.isCurrentSession(sessionIdentity) && currentHomeId.current === homeId) setRoutines(dbRoutines);
     } catch {
       // Keep the last successful snapshot on a transient failure.
     }
@@ -339,13 +365,14 @@ export function App() {
   }, []);
 
   const loadHomes = useCallback(async (openSetupIfEmpty = true) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
     const token = authStorage.getToken();
     if (!token) return;
     setIsInitializing(true);
     setHomesLoadFailed(false);
     try {
       const userHomes = await homeApi.getHomes();
-      if (authStorage.getToken() !== token) return;
+      if (!authStorage.isCurrentSession(sessionIdentity) || authStorage.getToken() !== token) return;
 
       setHomes(userHomes);
       const storedId = homeStorage.getActiveHomeId();
@@ -358,14 +385,14 @@ export function App() {
       setAllowSetupHomeClose(false);
       setIsSetupHomeOpen(!active && openSetupIfEmpty);
     } catch {
-      if (authStorage.getToken() === token) {
+      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token) {
         setActiveTab('home');
         setHomesLoadFailed(true);
       }
     } finally {
-      if (authStorage.getToken() === token) setIsInitializing(false);
+      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token) setIsInitializing(false);
     }
-  }, []);
+  }, [sessionIdentity]);
 
   useEffect(() => {
     const token = authStorage.getToken();
@@ -374,21 +401,11 @@ export function App() {
       return;
     }
 
-    void authApi.getProfile().then(profile => {
-      const currentToken = authStorage.getToken();
-      if (currentToken && currentToken !== token) return;
-      if (!currentToken) {
-        setCurrentUser(null);
-        setIsSignedIn(false);
-        homeStorage.clearActiveHomeId();
-        if (initialInviteCode.current) setIsSignInOpen(true);
-        setIsInitializing(false);
-        return;
-      }
-      if (profile) setCurrentUser(profile);
+    void authApi.getProfile().then(() => {
+      if (!authStorage.isCurrentSession(sessionIdentity) || authStorage.getToken() !== token) return;
       void loadHomes();
     });
-  }, [loadHomes]);
+  }, [loadHomes, sessionIdentity]);
 
   // Automatically dismiss native splash screen once dashboard has finished loading
   useEffect(() => {
@@ -487,7 +504,7 @@ export function App() {
 
   // Guard actions requiring user authentication
   const handleProtectedAction = (action?: () => void) => {
-    if (!isSignedIn) {
+    if (!isSignedIn || !authStorage.isCurrentSession(sessionIdentity)) {
       setIsSignInOpen(true);
     } else {
       action?.();
@@ -516,7 +533,7 @@ export function App() {
       setIsCreateRoomOpen(false);
       setNewRoomName('');
     } catch (err: any) {
-      alert(err.message || 'Failed to create room in database.');
+      if (authStorage.isCurrentSession(sessionIdentity)) alert(err.message || 'Failed to create room in database.');
     } finally {
       setIsCreatingRoom(false);
     }
@@ -1163,18 +1180,8 @@ export function App() {
   };
   useScreenGestures(canGoBack && !biometricLock.locked, goBack, () => { void refreshScreen(); });
 
-  const lockScreen = biometricLock.locked ? <LockedScreen lock={biometricLock} onSignOut={() => {
-    authApi.logout();
-    biometricLock.resetForAccountRecovery();
-    homeStorage.clearActiveHomeId();
-    setCurrentUser(null);
-    setIsSignedIn(false);
-    setSelectedDeviceForControl(null);
-    setActiveHome(null);
-    setHomes([]);
-    setActiveTab('home');
-    setIsSignInOpen(true);
-  }} /> : null;
+  const handleSignOut = () => { biometricLock.resetUnlock(); void authApi.logout(); };
+  const lockScreen = biometricLock.locked ? <LockedScreen lock={biometricLock} onSignOut={() => { biometricLock.resetForAccountRecovery(); handleSignOut(); }} /> : null;
 
   return (<>
     <div inert={biometricLock.locked} aria-hidden={biometricLock.locked || undefined}
@@ -1515,15 +1522,7 @@ export function App() {
             onHelp={() => setHelpTopic('index')}
             onNotifications={isSignedIn ? () => setShowNotifications(true) : undefined}
             unread={notifications.unread}
-            onSignOut={() => {
-              biometricLock.resetUnlock();
-              authApi.logout();
-              setCurrentUser(null);
-              setIsSignedIn(false);
-              setHomes([]);
-              setActiveHome(null);
-              homeStorage.clearActiveHomeId();
-            }}
+            onSignOut={handleSignOut}
           />
         )}
       </main>
@@ -1649,12 +1648,6 @@ export function App() {
         onHelp={setHelpTopic}
         isOpen={isSignInOpen}
         onClose={() => setIsSignInOpen(false)}
-        onSignInSuccess={(user) => {
-          setCurrentUser(user);
-          setIsSignedIn(true);
-          setActiveTab('home');
-          void loadHomes();
-        }}
       />
 
       {/* 9. Full-Screen Neuro Touch Settings */}
@@ -1672,15 +1665,7 @@ export function App() {
         onClose={() => setIsSettingsOpen(false)}
         isSignedIn={isSignedIn}
         currentUser={currentUser}
-        onSignOut={() => {
-          biometricLock.resetUnlock();
-          authApi.logout();
-          setCurrentUser(null);
-          setIsSignedIn(false);
-          setHomes([]);
-          setActiveHome(null);
-          homeStorage.clearActiveHomeId();
-        }}
+        onSignOut={handleSignOut}
         onOpenSignIn={() => {
           setIsSettingsOpen(false);
           setIsSignInOpen(true);
@@ -2360,7 +2345,7 @@ export function App() {
 
       {/* 17. Neuro AI Assistant Conversational Modal / Smart Home Voice & Chat Control */}
       <AiAssistantModal
-        isOpen={isAiAssistantOpen && canManageLocation}
+        isOpen={isAiAssistantOpen && canManageLocation && !biometricLock.locked}
         homeId={activeHome?.id}
         onClose={() => setIsAiAssistantOpen(false)}
         devices={devices}

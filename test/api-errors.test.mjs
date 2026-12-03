@@ -1,24 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { stripTypeScriptTypes } from 'node:module';
-import vm from 'node:vm';
 import { test } from 'node:test';
+import { createSessionFixture } from './helpers/session-fixture.mjs';
 
 // Execute the real client with stubbed Capacitor, build environment and fetch.
 // No HTTP request, provider delivery or PostgreSQL connection is available here.
-const source = await readFile(new URL('../src/services/api.ts', import.meta.url), 'utf8');
-const code = stripTypeScriptTypes(source.replace(/^import \{ Capacitor \} from '@capacitor\/core';\r?\n/, '').replaceAll('import.meta.env', 'fixtureEnv'))
-  .replace(/^export /gm, '') + '\nglobalThis.client = { secureApiCall, ApiError, ApiSecurityError };';
-
 function fixture(fetch, { production = false, now = Date.now() } = {}) {
-  class Clock extends Date { static now() { return now; } }
-  const context = vm.createContext({
-    fixtureEnv: { DEV: !production, PROD: production, BASE_URL: '/neuro-series/' },
-    Capacitor: { isNativePlatform: () => false },
-    fetch, AbortController, Error, TypeError, DOMException, Date: Clock, setTimeout, clearTimeout,
-  });
-  vm.runInContext(code, context);
-  return context.client;
+  return createSessionFixture({ fetch, production, now }).client;
 }
 
 const rateLimited = (body, header) => new Response(JSON.stringify({ error: 'Please wait before trying again.', ...body }), {

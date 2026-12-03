@@ -1,14 +1,36 @@
 import { authStorage } from './auth';
+import { sessionStore } from './sessionStore';
 import { Capacitor } from '@capacitor/core';
 
 type DeviceUpdateHandler = (deviceId: string, state: any) => void;
 
 class RealtimeSocketClient {
   private ws: WebSocket | null = null;
-  private listeners: Set<DeviceUpdateHandler> = new Set();
-  private readyListeners = new Set<() => void>();
+  private listeners = new Map<DeviceUpdateHandler, string>();
+  private readyListeners = new Map<() => void, string>();
   private authenticated = false;
   private reconnectTimer: any = null;
+  private identity = authStorage.getSessionIdentity();
+
+  constructor() {
+    sessionStore.subscribe(() => {
+      const identity = authStorage.getSessionIdentity();
+      if (identity === this.identity) return;
+      this.identity = identity;
+      this.disconnect();
+      this.connect();
+    });
+  }
+
+  private hasCurrentListeners() {
+    return [...this.listeners.values()].some(identity => authStorage.isCurrentSession(identity));
+  }
+
+  public disconnect() {
+    clearTimeout(this.reconnectTimer); this.reconnectTimer = null;
+    const socket = this.ws; this.ws = null; this.authenticated = false;
+    if (socket) { socket.onopen = null; socket.onmessage = null; socket.onclose = null; socket.onerror = null; socket.close(); }
+  }
 
   private getSocketUrl(): string {
     const isNative = Capacitor.isNativePlatform() || 
@@ -32,7 +54,9 @@ class RealtimeSocketClient {
 
   public connect() {
     const token = authStorage.getToken();
-    if (!token || !this.listeners.size) return;
+    if (!token || !this.hasCurrentListeners()) return;
+    const identity = authStorage.getSessionIdentity();
+    const current = () => authStorage.isCurrentSession(identity) && sessionStore.getSnapshot().token === token;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -43,17 +67,18 @@ class RealtimeSocketClient {
       this.ws = new WebSocket(url);
 
       const socket = this.ws;
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'AUTH', token }));
+      socket.onopen = () => { if (current()) socket.send(JSON.stringify({ type: 'AUTH', token })); else this.disconnect(); };
 
       this.ws.onmessage = (event) => {
-        if (this.ws !== socket) return;
+        if (this.ws !== socket || !current()) return;
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'CONNECTION_ACK') {
             this.authenticated = true;
-            for (const listener of this.readyListeners) listener();
+            for (const [listener, subscribedIdentity] of this.readyListeners) if (subscribedIdentity === identity) listener();
           } else if (data.type === 'DEVICE_STATE_CHANGED' && data.deviceId && data.state) {
-            for (const listener of this.listeners) {
+            for (const [listener, subscribedIdentity] of this.listeners) {
+              if (subscribedIdentity !== identity) continue;
               try {
                 listener(data.deviceId, data.state);
               } catch (err) {
@@ -71,10 +96,11 @@ class RealtimeSocketClient {
       };
 
       socket.onclose = event => {
-        if (this.ws !== socket) return;
+        if (this.ws !== socket || !current()) return;
         this.ws = null;
         this.authenticated = false;
-        if (this.listeners.size && event.code !== 1008) {
+        if (event.code === 1008) { sessionStore.clearSession('invalid', identity); return; }
+        if (this.hasCurrentListeners()) {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = setTimeout(() => {
             this.connect();
@@ -87,21 +113,16 @@ class RealtimeSocketClient {
   }
 
   public subscribe(handler: DeviceUpdateHandler): () => void {
-    this.listeners.add(handler);
+    this.listeners.set(handler, authStorage.getSessionIdentity());
     this.connect();
     return () => {
       this.listeners.delete(handler);
-      if (!this.listeners.size) {
-        clearTimeout(this.reconnectTimer);
-        this.ws?.close();
-        this.ws = null;
-        this.authenticated = false;
-      }
+      if (!this.hasCurrentListeners()) this.disconnect();
     };
   }
 
   public onReady(handler: () => void): () => void {
-    this.readyListeners.add(handler);
+    this.readyListeners.set(handler, authStorage.getSessionIdentity());
     return () => { this.readyListeners.delete(handler); };
   }
 

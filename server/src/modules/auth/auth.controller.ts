@@ -1,11 +1,24 @@
 import { Router, type Response } from 'express';
 import { authService } from './auth.service.js';
 import { AuthError, authUnavailable } from './auth-errors.js';
-import { authenticateToken, type AuthenticatedRequest } from './auth.middleware.js';
+import { authenticateToken, bearerToken, sessionFailure, type AuthenticatedRequest } from './auth.middleware.js';
 import { googleNativeRouter } from './google-native.controller.js';
+import { revokeSession } from './session.service.js';
+import { socketManager } from '../websocket/socket.server.js';
 
 export const authRouter = Router();
 authRouter.use('/google/native', googleNativeRouter);
+
+authRouter.post('/logout', async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  const token=bearerToken(req.headers.authorization);
+  if (!token) return res.status(401).json({success:false,error:'Access token required',code:'SESSION_REQUIRED'});
+  try {
+    const hash=await revokeSession(token);
+    socketManager.revokeSession(hash);
+    return res.json({success:true});
+  } catch(error) { return sessionFailure(res,error); }
+});
 
 const failure = (res: Response, error: unknown) => {
   const issue: AuthError = authUnavailable(error);

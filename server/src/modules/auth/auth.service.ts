@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import nodemailer from 'nodemailer';
@@ -167,6 +167,8 @@ export class AuthService {
       `);
       const { initializeGoogleNativeHandoffs } = await import('./google-native.service.js');
       await initializeGoogleNativeHandoffs();
+      const { initializeSessionRevocations } = await import('./session.service.js');
+      await initializeSessionRevocations();
       console.log('✅ Users, Auth Identities, Email OTP, and Phone OTP tables verified in PostgreSQL');
     } catch (err) {
       console.error('❌ Failed to ensure auth tables exist:', err);
@@ -178,7 +180,7 @@ export class AuthService {
     return jwt.sign(
       { id: userId, email, phone_number: phoneNumber },
       ENV.JWT_SECRET,
-      { expiresIn: '30d', audience: 'neuro-series-verified-session' }
+      { expiresIn: '30d', audience: 'neuro-series-verified-session', jwtid: randomUUID() }
     );
   }
   public async sendEmailOtp(rawEmail: unknown) {

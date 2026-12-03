@@ -1,70 +1,57 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { App as NativeApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { authStorage } from '../services/auth';
 import { deviceFeatures, isNativeDevice } from '../services/deviceFeatures';
+import { createBiometricLock } from '../utils/biometricLock';
 
 const key = (account: string) => 'neuro_biometrics:' + account;
 
-export function useBiometricLock(account?: string) {
-  const enabledFor = (id?: string) => Boolean(isNativeDevice && id && localStorage.getItem(key(id)) === 'enabled');
-  const [preference, setPreference] = useState(() => ({ account, enabled: enabledFor(account) }));
-  const [unlockedAccount, setUnlockedAccount] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const authenticating = useRef(false);
-  const currentAccount = useRef(account);
-  useEffect(() => { currentAccount.current = account; }, [account]);
+export function useBiometricLock(account?: string, sessionIdentity?: string) {
+  const input = useRef({ account, session: sessionIdentity });
+  input.current = { account, session: sessionIdentity };
+  const [, render] = useReducer(value => value + 1, 0);
+  const [controller] = useState(() => createBiometricLock({
+    supported: isNativeDevice,
+    readEnabled: id => localStorage.getItem(key(id)) === 'enabled',
+    writeEnabled: (id, enabled) => { if (enabled) localStorage.setItem(key(id), 'enabled'); else localStorage.removeItem(key(id)); },
+    available: () => deviceFeatures.biometricsAvailable(),
+    authenticate: () => deviceFeatures.authenticate(),
+    cancelAuthentication: () => deviceFeatures.cancelAuthentication(),
+    isCurrentIdentity: identity => identity.account === input.current.account && identity.session === input.current.session
+      && !!identity.session && authStorage.isCurrentSession(identity.session),
+  }, input.current));
 
-  const enabled = preference.account === account ? preference.enabled : enabledFor(account);
-  const locked = !!account && enabled && account !== unlockedAccount;
+  useLayoutEffect(() => {
+    controller.activate();
+    const unsubscribe = controller.subscribe(render);
+    return () => { unsubscribe(); controller.dispose(); };
+  }, [controller]);
+  useLayoutEffect(() => { controller.setIdentity({ account, session: sessionIdentity }); }, [controller, account, sessionIdentity]);
 
   useEffect(() => {
-    if (!isNativeDevice || !enabled || !account) return;
+    if (!isNativeDevice) return;
     let disposed = false;
-    const change = (active: boolean) => {
-      if (!disposed && !active && !authenticating.current) setUnlockedAccount(undefined);
-    };
-    // Android onPause also runs for Wi-Fi and biometric system dialogs.
-    // appStateChange uses onStop for actual backgrounding instead.
-    const listeners = [NativeApp.addListener('appStateChange', ({ isActive }) => change(isActive))];
+    const change = (active: boolean) => { if (!disposed) controller.setActive(active); };
+    // iOS appStateChange includes biometric/system interruptions. Its pause event
+    // means actual backgrounding; Android appStateChange instead uses onStop.
+    const listeners = Capacitor.getPlatform() === 'ios'
+      ? [NativeApp.addListener('pause', () => change(false)), NativeApp.addListener('resume', () => change(true))]
+      : [NativeApp.addListener('appStateChange', ({ isActive }) => change(isActive))];
     listeners.forEach(listener => { void listener.catch(() => {}); });
     return () => {
       disposed = true;
       listeners.forEach(listener => { void listener.then(handle => handle.remove(), () => {}); });
     };
-  }, [account, enabled]);
-
-  async function authenticate(nextEnabled?: boolean) {
-    if (!account || authenticating.current || !isNativeDevice) return;
-    authenticating.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      if (!await deviceFeatures.biometricsAvailable()) throw new Error('Biometrics unavailable');
-      await deviceFeatures.authenticate();
-      if (currentAccount.current !== account) return;
-      if (nextEnabled !== undefined) {
-        if (nextEnabled) localStorage.setItem(key(account), 'enabled');
-        else localStorage.removeItem(key(account));
-        setPreference({ account, enabled: nextEnabled });
-      }
-      setUnlockedAccount(account);
-    } catch {
-      setError('Could not unlock. Try your fingerprint, face, or device PIN/passcode again.');
-    } finally {
-      authenticating.current = false;
-      setBusy(false);
-    }
-  }
+  }, [controller]);
 
   return {
-    supported: isNativeDevice, enabled, locked, busy, error,
-    unlock: () => authenticate(),
-    setEnabled: (value: boolean) => authenticate(value),
-    resetUnlock: () => setUnlockedAccount(undefined),
-    resetForAccountRecovery: () => {
-      if (account) localStorage.removeItem(key(account));
-      setPreference({ account, enabled: false });
-      setUnlockedAccount(undefined);
-    },
+    ...controller.snapshot(input.current),
+    unlock: () => controller.authenticate(),
+    setEnabled: (value: boolean) => controller.authenticate(value),
+    resetUnlock: () => controller.reset(),
+    cancelUnlock: () => controller.reset(),
+    // Recovery logs out; only an authenticated settings change removes opt-in.
+    resetForAccountRecovery: () => controller.reset(),
   };
 }

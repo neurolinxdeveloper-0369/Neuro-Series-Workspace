@@ -1,4 +1,5 @@
-import { api } from './api';
+import { api, ApiError } from './api';
+import { sessionStore, tokenClaims } from './sessionStore';
 
 export interface UserProfile {
   id: string;
@@ -24,46 +25,60 @@ export const GOOGLE_WEB_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || 
   '600716895881-bjunr7bllqd3ccgmnmfmub46cfu0q8ug.apps.googleusercontent.com';
 
-const TOKEN_KEY = 'neuro_auth_token';
-const USER_KEY = 'neuro_auth_user';
-
 export const authStorage = {
   getToken: (): string | null => {
-    return typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+    sessionStore.expireIfNeeded();
+    return sessionStore.getSnapshot().token;
   },
-  getUser: (): UserProfile | null => {
-    if (typeof window === 'undefined') return null;
-    const raw = localStorage.getItem(USER_KEY);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw) as UserProfile;
-    } catch {
-      return null;
-    }
+  getUser: (): UserProfile | null => sessionStore.getSnapshot().user,
+  getAccountId: (): string | undefined => {
+    const token = sessionStore.getSnapshot().token;
+    return token ? tokenClaims(token)?.account : undefined;
   },
-  setSession: (token: string, user: UserProfile): void => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(TOKEN_KEY, token);
-      localStorage.setItem(USER_KEY, JSON.stringify(user));
-    }
-  },
-  clearSession: (): void => {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-    }
-  },
-  isAuthenticated: (): boolean => {
-    return !!authStorage.getToken();
-  },
+  getSessionIdentity: (): string => sessionStore.getSnapshot().identity,
+  isCurrentSession: (identity: string): boolean => sessionStore.isCurrent(identity),
+  setSession: (token: string, user: UserProfile): void => sessionStore.setSession(token, user),
+  clearSession: (): void => { sessionStore.clearSession(); },
+  isAuthenticated: (): boolean => !!authStorage.getToken(),
 };
+
+let logoutSequence = 0;
+let pendingLogout: { id: number; token: string; attempts: number; expiresAt: number; busy: boolean } | null = null;
+let logoutTimer: ReturnType<typeof setTimeout> | undefined;
+const forgetLogoutToken = () => { pendingLogout = null; if (logoutTimer !== undefined) clearTimeout(logoutTimer); logoutTimer = undefined; };
+async function revokeLoggedOutSession(record: NonNullable<typeof pendingLogout>): Promise<boolean> {
+  if (record.busy) return false;
+  record.busy = true;
+  record.attempts++;
+  if (pendingLogout?.id === record.id) sessionStore.setLogoutStatus({ state: 'pending', message: 'Local sign-out is complete. Confirming server sign-out…', canRetry: false });
+  try {
+    const result = await api.post<{ success: boolean }>('/auth/logout', {}, { headers: { Authorization: `Bearer ${record.token}` }, sessionBound: false, timeoutMs: 5000 });
+    if (result?.success !== true) throw new Error('Server sign-out could not be confirmed.');
+  } catch (error) {
+    const alreadyInvalid = error instanceof ApiError && (error.status === 401 || error.status === 403 && error.code === 'INVALID_SESSION');
+    if (!alreadyInvalid) {
+      if (pendingLogout?.id === record.id) {
+        const canRetry = record.attempts < 3 && Date.now() < record.expiresAt;
+        if (!canRetry) forgetLogoutToken();
+        sessionStore.setLogoutStatus({ state: 'unconfirmed', message: 'Signed out on this device. Server sign-out could not be confirmed; a copied session may remain usable until it expires.', canRetry });
+      }
+      record.busy = false; return false;
+    }
+  }
+  if (pendingLogout?.id === record.id) {
+    forgetLogoutToken();
+    sessionStore.setLogoutStatus({ state: 'confirmed', message: 'Signed out on this device and the server.', canRetry: false });
+  }
+  record.busy = false; return true;
+}
 
 export const authApi = {
   // Submit Google token (idToken or accessToken) to backend for verification and Postgres registration
   loginWithGoogle: async (payload: { idToken?: string; accessToken?: string } | string, options: SessionOptions = {}): Promise<AuthResponse> => {
+    const identity = authStorage.getSessionIdentity();
     const body = typeof payload === 'string' ? { idToken: payload } : payload;
     const response = await api.post<AuthResponse>('/auth/google', body);
-    if (options.persistSession !== false && response.success && response.token && response.user) {
+    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success && response.token && response.user) {
       authStorage.setSession(response.token, response.user);
     }
     return response;
@@ -76,8 +91,9 @@ export const authApi = {
 
   // Verify email OTP and authenticate
   verifyEmailOtp: async (email: string, otp: string, fullName?: string, options: SessionOptions = {}): Promise<AuthResponse> => {
+    const identity = authStorage.getSessionIdentity();
     const response = await api.post<AuthResponse>('/auth/verify-otp', { email, otp, fullName });
-    if (options.persistSession !== false && response.success && response.token && response.user) {
+    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success && response.token && response.user) {
       authStorage.setSession(response.token, response.user);
     }
     return response;
@@ -90,8 +106,9 @@ export const authApi = {
 
   // Verify WhatsApp OTP and authenticate
   verifyWhatsAppOtp: async (phoneNumber: string, otp: string, fullName?: string, options: SessionOptions = {}): Promise<AuthResponse> => {
+    const identity = authStorage.getSessionIdentity();
     const response = await api.post<AuthResponse>('/auth/whatsapp/verify-otp', { phoneNumber, otp, fullName });
-    if (options.persistSession !== false && response.success && response.token && response.user) {
+    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success && response.token && response.user) {
       authStorage.setSession(response.token, response.user);
     }
     return response;
@@ -99,22 +116,39 @@ export const authApi = {
 
   // Get current user profile with JWT token
   getProfile: async (): Promise<UserProfile | null> => {
+    const identity = authStorage.getSessionIdentity();
+    const token = authStorage.getToken();
+    if (!token || !authStorage.isCurrentSession(identity)) return null;
     try {
       const response = await api.get<{ success: boolean; user: UserProfile }>('/auth/me');
-      if (response.success && response.user) {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem(USER_KEY, JSON.stringify(response.user));
-        }
-        return response.user;
-      }
+      if (response.success && response.user && sessionStore.updateProfile(response.user, identity)) return response.user;
       return null;
     } catch (error) {
-      if (error instanceof Error && /^API Error \[40[13]\]/.test(error.message)) authStorage.clearSession();
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403 && error.code === 'INVALID_SESSION')) sessionStore.clearSession('invalid', identity);
       return null;
     }
   },
 
-  logout: () => {
-    authStorage.clearSession();
+  logout: async (): Promise<boolean> => {
+    const token = authStorage.getToken();
+    const identity = authStorage.getSessionIdentity();
+    sessionStore.clearSession('signed-out', identity);
+    if (!token) return true;
+    forgetLogoutToken();
+    const record = { id: ++logoutSequence, token, attempts: 0, expiresAt: Date.now() + 5 * 60 * 1000, busy: false };
+    pendingLogout = record;
+    logoutTimer = setTimeout(() => {
+      if (pendingLogout?.id !== record.id) return;
+      forgetLogoutToken();
+      sessionStore.setLogoutStatus({ state: 'unconfirmed', message: 'Signed out on this device. Server sign-out was not confirmed. The local retry has expired.', canRetry: false });
+    }, 5 * 60 * 1000);
+    if (typeof logoutTimer === 'object') logoutTimer.unref?.();
+    return revokeLoggedOutSession(record);
   },
+  retryLogout: async (): Promise<boolean> => {
+    const record = pendingLogout;
+    if (!record || record.attempts >= 3 || Date.now() >= record.expiresAt) return false;
+    return revokeLoggedOutSession(record);
+  },
+  dismissLogoutStatus: (): void => { forgetLogoutToken(); sessionStore.setLogoutStatus(null); },
 };

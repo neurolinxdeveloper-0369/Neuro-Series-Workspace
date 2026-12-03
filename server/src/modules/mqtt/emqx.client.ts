@@ -2,9 +2,14 @@ import mqtt, { type MqttClient } from 'mqtt';
 import { ENV } from '../../config/env.js';
 import { MQTT_TOPICS } from './emqx.topics.js';
 import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
+import { GatePulseTransport } from './gate-pulse-transport.js';
 
 class EmqxService {
   private client: MqttClient | null = null;
+  private gatePulses = new GatePulseTransport(deviceId => ENV.MQTT_USE_LEGACY_COMMAND_TOPICS ? MQTT_TOPICS.getLegacyCommandTopic(deviceId) : MQTT_TOPICS.getCommandTopic(deviceId));
+
+  public createGatePulsePublisher(deviceId: string) { return this.gatePulses.createPublisher(deviceId); }
+  public isGatePulsePending(deviceId: string) { return this.gatePulses.isPending(deviceId); }
   private telemetryHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
   private heartbeatHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
   private otaHandlers: Array<(deviceId: string, payload: unknown) => Promise<void> | void> = [];
@@ -79,7 +84,9 @@ class EmqxService {
       username: ENV.MQTT_USERNAME || undefined,
       password: ENV.MQTT_PASSWORD || undefined,
       reconnectPeriod: 2000,
+      outgoingStore: this.gatePulses.outgoingStore,
     });
+    this.gatePulses.bind(this.client);
 
     this.client.on('connect', () => {
       console.log('✅ Connected to EMQX MQTT Broker successfully!');

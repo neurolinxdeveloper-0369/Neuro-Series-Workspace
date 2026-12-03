@@ -31,6 +31,8 @@ import { HARDWARE_ICONS } from '../utils/icons';
 import { deviceApi } from '../services/device';
 import { realtimeSocket } from '../services/socket';
 import { formatIstTime } from '../utils/time';
+import { authStorage } from '../services/auth';
+import { deviceCacheKey } from '../utils/deviceCache';
 
 export interface ResolvedDeviceMeta {
   modelCode: string;
@@ -214,6 +216,8 @@ export const TouchPanelLayout = ({
   switchConfigs,
   isOnline = true
 }: TouchPanelProps) => {
+  const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
+  const cacheAccount = authStorage.getUser()?.id;
   // Initialize default switch names strictly as "Switch 1", "Switch 2", "Switch 3"...
   const [switches, setSwitches] = useState<SwitchItemConfig[]>(() => {
     // 1. Check switchConfigs prop from server (PostgreSQL)
@@ -233,7 +237,7 @@ export const TouchPanelLayout = ({
 
     // 2. Check localStorage (per-device fallback)
     try {
-      const storageKey = deviceId ? `neuro_switch_configs_${deviceId}` : `neuro_touch_panel_${modelCode}_${switchCount}`;
+      const storageKey = deviceCacheKey(cacheAccount, deviceId ? `switches:${deviceId}` : `panel:${modelCode}:${switchCount}`);
       const stored = localStorage.getItem(storageKey);
       if (stored) {
         const parsed = JSON.parse(stored);
@@ -334,6 +338,7 @@ export const TouchPanelLayout = ({
   // Long press timer & flag
   const pressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isLongPressRef = useRef(false);
+  useEffect(() => () => { if (pressTimerRef.current) clearTimeout(pressTimerRef.current); }, []);
 
   // Customize modal state
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -345,18 +350,20 @@ export const TouchPanelLayout = ({
 
   // Save to localStorage whenever switches are modified
   const persistSwitches = (updated: SwitchItemConfig[]) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
     setSwitches(updated);
     try {
       if (deviceId) {
-        localStorage.setItem(`neuro_switch_configs_${deviceId}`, JSON.stringify(updated));
+        localStorage.setItem(deviceCacheKey(cacheAccount, `switches:${deviceId}`), JSON.stringify(updated));
       }
-      localStorage.setItem(`neuro_touch_panel_${modelCode}_${switchCount}`, JSON.stringify(updated));
+      localStorage.setItem(deviceCacheKey(cacheAccount, `panel:${modelCode}:${switchCount}`), JSON.stringify(updated));
     } catch {
       // ignore
     }
   };
 
   const requestSwitch = (index: number, target?: boolean) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
     const channel = index + 1;
     if (!isOnline || !navigator.onLine) {
       setSwitchErrors(previous => ({ ...previous, [channel]: !navigator.onLine ? 'No internet connection. Reconnect and try again.' : 'Device is offline. Reconnect it before trying again.' }));
@@ -374,6 +381,7 @@ export const TouchPanelLayout = ({
     if (!isOnline) return;
     isLongPressRef.current = false;
     pressTimerRef.current = setTimeout(() => {
+      if (!authStorage.isCurrentSession(sessionIdentity)) return;
       isLongPressRef.current = true;
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try { navigator.vibrate(50); } catch {}
@@ -452,7 +460,7 @@ export const TouchPanelLayout = ({
   };
 
   const handleSaveCustomization = async () => {
-    if (editingIndex === null) return;
+    if (editingIndex === null || !authStorage.isCurrentSession(sessionIdentity)) return;
     const finalName = draftName.trim() || `Switch ${editingIndex + 1}`;
     
     const updated = switches.map((sw, idx) => {
@@ -1446,12 +1454,18 @@ export const GateControllerLayout = ({
   initialSwitches,
   isOnline = true
 }: GateControllerProps) => {
+  const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
+  const cacheAccount = authStorage.getUser()?.id;
+  const mounted = useRef(true);
+  const isCurrent = () => mounted.current && authStorage.isCurrentSession(sessionIdentity);
   const [isOn, setIsOn] = useState<boolean>(() => Boolean(initialSwitches?.['1']));
   const [isTriggering, setIsTriggering] = useState<boolean>(false);
+  const [pulseError, setPulseError] = useState('');
+  const [pulseUnconfirmed, setPulseUnconfirmed] = useState(false);
   const [triggerMode, setTriggerMode] = useState<'pulse' | 'toggle'>('pulse');
   const [triggerCount, setTriggerCount] = useState<number>(() => {
     try {
-      const stored = localStorage.getItem(`neuro_gate_triggers_${deviceId || modelCode}`);
+      const stored = localStorage.getItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`));
       return stored ? parseInt(stored, 10) || 0 : 0;
     } catch {
       return 0;
@@ -1464,12 +1478,15 @@ export const GateControllerLayout = ({
   useEffect(() => {
     if (initialSwitches && initialSwitches['1'] !== undefined) {
       setIsOn(Boolean(initialSwitches['1']));
+      setPulseUnconfirmed(false);
     }
   }, [initialSwitches]);
 
   // Clean up pulse timer on unmount
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       if (pulseTimeoutRef.current) {
         clearTimeout(pulseTimeoutRef.current);
       }
@@ -1484,8 +1501,10 @@ export const GateControllerLayout = ({
         const switchMap = incomingState.switches || incomingState.payload || (typeof incomingState.state === 'object' ? incomingState.state : null);
         if (switchMap && switchMap['1'] !== undefined) {
           setIsOn(Boolean(switchMap['1']));
+          setPulseUnconfirmed(false);
         } else if (incomingState.channel === 1 && incomingState.state !== undefined) {
           setIsOn(Boolean(incomingState.state));
+          setPulseUnconfirmed(false);
         }
       }
     });
@@ -1493,52 +1512,52 @@ export const GateControllerLayout = ({
   }, [deviceId]);
 
   const recordTrigger = () => {
+    if (!isCurrent()) return;
     const nextCount = triggerCount + 1;
     setTriggerCount(nextCount);
     const nowStr = formatIstTime(new Date(), true);
     setLastActionTime(nowStr);
     try {
-      localStorage.setItem(`neuro_gate_triggers_${deviceId || modelCode}`, String(nextCount));
+      localStorage.setItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`), String(nextCount));
     } catch {}
   };
 
   const handleTrigger = async () => {
+    if (!isCurrent()) return;
     if (!isOnline) {
       console.warn('Gate trigger ignored: device is offline.');
       return;
     }
     if (isTriggering) return; // Prevent double trigger while pulse active
+    setPulseError('');
 
     recordTrigger();
 
     if (triggerMode === 'pulse') {
-      // 1. Send ON command to start motor
       setIsTriggering(true);
-      setIsOn(true);
+      setPulseUnconfirmed(!!deviceId);
+      if (!deviceId) setIsOn(true);
 
       if (deviceId) {
         try {
-          await deviceApi.controlSwitch(deviceId, 1, 'on');
+          await deviceApi.pulseGate(deviceId);
         } catch (err) {
-          console.error('Failed to trigger gate ON:', err);
-          setIsTriggering(false);
-          setIsOn(false);
-          return;
-        }
-      }
-
-      // 2. Pulse: Automatically send OFF after 1.5 seconds to complete the trigger cycle
-      pulseTimeoutRef.current = setTimeout(async () => {
-        if (deviceId) {
-          try {
-            await deviceApi.controlSwitch(deviceId, 1, 'off');
-          } catch (err) {
-            console.error('Failed to reset gate trigger to OFF:', err);
+          if (!isCurrent()) return;
+          setPulseError('Gate delivery was not confirmed. Check the gate before trying again.');
+          console.error('Could not confirm gate pulse:', err);
+        } finally {
+          if (isCurrent()) {
+            setIsTriggering(false);
           }
         }
-        setIsOn(false);
-        setIsTriggering(false);
-      }, 1500);
+      } else {
+        // Catalog preview only. Real pulses complete on the server after sign-out.
+        pulseTimeoutRef.current = setTimeout(() => {
+          if (!isCurrent()) return;
+          setIsTriggering(false);
+          setIsOn(false);
+        }, 1500);
+      }
     } else {
       // Manual Toggle Mode (Hold ON or Hold OFF)
       const targetState = !isOn;
@@ -1547,6 +1566,7 @@ export const GateControllerLayout = ({
         try {
           await deviceApi.controlSwitch(deviceId, 1, targetState ? 'on' : 'off');
         } catch (err) {
+          if (!isCurrent()) return;
           console.error('Failed to toggle gate switch:', err);
           setIsOn(!targetState); // Revert on failure
         }
@@ -1558,6 +1578,7 @@ export const GateControllerLayout = ({
 
   return (
     <div className="w-full flex flex-col items-center gap-3.5 select-none font-sans">
+      {pulseError && <p role="alert" className="w-full rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{pulseError}</p>}
       {/* Offline Alert Banner */}
       {!isOnline && (
         <div className="w-full bg-rose-50/95 border border-rose-200 rounded-2xl p-3 flex items-center gap-2.5 text-rose-700 text-xs font-semibold shadow-xs">
@@ -1605,7 +1626,7 @@ export const GateControllerLayout = ({
               : 'bg-slate-50 text-slate-600 border-slate-200'
           }`}>
             <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-400 animate-ping' : 'bg-slate-400'}`} />
-            {isTriggering ? 'MOTOR TRIGGERED' : (isOn ? 'ENERGIZED' : 'STANDBY')}
+            {pulseError ? 'UNCONFIRMED' : isTriggering ? 'PULSE REQUESTED' : pulseUnconfirmed ? 'AWAITING DEVICE' : (isOn ? 'ENERGIZED' : 'STANDBY')}
           </span>
         </div>
 
@@ -1648,7 +1669,7 @@ export const GateControllerLayout = ({
               <div className={`absolute bottom-1 left-1/2 -translate-x-1/2 flex items-center gap-1.5 transition-opacity ${isActive ? 'opacity-100' : 'opacity-40'}`}>
                 <RotateCw className={`w-3.5 h-3.5 text-emerald-700 ${isActive ? 'animate-spin' : ''}`} />
                 <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-emerald-700">
-                  {!isOnline ? 'POSITION UNKNOWN' : isActive ? 'SIGNAL PULSE ACTIVE' : 'MOTOR READY'}
+                  {!isOnline || pulseError ? 'STATE UNKNOWN' : pulseUnconfirmed ? 'AWAITING DEVICE STATE' : isActive ? 'SIGNAL ACTIVE' : 'MOTOR READY'}
                 </span>
               </div>
             </div>

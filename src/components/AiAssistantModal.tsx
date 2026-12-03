@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { getAssetUrl } from '../utils/assets';
 import { aiApi } from '../services/ai';
+import { authStorage } from '../services/auth';
 
 // Brand-accurate WhatsApp SVG Icon
 const WhatsAppIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
@@ -90,6 +91,18 @@ export const AiAssistantModal = ({
   });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const workGeneration = useRef(0);
+  const recognitionRef = useRef<{ abort: () => void } | null>(null);
+  const voiceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    workGeneration.current++;
+    return () => {
+      workGeneration.current++;
+      recognitionRef.current?.abort(); recognitionRef.current = null;
+      clearTimeout(voiceTimer.current);
+    };
+  }, [isOpen, homeId]);
 
   // Check Ollama status on open
   useEffect(() => {
@@ -115,7 +128,8 @@ export const AiAssistantModal = ({
   // Focus input when modal opens
   useEffect(() => {
     if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 200);
+      const timer = setTimeout(() => inputRef.current?.focus(), 200);
+      return () => clearTimeout(timer);
     }
   }, [isOpen]);
 
@@ -428,8 +442,11 @@ export const AiAssistantModal = ({
   };
 
   const handleSend = async (textToSend?: string) => {
+    const sessionIdentity = authStorage.getSessionIdentity();
+    const generation = workGeneration.current;
+    const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
     const query = (textToSend || inputText).trim();
-    if (!query || isTyping) return;
+    if (!query || isTyping || !current()) return;
 
     const userMsg: ChatMessage = {
       id: `msg_user_${Date.now()}`,
@@ -455,6 +472,7 @@ export const AiAssistantModal = ({
         }));
 
         const res = await aiApi.chat(query, historyPayload, homeId);
+        if (!current()) return;
         if (res && res.reply) {
           aiText = res.reply;
           providerName = res.provider === 'ollama' ? `Ollama (${res.model || 'llama3.2'})` : 'Neuro Engine (Real-Time Grounded)';
@@ -468,13 +486,16 @@ export const AiAssistantModal = ({
           }
         }
       } catch (err) {
+        if (!current()) return;
         // Fall back to client grounded generator
         console.warn('Backend AI chat fallback to local telemetry:', err);
       }
 
       // If backend didn't reply (e.g. offline or guest), use the client grounded engine
       if (!aiText) {
+        if (!current()) return;
         const localRes = await generateAiResponse(query);
+        if (!current()) return;
         aiText = localRes.text;
         actionObj = localRes.action;
         providerName = 'Neuro AI (Real-time Grounded)';
@@ -501,6 +522,7 @@ export const AiAssistantModal = ({
 
       setMessages((prev) => [...prev, aiMsg]);
     } catch {
+      if (!current()) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -517,31 +539,38 @@ export const AiAssistantModal = ({
         },
       ]);
     } finally {
-      setIsTyping(false);
+      if (current()) setIsTyping(false);
     }
   };
 
   // Toggle voice recognition simulation
   const handleToggleMic = () => {
     if (isListening) {
+      recognitionRef.current?.abort(); recognitionRef.current = null;
+      clearTimeout(voiceTimer.current);
       setIsListening(false);
       return;
     }
 
     setIsListening(true);
+    const sessionIdentity = authStorage.getSessionIdentity();
+    const generation = workGeneration.current;
+    const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
       try {
         const recognition = new SpeechRecognition();
+        recognitionRef.current = recognition;
         recognition.lang = 'en-IN';
         recognition.onresult = (event: any) => {
+          if (!current()) return;
           const speechResult = event.results[0][0].transcript;
           setInputText(speechResult);
           setIsListening(false);
           handleSend(speechResult);
         };
-        recognition.onerror = () => setIsListening(false);
-        recognition.onend = () => setIsListening(false);
+        recognition.onerror = () => { if (current()) setIsListening(false); };
+        recognition.onend = () => { if (current()) setIsListening(false); };
         recognition.start();
         return;
       } catch {
@@ -549,7 +578,8 @@ export const AiAssistantModal = ({
       }
     }
 
-    setTimeout(() => {
+    voiceTimer.current = setTimeout(() => {
+      if (!current()) return;
       setInputText('How many switches are turned on in living room?');
       setIsListening(false);
     }, 1800);

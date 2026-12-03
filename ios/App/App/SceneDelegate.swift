@@ -36,9 +36,12 @@ private final class NeuroBridgeViewController: CAPBridgeViewController {
 final class DeviceFeaturesPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "DeviceFeaturesPlugin"
     let jsName = "DeviceFeatures"
+    private var authenticationContext: LAContext?
+    private var authenticationCall: CAPPluginCall?
     let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "biometricStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "authenticate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelAuthentication", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "notificationPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestNotifications", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showNotification", returnType: CAPPluginReturnPromise)
@@ -51,16 +54,40 @@ final class DeviceFeaturesPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func authenticate(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
+            self.cancelActiveAuthentication()
             let context = LAContext()
             guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
                 call.reject("Set a device passcode or enable Face ID or Touch ID in Settings.")
                 return
             }
+            self.authenticationContext = context
+            self.authenticationCall = call
             context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Neuro Touch") { success, error in
-                context.invalidate()
-                if success { call.resolve() }
-                else { call.reject(error?.localizedDescription ?? "Authentication cancelled") }
+                DispatchQueue.main.async {
+                    guard self.authenticationContext === context else { return }
+                    self.authenticationContext = nil
+                    self.authenticationCall = nil
+                    context.invalidate()
+                    if success { call.resolve() }
+                    else { call.reject(error?.localizedDescription ?? "Authentication cancelled") }
+                }
             }
+        }
+    }
+
+    private func cancelActiveAuthentication() {
+        let context = authenticationContext
+        let call = authenticationCall
+        authenticationContext = nil
+        authenticationCall = nil
+        context?.invalidate()
+        call?.reject("Authentication cancelled")
+    }
+
+    @objc func cancelAuthentication(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.cancelActiveAuthentication()
+            call.resolve()
         }
     }
 

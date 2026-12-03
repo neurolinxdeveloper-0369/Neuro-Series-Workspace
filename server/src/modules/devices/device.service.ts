@@ -4,6 +4,7 @@ import { normalizeReadings, normalizeSwitches } from './telemetry.js';
 import { emqxService } from '../mqtt/emqx.client.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
+import { GatePulseController, GatePulseError } from './gate-pulse.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 
 export class SwitchDisplayConfigError extends Error {
@@ -64,6 +65,35 @@ interface EndpointConfig {
 }
 
 class DeviceService {
+  private gatePulses = new GatePulseController();
+
+  public async pulseGate(identifier: string, channel: number) {
+    if (channel !== 1) throw new GatePulseError('Gate pulses use switch 1.', 400);
+    const result = await db.query(`SELECT d.id,d.device_id,d.is_online,d.last_seen_at FROM devices d
+      JOIN device_endpoints e ON e.device_id=d.device_id AND e.endpoint_type='RELAY' AND e.endpoint_index=1
+      WHERE (d.device_id=$1 OR d.id::text=$1) AND d.model_code='GATE' LIMIT 1`, [identifier]);
+    const device = result.rows[0];
+    if (!device) throw new GatePulseError('A registered gate controller is required.', 400);
+    return this.gatePulses.run(device.device_id, async () => {
+      if (!device.is_online || !device.last_seen_at || Date.now() - new Date(device.last_seen_at).getTime() > 12000) throw new GatePulseError('Device offline.', 409);
+      const activity = await db.query('INSERT INTO device_activity(device_id,channel,target) VALUES($1,1,true) RETURNING id', [device.id]);
+      const publish = emqxService.createGatePulsePublisher(device.device_id);
+      return async state => {
+        const entry = state ? Promise.resolve(activity.rows[0]) : db.query('INSERT INTO device_activity(device_id,channel,target) VALUES($1,1,false) RETURNING id', [device.id])
+          .then(result => result.rows[0], () => undefined);
+        try {
+          await publish(state);
+          const row = await entry;
+          if (row) void db.query("UPDATE device_activity SET status='sent' WHERE id=$1", [row.id]).catch(() => console.error('Could not record gate pulse acceptance'));
+        } catch (error) {
+          const row = await entry;
+          if (row) void db.query("UPDATE device_activity SET status='failed',failure='Broker confirmation unavailable' WHERE id=$1", [row.id]).catch(() => console.error('Could not record gate pulse failure'));
+          throw error;
+        }
+      };
+    });
+  }
+
   /**
    * Automatically initializes `devices` and `device_endpoints` tables in PostgreSQL
    */
@@ -707,7 +737,7 @@ class DeviceService {
     }
     // 1. Resolve the control channel from the registered device capabilities.
     const devRes = await db.query(
-      `SELECT d.id, d.device_id, d.switches, d.is_online, d.last_seen_at
+      `SELECT d.id, d.device_id, d.model_code, d.switches, d.is_online, d.last_seen_at
        FROM devices d JOIN device_endpoints e ON e.device_id = d.device_id
        WHERE (d.id::text = $1 OR d.device_id = $1) AND e.endpoint_type = 'RELAY'
          AND CASE WHEN d.model_code IN ('EMS1', 'EMS3') THEN $2::int = 1 ELSE e.endpoint_index = $2 END
@@ -719,6 +749,9 @@ class DeviceService {
     }
 
     const device = devRes.rows[0];
+    if (device.model_code === 'GATE' && (this.gatePulses.isActive(device.device_id) || emqxService.isGatePulsePending(device.device_id))) {
+      throw new GatePulseError('The previous gate pulse must finish before another command.', 409);
+    }
     const isOnline = device.is_online && device.last_seen_at && Date.now() - new Date(device.last_seen_at).getTime() <= 12000;
     const deviceId = device.device_id;
     const currentSwitches = (device.switches as Record<string, boolean>) || {};
