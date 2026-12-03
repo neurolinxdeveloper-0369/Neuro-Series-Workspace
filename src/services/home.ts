@@ -77,6 +77,13 @@ export const homeStorage = {
 };
 
 export const homeApi = {
+  updateHomeName: async (homeId: string, name: string): Promise<Home> => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Enter a home name of up to 100 characters.');
+    const res = await api.put<{ success: boolean; home: Home }>(`/homes/${encodeURIComponent(homeId)}`, { name: trimmed });
+    if (res.success !== true || !res.home || res.home.id !== homeId || typeof res.home.name !== 'string' || typeof res.home.owner_id !== 'string') throw new Error('The server did not confirm the updated home. Refresh and try again.');
+    return res.home;
+  },
   updateHomeWifi: async (homeId: string, ssid: string, password?: string): Promise<Home> => {
     const response = await api.put<{ success: boolean; home: Home }>(`/homes/${homeId}`, { default_wifi_ssid: ssid, ...(password !== undefined ? { wifi_password: password } : {}) });
     if (!response.success || !response.home) throw new Error('Could not save home Wi-Fi.');
@@ -107,7 +114,8 @@ export const homeApi = {
 
   // Delete home
   deleteHome: async (homeId: string): Promise<boolean> => {
-    const res = await api.del<{ success: boolean }>(`/homes/${homeId}`);
+    const res = await api.del<{ success: boolean; deleted: { kind: 'home'; id: string } }>(`/homes/${encodeURIComponent(homeId)}`);
+    if (res.success !== true || res.deleted?.kind !== 'home' || res.deleted.id !== homeId) throw new Error('The server did not confirm home deletion. Refresh before trying again.');
     if (homeStorage.getActiveHomeId() === homeId) {
       homeStorage.clearActiveHomeId();
     }
@@ -125,9 +133,10 @@ export const homeApi = {
   },
 
   // Get all rooms for a home
-  getRooms: async (homeId: string): Promise<Room[]> => {
-    const res = await api.get<{ success: boolean; rooms: Room[] }>(`/homes/${homeId}/rooms`);
-    return res.success && Array.isArray(res.rooms) ? res.rooms : [];
+  getRooms: async (homeId: string, options: { signal?: AbortSignal } = {}): Promise<Room[]> => {
+    const res = await api.get<{ success: boolean; rooms: Room[] }>(`/homes/${encodeURIComponent(homeId)}/rooms`, options);
+    if (res.success !== true || !Array.isArray(res.rooms) || res.rooms.some(room => !room || typeof room.id !== 'string' || room.home_id !== homeId || typeof room.name !== 'string')) throw new Error('Could not load rooms. Refresh and try again.');
+    return res.rooms;
   },
 
   // Create a new room

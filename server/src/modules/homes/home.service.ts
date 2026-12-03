@@ -3,6 +3,7 @@ import { db } from '../../config/database.js';
 import { encryptSecret, decryptSecret } from '../../utils/crypto.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Home, CreateHomeDTO, UpdateHomeDTO, Room, HomeInvitation } from './home.types.js';
+import { deleteOwnedRecord, managementId, managementName, validateHomeUpdate } from './management.service.js';
 
 function digestInvite(code: string) {
   return createHash('sha256').update(code).digest('hex');
@@ -287,6 +288,7 @@ export const homeService = {
    * Create a new home property with optional encrypted Wi-Fi password
    */
   createHome: async (ownerId: string, data: CreateHomeDTO): Promise<Home> => {
+    data = { ...data, name: managementName(data.name, 'Home name') };
     const encryptedWifiPassword = data.wifi_password ? encryptSecret(data.wifi_password) : null;
     const floorCount = Math.max(1, Number(data.floor_count) || 1);
 
@@ -349,8 +351,8 @@ export const homeService = {
    * Update home details
    */
   updateHome: async (homeId: string, ownerId: string, data: UpdateHomeDTO): Promise<Home | null> => {
-    const current = await homeService.getHomeById(homeId, ownerId);
-    if (!current) return null;
+    homeId = managementId(homeId);
+    data = validateHomeUpdate(data);
 
     let encryptedWifiPassword: string | undefined = undefined;
     if (data.wifi_password !== undefined) {
@@ -405,21 +407,19 @@ export const homeService = {
 
     const result = await db.query(query, values);
     const row = result.rows[0];
+    if (!row) return null;
     return {
       ...row,
       floor_count: Number(row.floor_count) || 1,
-      latitude: row.latitude ? Number(row.latitude) : null,
-      longitude: row.longitude ? Number(row.longitude) : null,
+      latitude: row.latitude !== null ? Number(row.latitude) : null,
+      longitude: row.longitude !== null ? Number(row.longitude) : null,
     };
   },
 
   /**
    * Delete home property
    */
-  deleteHome: async (homeId: string, ownerId: string): Promise<boolean> => {
-    const result = await db.query('DELETE FROM homes WHERE id = $1 AND owner_id = $2', [homeId, ownerId]);
-    return (result.rowCount ?? 0) > 0;
-  },
+  deleteHome: (homeId: string, ownerId: string, gateBusy: (deviceId: string) => boolean) => deleteOwnedRecord('home', ownerId, homeId, gateBusy),
 
   /**
    * Get all rooms for a home
@@ -441,8 +441,7 @@ export const homeService = {
    * Create a new room in a home
    */
   createRoom: async (homeId: string, name: string): Promise<Room> => {
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error('Room name is required');
+    const trimmed = managementName(name, 'Room name');
     const result = await db.query(
       'INSERT INTO rooms (home_id, name, image_path) VALUES ($1, $2, $3) RETURNING id, home_id, name, image_path, created_at, updated_at',
       [homeId, trimmed, getRoomImage(trimmed)]
@@ -453,13 +452,7 @@ export const homeService = {
   /**
    * Delete a room from a home
    */
-  deleteRoom: async (homeId: string, roomId: string): Promise<boolean> => {
-    const result = await db.query(
-      'DELETE FROM rooms WHERE id = $1 AND home_id = $2',
-      [roomId, homeId]
-    );
-    return (result.rowCount ?? 0) > 0;
-  },
+  deleteRoom: (homeId: string, roomId: string, ownerId: string, gateBusy: (deviceId: string) => boolean) => deleteOwnedRecord('room', ownerId, roomId, gateBusy, homeId),
 
   /**
    * List pending invitations for a home

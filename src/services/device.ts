@@ -101,6 +101,14 @@ export interface SmartDevice {
   lastSeen?: string;
 }
 
+/** Canonical registration fields returned after a device rename or room move. */
+export type ManagedDevice = Pick<Device, 'id' | 'device_id' | 'home_id' | 'room_id' | 'custom_name'> & Partial<Device>;
+export interface DeviceRemovalResult {
+  success: true;
+  deleted: { kind: 'device'; id: string; deviceId: string; homeId: string };
+  impact?: { devicesDeleted: number; routinesDisabled?: number; [key: string]: number | undefined };
+}
+
 export interface ProvisionInput {
   deviceId?: string;
   homeId: string;
@@ -138,12 +146,14 @@ export const deviceApi = {
 
   getDevices: async (): Promise<SmartDevice[]> => {
     const res = await api.get<{ success: boolean; devices: SmartDevice[] }>('/devices');
-    return res.success && Array.isArray(res.devices) ? res.devices : [];
+    if (res.success !== true || !Array.isArray(res.devices)) throw new Error('Could not load devices. Refresh and try again.');
+    return res.devices;
   },
 
-  getDevicesByHome: async (homeId: string): Promise<any[]> => {
-    const res = await api.get<{ success: boolean; devices: any[] }>(`/devices/home/${homeId}`);
-    return res.success && Array.isArray(res.devices) ? res.devices : [];
+  getDevicesByHome: async (homeId: string, options: { signal?: AbortSignal } = {}): Promise<ManagedDevice[]> => {
+    const res = await api.get<{ success: boolean; devices: ManagedDevice[] }>(`/devices/home/${encodeURIComponent(homeId)}`, options);
+    if (res.success !== true || !Array.isArray(res.devices) || res.devices.some(device => !device || typeof device.id !== 'string' || typeof device.device_id !== 'string' || device.home_id !== homeId || typeof device.custom_name !== 'string' || !(device.room_id === null || typeof device.room_id === 'string'))) throw new Error('Could not load devices. Refresh and try again.');
+    return res.devices;
   },
 
   provisionDevice: async (input: ProvisionInput): Promise<ProvisionResult> => {
@@ -162,15 +172,20 @@ export const deviceApi = {
     return api.get<{ online: boolean; lastSeenAt: string | null }>(path, { timeoutMs: 2500 });
   },
 
-  updateDetails: async (id: string, name: string, roomId: string | null) => {
-    const result = await api.patch<{ success: boolean; device: { custom_name: string; room_id: string | null } }>(
-      `/devices/${encodeURIComponent(id)}`, { name, roomId }
+  updateDetails: async (id: string, name: string, roomId: string | null): Promise<ManagedDevice> => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 80 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Enter a device name of up to 80 characters.');
+    const result = await api.patch<{ success: boolean; device: ManagedDevice }>(
+      `/devices/${encodeURIComponent(id)}`, { name: trimmed, roomId }
     );
+    if (result.success !== true || !result.device || !(result.device.id === id || result.device.device_id === id) || typeof result.device.id !== 'string' || typeof result.device.device_id !== 'string' || typeof result.device.home_id !== 'string' || typeof result.device.custom_name !== 'string' || !(result.device.room_id === null || typeof result.device.room_id === 'string')) throw new Error('The server did not confirm the updated device. Refresh and try again.');
     return result.device;
   },
 
-  removeDevice: async (id: string): Promise<void> => {
-    await api.del(`/devices/${encodeURIComponent(id)}`);
+  removeDevice: async (id: string): Promise<DeviceRemovalResult> => {
+    const result = await api.del<DeviceRemovalResult>(`/devices/${encodeURIComponent(id)}`);
+    if (result.success !== true || result.deleted?.kind !== 'device' || !(result.deleted.id === id || result.deleted.deviceId === id)) throw new Error('The server did not confirm device deletion. Refresh before trying again.');
+    return result;
   },
 
   pulseGate: async (id: string): Promise<{ success: boolean; pulseMs: number; delivery: 'broker_accepted'; hardwareConfirmed: false }> => {

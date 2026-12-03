@@ -3,19 +3,21 @@ import { useState } from 'react';
 import type { Device } from '../services/device';
 import { getAssetUrl } from '../utils/assets';
 import { getRoomEmoji } from './AddDeviceScreen';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 
 export function HomeDeviceCard({ device, roomName, list, onOpen }: {
   device: Device; roomName: string; list: boolean; onOpen: () => void;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  return <button type="button" onClick={onOpen} aria-label={`Open ${device.custom_name}, ${device.is_online ? 'online' : 'offline'}`}
+  const online = isDeviceOnline(device);
+  return <button type="button" onClick={onOpen} aria-label={`Open ${device.custom_name}, ${online ? 'online' : 'offline'}`}
     className={`group relative flex w-full flex-col overflow-hidden rounded-3xl border border-white bg-gradient-to-br from-white/95 to-sky-100/65 p-3 text-left shadow-sm transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700 ${list ? 'min-h-28' : 'min-h-40'}`}>
     <div className="flex w-full items-start justify-between gap-1">
       <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-white/90 px-2 py-1 text-[9px] font-semibold text-slate-700 sm:text-[10px]">
         <span aria-hidden="true">{getRoomEmoji(roomName)}</span><span className="truncate">{roomName}</span>
       </span>
-      <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1 text-[9px] font-bold sm:text-[10px] ${device.is_online ? 'bg-lime-100 text-lime-800' : 'bg-slate-100 text-slate-500'}`}>
-        <span aria-hidden="true" className={`size-1.5 rounded-full ${device.is_online ? 'bg-lime-600' : 'bg-slate-400'}`} />{device.is_online ? 'Online' : 'Offline'}
+      <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1 text-[9px] font-bold sm:text-[10px] ${online ? 'bg-lime-100 text-lime-800' : 'bg-slate-100 text-slate-500'}`}>
+        <span aria-hidden="true" className={`size-1.5 rounded-full ${online ? 'bg-lime-600' : 'bg-slate-400'}`} />{online ? 'Online' : 'Offline'}
       </span>
     </div>
     <div className={`flex items-center justify-center ${list ? 'absolute inset-y-8 right-14 w-20' : 'h-16 w-full'}`}>

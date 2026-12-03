@@ -53,28 +53,23 @@ export const routineService = {
    * Returns empty array if no routines exist in the DB.
    */
   getRoutines: async (homeId?: string, userId?: string): Promise<RoutineRecord[]> => {
-    try {
-      let query = `SELECT * FROM routines WHERE 1=1`;
-      const values: unknown[] = [];
+    let query = `SELECT * FROM routines WHERE 1=1`;
+    const values: unknown[] = [];
 
-      if (homeId) {
-        values.push(homeId);
-        query += ` AND home_id = $${values.length}`;
-      }
-
-      if (userId) {
-        values.push(userId);
-        query += ` AND user_id = $${values.length}`;
-      }
-
-      query += ` ORDER BY created_at DESC`;
-
-      const result = await db.query(query, values);
-      return result.rows || [];
-    } catch (error) {
-      console.error('Error fetching routines from database:', error);
-      return [];
+    if (homeId) {
+      values.push(homeId);
+      query += ` AND home_id = $${values.length}`;
     }
+
+    if (userId) {
+      values.push(userId);
+      query += ` AND user_id = $${values.length}`;
+    }
+
+    query += ` ORDER BY created_at DESC`;
+
+    const result = await db.query(query, values);
+    return result.rows;
   },
 
   /**
@@ -254,12 +249,12 @@ export const routineService = {
     const results = [];
     for (const action of actions) {
       try {
-        if (scheduledAt) {
+        if (scheduledAt || routine.id) {
           const current = await routineService.getRoutineById(routine.id, routine.user_id);
-          if (!current || !current.is_active || current.type !== 'schedule' ||
+          if (!current || (scheduledAt ? !current.is_active || current.type !== 'schedule' : current.type !== 'scene' || current.is_active !== routine.is_active) ||
               JSON.stringify(current.actions) !== JSON.stringify(routine.actions) ||
               current.room_id !== routine.room_id) {
-            throw new Error('Schedule changed or was disabled before dispatch');
+            throw new Error('Routine changed or was disabled before dispatch');
           }
         }
         await routineService.validateActions(routine.user_id, routine.home_id, [action]);

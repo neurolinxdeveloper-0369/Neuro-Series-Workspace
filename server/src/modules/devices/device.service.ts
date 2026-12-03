@@ -5,6 +5,7 @@ import { emqxService } from '../mqtt/emqx.client.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
 import { GatePulseController, GatePulseError } from './gate-pulse.js';
+import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.service.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 
 export class SwitchDisplayConfigError extends Error {
@@ -66,6 +67,18 @@ interface EndpointConfig {
 
 class DeviceService {
   private gatePulses = new GatePulseController();
+
+  public hasActiveGatePulse(deviceId: string): boolean {
+    return this.gatePulses.isActive(deviceId) || emqxService.isGatePulsePending(deviceId);
+  }
+
+  public updateDevice(ownerId: string, identifier: string, value: unknown) {
+    return updateOwnedDevice(ownerId, identifier, value);
+  }
+
+  public deleteDevice(ownerId: string, identifier: string) {
+    return deleteOwnedRecord('device', ownerId, identifier, id => this.hasActiveGatePulse(id));
+  }
 
   public async pulseGate(identifier: string, channel: number) {
     if (channel !== 1) throw new GatePulseError('Gate pulses use switch 1.', 400);

@@ -2,12 +2,13 @@ import { ArrowRight, Cpu, House, Sparkles, Zap } from 'lucide-react';
 import type { Device } from '../services/device';
 import type { Room } from '../services/home';
 import { getAssetUrl } from '../utils/assets';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 
 export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onExplore, onAssistant }: {
   rooms: Room[]; devices: Device[]; homeName: string;
   onOpenDevices: () => void; onExplore: () => void; onAssistant?: () => void;
 }) {
-  const online = devices.filter(device => device.is_online === true).length;
+  const online = devices.filter(device => isDeviceOnline(device)).length;
   return <div className="w-full max-w-sm shrink-0 space-y-4 sm:max-w-md md:max-w-2xl lg:max-w-5xl">
     <section aria-label="Smart Home overview" className="relative isolate overflow-hidden rounded-[28px] border border-white bg-sky-100 shadow-sm">
       <button type="button" onClick={onOpenDevices} aria-label="Open all devices"

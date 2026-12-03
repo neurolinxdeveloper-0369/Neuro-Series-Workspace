@@ -3,7 +3,7 @@ import { Filter, LayoutGrid, List, Search, X } from 'lucide-react';
 import type { Room } from '../services/home';
 
 export function DevicesToolbar({ rooms, room, onRoom, search, onSearch, status, onStatus, view, onView }: {
-  rooms: Room[]; room: string; onRoom: (name: string) => void;
+  rooms: Room[]; room: string; onRoom: (id: string) => void;
   search: string; onSearch: (value: string) => void;
   status: 'all' | 'online' | 'offline'; onStatus: (value: 'all' | 'online' | 'offline') => void;
   view: 'grid' | 'list'; onView: (value: 'grid' | 'list') => void;
@@ -29,7 +29,7 @@ export function DevicesToolbar({ rooms, room, onRoom, search, onSearch, status, 
     </div>
     <div role="group" aria-label="Filter devices by room" className="flex gap-2 overflow-x-auto pb-1">
       {[{ id: 'all', name: 'All devices' }, ...rooms].map(item => {
-        const value = item.id === 'all' ? 'all' : item.name;
+        const value = item.id;
         return <button key={item.id} type="button" aria-pressed={room === value} onClick={() => onRoom(value)}
           className={'min-h-10 shrink-0 whitespace-nowrap rounded-full border px-4 text-xs font-semibold shadow-sm ' + (room === value ? 'border-sky-500 bg-sky-500 text-white' : 'border-sky-100 bg-white/70 text-slate-600')}>{item.name}</button>;
       })}

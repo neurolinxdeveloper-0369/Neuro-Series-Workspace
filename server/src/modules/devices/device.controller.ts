@@ -2,46 +2,55 @@ import { activityOutcome } from '../history/history.service.js';
 import { db } from '../../config/database.js';
 import { ENV } from '../../config/env.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
-import { canAccessHome, findOwnedDevice, ownsHome, requireHomeOwner } from '../homes/home.access.js';
+import { canAccessHome, findOwnedDevice, ownsHome } from '../homes/home.access.js';
 import { homeService } from '../homes/home.service.js';
 import { Router, type Response, type NextFunction } from 'express';
 import { deviceService, SwitchDisplayConfigError } from './device.service.js';
 import { GatePulseError } from './gate-pulse.js';
+import { managementFailure, managementId } from '../homes/management.service.js';
 
 export const deviceRouter = Router();
 
 deviceRouter.use(authenticateToken);
+const managementError = (res: Response, error: unknown) => {
+  const failure = managementFailure(error);
+  return res.status(failure.status).json({ success: false, error: failure.message });
+};
 deviceRouter.param('homeId', async (req: AuthenticatedRequest, res, next, homeId) => {
-  if (!/^\/home\/[^/]+\/?$/.test(req.path)) return requireHomeOwner(req, res, next, homeId);
   try {
-    if (!req.user || !await canAccessHome(req.user.id, homeId)) {
+    homeId = managementId(homeId);
+    const listing = req.method === 'GET' && /^\/home\/[^/]+\/?$/.test(req.path);
+    if (!req.user || !await (listing ? canAccessHome(req.user.id, homeId) : ownsHome(req.user.id, homeId))) {
       return res.status(404).json({ success: false, error: 'Location not found' });
     }
+    req.params.homeId = homeId;
     next();
   } catch (error) {
-    next(error);
+    return managementError(res, error);
   }
 });
 deviceRouter.param('id', async (req: AuthenticatedRequest, res: Response, next: NextFunction, id: string) => {
   try {
+    if (!id || id.length > 64 || /[\u0000-\u001f\u007f]/.test(id)) return res.status(400).json({ success: false, error: 'Invalid device ID.' });
     const displayControl = req.method === 'PATCH' && /^\/[^/]+\/switches\/[^/]+\/display-config\/?$/.test(req.path);
     const includeMembers = req.method === 'GET' || displayControl || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
     const device = req.user && await findOwnedDevice(req.user.id, id, includeMembers, req.method !== 'GET');
     if (!device) return res.status(404).json({ success: false, error: 'Device not found' });
+    res.locals.managementDeviceId = device.id;
     req.params.id = device.device_id;
     next();
   } catch (error) {
-    next(error);
+    return managementError(res, error);
   }
 });
 
-deviceRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
+deviceRouter.get('/', async (req: AuthenticatedRequest, res) => {
   try {
     const homes = await homeService.getAccessibleHomes(req.user!.id);
     const devices = (await Promise.all(homes.map(home => deviceService.getDevicesByHome(home.id, req.user!.id)))).flat();
     return res.json({ success: true, devices });
   } catch (error) {
-    next(error);
+    return res.status(503).json({ success: false, error: 'Could not load devices. Please try again.' });
   }
 });
 
@@ -102,40 +111,25 @@ deviceRouter.get('/home/:homeId', async (req: AuthenticatedRequest, res) => {
     const devices = await deviceService.getDevicesByHome(homeId, req.user!.id);
     return res.json({ success: true, devices });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch home devices';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load devices in this location. Please try again.' });
   }
 });
 
-deviceRouter.patch('/:id', async (req, res, next) => {
-  const { name, roomId } = req.body ?? {};
-  if (typeof name !== 'string' || !name.trim() || name.trim().length > 80 ||
-      (roomId !== null && typeof roomId !== 'string')) {
-    return res.status(400).json({ success: false, error: 'Enter a name of up to 80 characters and choose a room.' });
-  }
+deviceRouter.patch('/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await db.query(
-      `UPDATE devices d SET custom_name = $2, room_id = r.id, updated_at = NOW()
-       FROM (SELECT (SELECT id FROM rooms WHERE id::text = $3) AS id) r
-       WHERE d.device_id = $1
-         AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM rooms WHERE id = r.id AND home_id = d.home_id))
-       RETURNING d.custom_name, d.room_id`,
-      [req.params.id, name.trim(), roomId]
-    );
-    if (!result.rowCount) return res.status(400).json({ success: false, error: 'Room does not belong to this location.' });
-    return res.json({ success: true, device: result.rows[0] });
+    const device = await deviceService.updateDevice(req.user!.id, String(res.locals.managementDeviceId), req.body);
+    return res.json({ success: true, device });
   } catch (error) {
-    next(error);
+    return managementError(res, error);
   }
 });
 
-deviceRouter.delete('/:id', async (req, res, next) => {
+deviceRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await db.query('DELETE FROM devices WHERE device_id = $1', [req.params.id]);
-    if (!result.rowCount) return res.status(404).json({ success: false, error: 'Device not found' });
-    return res.json({ success: true });
+    const deleted = await deviceService.deleteDevice(req.user!.id, String(res.locals.managementDeviceId));
+    return res.json({ success: true, ...deleted });
   } catch (error) {
-    next(error);
+    return managementError(res, error);
   }
 });
 

@@ -3,6 +3,7 @@ import { ArrowRight, House } from 'lucide-react';
 import type { Room } from '../services/home';
 import type { Device } from '../services/device';
 import { getAssetUrl } from '../utils/assets';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 
 export function RoomOverviewCard({ room, devices, onOpen }: {
   room: Room;
@@ -11,7 +12,7 @@ export function RoomOverviewCard({ room, devices, onOpen }: {
 }) {
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const roomDevices = devices.filter(device => device.room_id === room.id);
-  const online = roomDevices.filter(device => device.is_online === true).length;
+  const online = roomDevices.filter(device => isDeviceOnline(device)).length;
   const image = room.image_path;
 
   return (

@@ -17,6 +17,10 @@ import { useBiometricLock } from './hooks/useBiometricLock';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import type { SessionSnapshot } from './services/sessionStore';
 import { DeviceManagement } from './components/DeviceManagement';
+import { HomeManagementScreen } from './components/HomeManagementScreen';
+import { ApiError } from './services/api';
+import { HomeRequestScope, type HomeResource } from './utils/homeRequestScope';
+import { isDeviceOnline, mergeDeviceTelemetry, mergeDeviceSnapshot } from './utils/deviceFreshness';
 import { Capacitor } from '@capacitor/core';
 import { useScreenGestures } from './hooks/useScreenGestures';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
@@ -66,7 +70,7 @@ import { AiAssistantModal } from './components/AiAssistantModal';
 import { getAssetUrl } from './utils/assets';
 import { authStorage, authApi } from './services/auth';
 import { homeApi, homeStorage, type Home as UserHome, type Room } from './services/home';
-import { deviceApi, type DeviceReading, type DeviceEndpoint } from './services/device';
+import { deviceApi, type ManagedDevice } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
 import { realtimeSocket } from './services/socket';
 import { routineApi, formatScheduleTimeToIst, type SmartRoutine, type RoutineAction } from './services/routine';
@@ -74,30 +78,10 @@ import { formatIstTime, formatIstDate } from './utils/time';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
 
-const meterFields = ['voltage', 'current', 'power', 'apparent_power', 'reactive_power', 'power_factor',
-  'frequency', 'energy_kwh', 'energy_wh', 'relay', 'trip_reason', 'alerts'] as const;
-
-function applyTelemetry(device: any, state: any) {
-  if (state.last_seen_at && device.last_seen_at &&
-      Date.parse(state.last_seen_at) < Date.parse(device.last_seen_at)) return device;
-  const reportedAt = state.last_seen_at || new Date().toISOString();
-  const endpoints = Array.isArray(state.readings) && state.readings.length
-    ? device.endpoints?.map((endpoint: DeviceEndpoint) => {
-      const reading = (state.readings as DeviceReading[]).find(item => item.channel === endpoint.endpoint_index);
-      return reading && endpoint.endpoint_type !== 'RELAY'
-        ? { ...endpoint, state: { ...endpoint.state, reading: { ...reading, reportedAt } } }
-        : endpoint;
-    }) : device.endpoints;
-  const telemetry = Object.fromEntries(meterFields.flatMap(field => state[field] === undefined ? [] : [[field, state[field]]]));
-  return {
-    ...device, ...telemetry, endpoints,
-    is_online: typeof state.is_online === 'boolean' ? state.is_online : device.is_online,
-    rssi: state.rssi ?? device.rssi,
-    last_seen_at: state.last_seen_at ?? device.last_seen_at,
-    switches: state.switches ? { ...device.switches, ...state.switches } : device.switches,
-    switch_configs: state.switchConfigs ?? device.switch_configs,
-  };
-}
+type ResourceState = { loading: boolean; loaded: boolean; error: string };
+const homeLoadState = (loading = false): Record<HomeResource, ResourceState> => ({
+  rooms: { loading, loaded: false, error: '' }, devices: { loading, loaded: false, error: '' }, routines: { loading, loaded: false, error: '' },
+});
 
 export function App() {
   const session = useSessionLifecycle();
@@ -145,14 +129,19 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   const [activeTab, setActiveTab] = useState<'home' | 'devices' | 'explore' | 'routines' | 'menu'>('home');
   const [homesLoadFailed, setHomesLoadFailed] = useState(false);
+  const [isHomeManagementOpen, setIsHomeManagementOpen] = useState(false);
+  const [scopeNotice, setScopeNotice] = useState('');
 
   // Home Properties State & Onboarding
   const [homes, setHomes] = useState<UserHome[]>([]);
   const [activeHome, setActiveHome] = useState<UserHome | null>(null);
-  const canManageLocation = !!activeHome && activeHome.owner_id === currentUser?.id;
+  const canManageLocation = !!activeHome && activeHome.owner_id === accountId;
   const [rooms, setRooms] = useState<Room[]>([]);
   const [isSetupHomeOpen, setIsSetupHomeOpen] = useState(false);
   const [allowSetupHomeClose, setAllowSetupHomeClose] = useState(false);
+  const setupOpen = useRef(isSetupHomeOpen), setupGeneration = useRef(0);
+  if (setupOpen.current !== isSetupHomeOpen) { setupOpen.current = isSetupHomeOpen; setupGeneration.current++; }
+  const setupRequestGeneration = setupGeneration.current;
   const [inviteCode, setInviteCode] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
   const initialInviteCode = useRef(inviteCode);
   const [isJoinOpen, setIsJoinOpen] = useState(Boolean(inviteCode));
@@ -181,6 +170,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const [isCreateRoomOpen, setIsCreateRoomOpen] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState('');
 
   // Smart Routines & Automations State (Saves scenes / group control & time schedules)
   const [routines, setRoutines] = useState<SmartRoutine[]>([]);
@@ -215,73 +205,113 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const activeHomeId = activeHome?.id;
   const currentHomeId = useRef(activeHomeId);
   useLayoutEffect(() => { currentHomeId.current = activeHomeId; }, [activeHomeId]);
-  const deviceFetch = useRef(0);
+  const activeHomeRef = useRef<UserHome | null>(null);
+  const homesRef = useRef(homes); homesRef.current = homes;
+  const homeScope = useRef(new HomeRequestScope()).current;
+  const homesFetch = useRef(0);
+  const deniedHomes = useRef(new Set<string>());
+  const [loadState, setLoadState] = useState(() => homeLoadState());
+  const homeCheckpoint = homeScope.checkpoint();
+  const inCurrentHome = (checkpoint = homeCheckpoint) => authStorage.isCurrentSession(sessionIdentity) && homeScope.matches(checkpoint);
+  const updateLoadState = (resource: HomeResource, updates: Partial<ResourceState>) => setLoadState(previous => ({ ...previous, [resource]: { ...previous[resource], ...updates } }));
+
+  const activateHome = useCallback((home: UserHome | null) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    const changed = homeScope.select(home?.id ?? null);
+    currentHomeId.current = home?.id;
+    activeHomeRef.current = home;
+    setActiveHome(home);
+    if (home) homeStorage.setActiveHomeId(home.id); else homeStorage.clearActiveHomeId();
+    if (!changed) return;
+    roomSelectionHome.current = null;
+    setRooms([]); setDevices([]); setRoutines([]); setSelectedDeviceForControl(null);
+    setLoadState(homeLoadState(!!home));
+    setActiveRoomTab('__initial__'); setDeviceRoomFilter('all'); setRoutineRoomFilter('all');
+    setSearchQuery(''); setDeviceSearch(''); setDeviceStatusFilter('all'); setIsSearchOpen(false);
+    setHistoryView(undefined); setRecoveryOpen(false); setIsAiAssistantOpen(false);
+    setIsRoutineModalOpen(false); setEditingRoutine(null); setRunningRoutineId(null); setIsSavingRoutine(false);
+    setIsCreateRoomOpen(false); setIsCreatingRoom(false); setNewRoomName('');
+    setIsAddDeviceOpen(false); setIsCatalogOpen(false); setIsInviteMemberOpen(false); setIsSettingsOpen(false);
+    setIsSetupHomeOpen(false);
+  }, [sessionIdentity, homeScope]);
+
+  const readFailed = (resource: HomeResource, error: unknown, homeId: string) => {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) {
+      homesFetch.current++;
+      deniedHomes.current.add(homeId);
+      homesRef.current = homesRef.current.filter(home => home.id !== homeId);
+      setHomes(homesRef.current); activateHome(null);
+      setScopeNotice('This home is no longer available to your account. Reloading your accessible homes.');
+      void loadHomes(false);
+      return;
+    }
+    updateLoadState(resource, { loading: false, error: `Could not refresh ${resource}. Check your connection and retry.` });
+  };
 
   // Load rooms and devices for a given home
   const loadRooms = async (homeId: string) => {
+    const request = homeScope.begin('rooms', homeId);
+    if (!request || !authStorage.isCurrentSession(sessionIdentity)) return;
+    updateLoadState('rooms', { loading: true, error: '' });
     try {
       const homeRooms = await homeApi.getRooms(homeId);
-      if (authStorage.isCurrentSession(sessionIdentity) && currentHomeId.current === homeId) {
+      if (authStorage.isCurrentSession(sessionIdentity) && homeScope.accepts(request)) {
+        if (homeRooms.some(room => room.home_id !== homeId || typeof room.id !== 'string' || typeof room.name !== 'string')) throw new Error('Unexpected rooms response');
         const firstLoad = roomSelectionHome.current !== homeId;
         roomSelectionHome.current = homeId;
         setRooms(homeRooms);
-        setActiveRoomTab(previous => !firstLoad && (previous === 'all' || homeRooms.some(room => room.name === previous))
-          ? previous : homeRooms[0]?.name ?? 'all');
+        setActiveRoomTab(previous => !firstLoad && (previous === 'all' || homeRooms.some(room => room.id === previous))
+          ? previous : homeRooms[0]?.id ?? 'all');
+        setDeviceRoomFilter(previous => previous === 'all' || homeRooms.some(room => room.id === previous) ? previous : 'all');
+        setRoutineRoomFilter(previous => previous === 'all' || homeRooms.some(room => room.id === previous) ? previous : 'all');
+        updateLoadState('rooms', { loading: false, loaded: true, error: '' });
       }
-    } catch {
-      // Keep the last successful snapshot on a transient failure.
+    } catch (error) {
+      if (authStorage.isCurrentSession(sessionIdentity) && homeScope.accepts(request)) readFailed('rooms', error, homeId);
     }
   };
 
   const loadDevices = useCallback(async (homeId: string) => {
-    if (!authStorage.isCurrentSession(sessionIdentity) || currentHomeId.current !== homeId) return;
-    const request = ++deviceFetch.current;
-    const token = authStorage.getToken();
+    const request = homeScope.begin('devices', homeId);
+    if (!request || !authStorage.isCurrentSession(sessionIdentity)) return;
+    updateLoadState('devices', { loading: true, error: '' });
     try {
       const homeDevices = await deviceApi.getDevicesByHome(homeId);
-      if (!authStorage.isCurrentSession(sessionIdentity) || currentHomeId.current !== homeId || request !== deviceFetch.current || token !== authStorage.getToken()) return;
+      if (!authStorage.isCurrentSession(sessionIdentity) || !homeScope.accepts(request)) return;
+      if (homeDevices.some((device: any) => device.home_id !== homeId || typeof device.id !== 'string')) throw new Error('Unexpected device response');
       const now = Date.now();
-      const mapped = (homeDevices || []).map((d: any) => {
-        const isOnline = Boolean(d.is_online) && d.last_seen_at && (now - new Date(d.last_seen_at).getTime() <= 12000);
-        return {
-          ...d,
-          is_online: Boolean(isOnline),
-          last_seen_at: d.last_seen_at || null,
-        };
-      });
-      const preserveNewer = (snapshot: any, previous: any) => {
-        if (previous && Date.parse(previous.last_seen_at) > (Date.parse(snapshot.last_seen_at) || 0)) {
-          return { ...applyTelemetry(snapshot, { ...previous, switchConfigs: previous.switch_configs }),
-            endpoints: previous.endpoints ?? snapshot.endpoints };
-        }
-        return snapshot;
-      };
-      setDevices(previous => mapped.map(snapshot => preserveNewer(snapshot, previous.find(device => device.id === snapshot.id))));
+      const mapped = homeDevices.map((device: any) => ({ ...device, is_online: isDeviceOnline(device, now) }));
+      setDevices(previous => mapped.map((snapshot: any) => mergeDeviceSnapshot(snapshot, previous.find(device => device.id === snapshot.id), now)));
       setSelectedDeviceForControl((previous: any) => {
         if (!previous) return previous;
         const snapshot = mapped.find(device => device.id === previous.id);
-        return snapshot ? preserveNewer(snapshot, previous) : null;
+        return snapshot ? mergeDeviceSnapshot(snapshot, previous, now) : null;
       });
-    } catch {
-      // Leave current readings visible while reconnecting.
+      updateLoadState('devices', { loading: false, loaded: true, error: '' });
+    } catch (error) {
+      if (authStorage.isCurrentSession(sessionIdentity) && homeScope.accepts(request)) readFailed('devices', error, homeId);
     }
-  }, [sessionIdentity]);
+  }, [sessionIdentity, homeScope]);
 
   const loadRoutines = async (homeId?: string) => {
+    if (!homeId) return;
+    const request = homeScope.begin('routines', homeId);
+    if (!request || !authStorage.isCurrentSession(sessionIdentity)) return;
+    if (activeHomeRef.current?.owner_id !== accountId) {
+      setRoutines([]); updateLoadState('routines', { loading: false, loaded: true, error: '' }); return;
+    }
+    updateLoadState('routines', { loading: true, error: '' });
     try {
       const dbRoutines = await routineApi.getRoutines(homeId);
-      if (authStorage.isCurrentSession(sessionIdentity) && currentHomeId.current === homeId) setRoutines(dbRoutines);
-    } catch {
-      // Keep the last successful snapshot on a transient failure.
+      if (authStorage.isCurrentSession(sessionIdentity) && homeScope.accepts(request)) {
+        setRoutines(dbRoutines); updateLoadState('routines', { loading: false, loaded: true, error: '' });
+      }
+    } catch (error) {
+      if (authStorage.isCurrentSession(sessionIdentity) && homeScope.accepts(request)) readFailed('routines', error, homeId);
     }
   };
 
   useEffect(() => {
-    setRooms([]);
-    if (!activeHomeId) roomSelectionHome.current = null;
-    setDevices([]);
-    setRoutines([]);
-    setSelectedDeviceForControl(null);
     if (activeHomeId) {
       void loadRooms(activeHomeId);
       void loadDevices(activeHomeId);
@@ -299,7 +329,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     const stopReady = realtimeSocket.onReady(sync);
     const unsubscribe = realtimeSocket.subscribe((deviceId, incomingState) => {
       const update = (device: any) =>
-        device && (device.device_id === deviceId || device.id === deviceId) ? applyTelemetry(device, incomingState) : device;
+        device && device.home_id === currentHomeId.current && (device.device_id === deviceId || device.id === deviceId) ? mergeDeviceTelemetry(device, incomingState) : device;
       setDevices(previous => previous.map(update));
       setSelectedDeviceForControl(update);
     });
@@ -330,14 +360,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       setDevices(prev => {
         let changed = false;
         const updated = prev.map(dev => {
-          if (!dev.is_online) return dev;
-          if (dev.last_seen_at) {
-            const diff = now - new Date(dev.last_seen_at).getTime();
-            if (diff > 12000) {
-              changed = true;
-              return { ...dev, is_online: false };
-            }
-          } else {
+          if (dev.is_online && !isDeviceOnline(dev, now)) {
             changed = true;
             return { ...dev, is_online: false };
           }
@@ -347,16 +370,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       });
 
       setSelectedDeviceForControl((prev: any) => {
-        if (prev && prev.is_online) {
-          if (prev.last_seen_at) {
-            const diff = now - new Date(prev.last_seen_at).getTime();
-            if (diff > 12000) {
-              return { ...prev, is_online: false };
-            }
-          } else {
-            return { ...prev, is_online: false };
-          }
-        }
+        if (prev?.is_online && !isDeviceOnline(prev, now)) return { ...prev, is_online: false };
         return prev;
       });
     }, 1000);
@@ -364,35 +378,36 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     return () => clearInterval(interval);
   }, []);
 
-  const loadHomes = useCallback(async (openSetupIfEmpty = true) => {
+  const loadHomes = useCallback(async (openSetupIfEmpty = false) => {
     if (!authStorage.isCurrentSession(sessionIdentity)) return;
     const token = authStorage.getToken();
     if (!token) return;
+    const request = ++homesFetch.current;
     setIsInitializing(true);
     setHomesLoadFailed(false);
     try {
-      const userHomes = await homeApi.getHomes();
-      if (!authStorage.isCurrentSession(sessionIdentity) || authStorage.getToken() !== token) return;
+      const listedHomes = await homeApi.getHomes();
+      if (!authStorage.isCurrentSession(sessionIdentity) || authStorage.getToken() !== token || request !== homesFetch.current) return;
 
+      // A stale list must not reopen a home whose resource read just denied access.
+      // AccountWorkspace remounts this quarantine for each new session.
+      const userHomes = listedHomes.filter(home => !deniedHomes.current.has(home.id));
+      homesRef.current = userHomes;
       setHomes(userHomes);
-      const storedId = homeStorage.getActiveHomeId();
+      const storedId = currentHomeId.current || homeStorage.getActiveHomeId();
       const active = userHomes.find(home => home.id === storedId) ?? userHomes[0] ?? null;
-      setActiveHome(active);
-      setActiveTab('home');
-      if (active) homeStorage.setActiveHomeId(active.id);
-      else homeStorage.clearActiveHomeId();
+      activateHome(active);
 
       setAllowSetupHomeClose(false);
       setIsSetupHomeOpen(!active && openSetupIfEmpty);
     } catch {
-      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token) {
-        setActiveTab('home');
+      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token && request === homesFetch.current) {
         setHomesLoadFailed(true);
       }
     } finally {
-      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token) setIsInitializing(false);
+      if (authStorage.isCurrentSession(sessionIdentity) && authStorage.getToken() === token && request === homesFetch.current) setIsInitializing(false);
     }
-  }, [sessionIdentity]);
+  }, [sessionIdentity, activateHome]);
 
   useEffect(() => {
     const token = authStorage.getToken();
@@ -510,32 +525,33 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       action?.();
     }
   };
+  const handleManageAction = (action: () => void) => handleProtectedAction(() => {
+    if (!activeHome) { setAllowSetupHomeClose(true); setIsSetupHomeOpen(true); return; }
+    if (!canManageLocation) { setScopeNotice('Only the home owner can add or manage rooms, devices and routines.'); return; }
+    action();
+  });
 
   // Create Room: Saves directly to PostgreSQL via /homes/:homeId/rooms
   const handleCreateRoom = async (name: string) => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    const context = homeScope.checkpoint();
+    if (!trimmed || isCreatingRoom || !context.homeId || !canManageLocation) return;
+    setCreateRoomError('');
     setIsCreatingRoom(true);
     try {
-      if (activeHome) {
-        const created = await homeApi.createRoom(activeHome.id, trimmed);
-        setRooms(prev => [...prev, created]);
-      } else {
-        const fallbackRoom: Room = {
-          id: `room_${Date.now()}`,
-          home_id: 'default',
-          name: trimmed,
-          created_at: new Date().toISOString(),
-        };
-        setRooms(prev => [...prev, fallbackRoom]);
-      }
-      setActiveRoomTab(trimmed);
+      const created = await homeApi.createRoom(context.homeId, trimmed);
+      if (!inCurrentHome(context)) return;
+      homeScope.invalidate('rooms');
+      setRooms(prev => [...prev.filter(room => room.id !== created.id), created]);
+      roomSelectionHome.current = context.homeId;
+      setActiveRoomTab(created.id);
+      void loadRooms(context.homeId);
       setIsCreateRoomOpen(false);
       setNewRoomName('');
-    } catch (err: any) {
-      if (authStorage.isCurrentSession(sessionIdentity)) alert(err.message || 'Failed to create room in database.');
+    } catch {
+      if (inCurrentHome(context)) setCreateRoomError('Could not create this room. Check your access and connection, then retry.');
     } finally {
-      setIsCreatingRoom(false);
+      if (inCurrentHome(context)) setIsCreatingRoom(false);
     }
   };
 
@@ -572,7 +588,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   };
 
   const handleSaveRoutine = async () => {
-    if (isSavingRoutine) return;
+    const context = homeScope.checkpoint();
+    if (isSavingRoutine || !context.homeId || !canManageLocation) return;
     setRoutineEditError('');
     if (!routineDraftActions.length) {
       setRoutineEditError('Choose at least one device action.');
@@ -599,6 +616,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           repeatDays: isSchedule ? routineDraftRepeatDays : [],
           actions: routineDraftActions,
         });
+        if (!inCurrentHome(context)) return;
+        homeScope.invalidate('routines');
         setRoutines(previous => previous.map(item => item.id === saved.id ? saved : item));
       } else {
         const saved = await routineApi.createRoutine({
@@ -611,49 +630,63 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           repeatDays: isSchedule ? routineDraftRepeatDays : undefined,
           actions: routineDraftActions,
           isActive: true,
-        }, activeHome?.id || undefined);
+        }, context.homeId);
+        if (!inCurrentHome(context)) return;
+        homeScope.invalidate('routines');
         setRoutines(previous => [saved, ...previous]);
       }
       setIsRoutineModalOpen(false);
     } catch {
-      setRoutineEditError('Could not save this routine. Check your connection and try again.');
+      if (inCurrentHome(context)) setRoutineEditError('Could not save this routine. Check your connection and try again.');
     } finally {
-      setIsSavingRoutine(false);
+      if (inCurrentHome(context)) setIsSavingRoutine(false);
     }
   };
 
   const handleDeleteRoutine = async (id: string) => {
+    const context = homeScope.checkpoint();
+    if (!context.homeId || !canManageLocation) return;
     try {
       if (!await routineApi.deleteRoutine(id)) throw new Error('Could not delete this routine');
+      if (!inCurrentHome(context)) return;
+      homeScope.invalidate('routines');
       setRoutines(previous => previous.filter(item => item.id !== id));
       setIsRoutineModalOpen(false);
     } catch {
-      setRoutineEditError('Could not delete this routine. Check your connection and try again.');
+      if (inCurrentHome(context)) setRoutineEditError('Could not delete this routine. Check your connection and try again.');
     }
   };
 
   const handleToggleRoutineActive = async (routine: SmartRoutine) => {
+    const context = homeScope.checkpoint();
+    if (!context.homeId || !canManageLocation) return;
     const nextActive = routine.isActive === false ? true : false;
     setRoutineRunError('');
     try {
       const updated = await routineApi.updateRoutine(routine.id, { isActive: nextActive });
+      if (!inCurrentHome(context)) return;
+      homeScope.invalidate('routines');
       setRoutines(previous => previous.map(item => item.id === updated.id ? updated : item));
     } catch {
-      setRoutineRunError('Could not update this routine. Check your connection and try again.');
+      if (inCurrentHome(context)) setRoutineRunError('Could not update this routine. Check your connection and try again.');
     }
   };
 
   const [routineRunError, setRoutineRunError] = useState('');
   const handleRunRoutine = async (routine: SmartRoutine) => {
+    const context = homeScope.checkpoint();
+    if (!context.homeId || !canManageLocation) return;
     if (routine.type !== 'scene') { setRoutineRunError('Schedules run only at their assigned ON/OFF times. Use the toggle to enable or pause them.'); return; }
     setRoutineRunError('');
     setRunningRoutineId(routine.id);
     try {
-      if (!await routineApi.runRoutine(routine.id)) {
+      if (!await routineApi.runRoutine(routine.id) && inCurrentHome(context)) {
         setRoutineRunError('Some or all device commands could not be sent. Check your device connections and try again.');
       }
+    } catch {
+      if (inCurrentHome(context)) setRoutineRunError('Could not run this scene. Check your connection and access.');
     } finally {
-      setRunningRoutineId(null);
+      if (inCurrentHome(context)) setRunningRoutineId(null);
     }
   };
 
@@ -772,8 +805,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <button
                   key={h.id}
                   onClick={() => {
-                    setActiveHome(h);
-                    homeStorage.setActiveHomeId(h.id);
+                    setScopeNotice(''); activateHome(h);
                     setIsHomeDropdownOpen(false);
                   }}
                   className={`w-full flex items-center justify-between px-3 py-2.5 rounded-2xl text-left text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
@@ -879,7 +911,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => setIsCreateRoomOpen(true));
+                  handleManageAction(() => { setCreateRoomError(''); setIsCreateRoomOpen(true); });
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -890,7 +922,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => setIsAddDeviceOpen(true));
+                  handleManageAction(() => setIsAddDeviceOpen(true));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -905,7 +937,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => handleOpenCreateRoutine('scene'));
+                  handleManageAction(() => handleOpenCreateRoutine('scene'));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -916,7 +948,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => handleOpenCreateRoutine('schedule'));
+                  handleManageAction(() => handleOpenCreateRoutine('schedule'));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -963,7 +995,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => setIsAddDeviceOpen(true));
+                  handleManageAction(() => setIsAddDeviceOpen(true));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -974,7 +1006,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => setIsCreateRoomOpen(true));
+                  handleManageAction(() => { setCreateRoomError(''); setIsCreateRoomOpen(true); });
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -985,7 +1017,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => handleOpenCreateRoutine('scene'));
+                  handleManageAction(() => handleOpenCreateRoutine('scene'));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -996,7 +1028,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 onClick={() => {
                   setIsPlusMenuOpen(false);
-                  handleProtectedAction(() => setIsInviteMemberOpen(true));
+                  handleManageAction(() => setIsInviteMemberOpen(true));
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-900 text-sm font-semibold transition-colors cursor-pointer"
               >
@@ -1079,9 +1111,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <button
                   key={room.id}
                   type="button"
-                  onClick={() => setActiveRoomTab(room.name)}
+                  onClick={() => setActiveRoomTab(room.id)}
                   className={`transition-all cursor-pointer pb-0.5 relative ${
-                    activeRoomTab === room.name
+                    activeRoomTab === room.id
                       ? 'text-slate-900 font-extrabold after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-slate-900 after:rounded-full'
                       : 'text-slate-500 hover:text-slate-700 font-medium'
                   }`}
@@ -1097,9 +1129,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   };
 
   const renderQuickControls = () => {
-    const roomId = activeRoomTab === 'all' ? null : rooms.find(room => room.name === activeRoomTab)?.id ?? '__missing__';
+    const roomId = activeRoomTab === 'all' ? null : rooms.find(room => room.id === activeRoomTab)?.id ?? '__missing__';
     return <QuickControls key={(activeHome?.id || '') + ':' + (roomId ?? 'all')} devices={devices} roomId={roomId}
-      roomName={activeRoomTab === 'all' ? 'all rooms' : activeRoomTab} routines={routines}
+      roomName={activeRoomTab === 'all' ? 'all rooms' : rooms.find(room => room.id === activeRoomTab)?.name || 'selected room'} routines={routines}
       onSeeAll={() => setActiveTab('routines')} />;
   };
   const renderDeviceHeading = (count: number) => (
@@ -1120,13 +1152,46 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     <HomeDeviceCard key={dev.id} device={dev} roomName={roomLabel} list={deviceView === 'list'} onOpen={() => setSelectedDeviceForControl(dev)} />
   );
 
+  const homeUpdated = (home: UserHome) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    homesFetch.current++; setIsInitializing(false);
+    const next = homesRef.current.map(item => item.id === home.id ? home : item);
+    homesRef.current = next; setHomes(next);
+    if (currentHomeId.current === home.id) activateHome(home);
+  };
+  const homeDeleted = (id: string) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    homesFetch.current++; setIsInitializing(false);
+    const next = homesRef.current.filter(home => home.id !== id);
+    homesRef.current = next; setHomes(next);
+    if (currentHomeId.current === id) activateHome(next[0] || null);
+  };
+  const deviceUpdated = (device: ManagedDevice) => {
+    if (!authStorage.isCurrentSession(sessionIdentity) || device.home_id !== currentHomeId.current) return;
+    homeScope.invalidate('devices'); updateLoadState('devices', { loading: false });
+    setDevices(previous => previous.map(item => item.id === device.id ? { ...item, ...device } : item));
+    setSelectedDeviceForControl((previous: any) => previous?.id === device.id ? { ...previous, ...device } : previous);
+    void loadDevices(device.home_id);
+  };
+  const deviceDeleted = (id: string) => {
+    if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    homeScope.invalidate('devices'); homeScope.invalidate('routines'); updateLoadState('devices', { loading: false });
+    setDevices(previous => previous.filter(device => device.id !== id && device.device_id !== id));
+    setSelectedDeviceForControl((previous: any) => previous?.id === id || previous?.device_id === id ? null : previous);
+    if (selectedDeviceForControl?.id === id || selectedDeviceForControl?.device_id === id) {
+      setHistoryView(undefined); setRecoveryOpen(false);
+    }
+    if (currentHomeId.current) { void loadDevices(currentHomeId.current); void loadRoutines(currentHomeId.current); }
+  };
+
   const canGoBack = Boolean(helpTopic || showNotifications || historyView || recoveryOpen || isSignInOpen ||
-    isSettingsOpen || isSetupHomeOpen || isJoinOpen || isInviteMemberOpen || isAddDeviceOpen || isCatalogOpen ||
+    isHomeManagementOpen || isSettingsOpen || isSetupHomeOpen || isJoinOpen || isInviteMemberOpen || isAddDeviceOpen || isCatalogOpen ||
     isAiAssistantOpen || isRoutineModalOpen || isCreateRoomOpen || selectedDeviceForControl || isSearchOpen ||
     isHomeDropdownOpen || isPlusMenuOpen || isDotsMenuOpen || activeTab !== 'home');
   const goBack = () => {
     if (biometricLock.locked) return false;
     if (helpTopic) setHelpTopic(undefined);
+    else if (isHomeManagementOpen) setIsHomeManagementOpen(false);
     else if (showNotifications) setShowNotifications(false);
     else if (historyView) setHistoryView(undefined);
     else if (recoveryOpen) setRecoveryOpen(false);
@@ -1179,6 +1244,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     }
   };
   useScreenGestures(canGoBack && !biometricLock.locked, goBack, () => { void refreshScreen(); });
+  const homeDataReady = loadState.rooms.loaded && loadState.devices.loaded;
+  const canShowHomeData = !isSignedIn || !!activeHome && homeDataReady;
+  const visibleResources: HomeResource[] = activeTab === 'routines' ? ['routines'] : ['rooms', 'devices'];
 
   const handleSignOut = () => { biometricLock.resetUnlock(); void authApi.logout(); };
   const lockScreen = biometricLock.locked ? <LockedScreen lock={biometricLock} onSignOut={() => { biometricLock.resetForAccountRecovery(); handleSignOut(); }} /> : null;
@@ -1299,14 +1367,25 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {/* 4. Mobile & Tablet Content (Explore Slider + Pure White Cards based on activeTab; Menu has all content cleared) */}
       <main className={`explore-slider-wrapper ${activeTab === 'explore' ? 'explore-page-content' : activeTab === 'menu' ? 'menu-page-content' : activeTab === 'routines' ? 'routines-page-content' : ''} ${isSignedIn && activeTab === 'home' ? 'top-header-2rows' : 'top-header-1row'} fixed inset-x-0 top-[7.5rem] sm:top-32 bottom-20 sm:bottom-6 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start z-20 px-4 sm:px-6 sm:pl-24 pb-8 space-y-3.5`}>
-        {isSignedIn && activeTab === 'home' && homesLoadFailed && (
+        {isSignedIn && homesLoadFailed && (
           <div role="alert" className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white p-4 text-sm text-slate-800 shadow-sm">
-            <p>Couldn?t load your locations. Check your connection and try again.</p>
+            <p>Could not load your homes. Check your connection and try again.</p>
             <button type="button" onClick={() => void loadHomes()} className="mt-2 min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white">Retry loading locations</button>
           </div>
         )}
 
-        {activeTab === 'home' && (
+        {scopeNotice && <div role="status" className="w-full max-w-lg rounded-2xl border border-sky-200 bg-white p-4 text-sm text-slate-800"><p>{scopeNotice}</p><button type="button" onClick={() => setScopeNotice('')} className="mt-2 min-h-10 font-semibold text-sky-700">Dismiss notice</button></div>}
+        {isSignedIn && activeHome && ['home', 'devices', 'routines'].includes(activeTab) && visibleResources.map(resource =>
+          loadState[resource].error ? <div key={resource} role="alert" className="w-full max-w-lg rounded-2xl border border-amber-200 bg-white p-4 text-sm text-slate-800">
+            <p>{loadState[resource].error}</p>{loadState[resource].loaded && <p className="mt-1 text-xs text-slate-500">Showing the last successful snapshot; readings may be out of date.</p>}
+            <button type="button" className="mt-2 min-h-11 font-semibold text-sky-700" onClick={() => { if (resource === 'rooms') void loadRooms(activeHome.id); else if (resource === 'devices') void loadDevices(activeHome.id); else void loadRoutines(activeHome.id); }}>Retry {resource}</button>
+          </div> : loadState[resource].loading && !loadState[resource].loaded ? <p key={resource} role="status" className="w-full max-w-lg rounded-2xl bg-white p-4 text-sm text-slate-600">Loading {resource}…</p> : null)}
+        {isSignedIn && !activeHome && !isInitializing && !homesLoadFailed && ['home', 'devices'].includes(activeTab) && <section className="w-full max-w-lg rounded-3xl bg-white p-6 text-center shadow-sm">
+          <h1 className="text-xl font-bold text-slate-900">No homes yet</h1><p className="mt-2 text-sm text-slate-600">Create a home or join one shared with you.</p>
+          <div className="mt-4 flex justify-center gap-3"><button type="button" onClick={() => { setAllowSetupHomeClose(true); setIsSetupHomeOpen(true); }} className="min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white">Create home</button><button type="button" onClick={() => setIsJoinOpen(true)} className="min-h-11 rounded-xl bg-sky-50 px-4 font-semibold text-sky-800">Join home</button></div>
+        </section>}
+
+        {activeTab === 'home' && canShowHomeData && (
           <>
             {isSignedIn && activeRoomTab === 'all' ? (
               <SmartHomeOverview rooms={rooms} devices={devices} homeName={activeHome?.name || 'Home'}
@@ -1324,9 +1403,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
             {isSignedIn && rooms.length > 0 && (
               <div className="grid w-full max-w-sm shrink-0 gap-3 sm:max-w-md md:max-w-2xl lg:max-w-5xl lg:grid-cols-2">
-                {rooms.filter(room => room.name === activeRoomTab).map(room => (
+                {rooms.filter(room => room.id === activeRoomTab).map(room => (
                   <RoomOverviewCard key={room.id} room={room} devices={devices} onOpen={() => {
-                    setActiveRoomTab(room.name);
+                    setActiveRoomTab(room.id);
                     requestAnimationFrame(() => document.getElementById('home-device-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
                   }} />
                 ))}
@@ -1347,17 +1426,17 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
             {isSignedIn && <div className="w-full max-w-sm shrink-0 sm:max-w-md md:max-w-2xl lg:max-w-5xl">{renderQuickControls()}</div>}
             {/* When NO devices exist in home, show the Quick Devices onboarding card */}
-            {devices.length === 0 ? (
+            {devices.length === 0 && isSignedIn && !canManageLocation ? <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">No devices are shared with you in this home. Ask the owner to add devices or update your access.</p> : devices.length === 0 ? (
               <QuickDevicesCard
                 isLoggedIn={isSignedIn}
-                onAddDevice={() => handleProtectedAction(() => setIsAddDeviceOpen(true))}
+                onAddDevice={() => handleManageAction(() => setIsAddDeviceOpen(true))}
                 onExplore={() => setIsCatalogOpen(true)}
               />
             ) : (
               /* Connected Devices View: No Explore banner or Quick card once devices exist */
               (() => {
                 const filtered = devices
-                  .filter(d => activeRoomTab === 'all' || (rooms.find(r => r.name === activeRoomTab)?.id === d.room_id))
+                  .filter(d => activeRoomTab === 'all' || activeRoomTab === d.room_id)
                   .filter(d => !searchQuery.trim() ||
                     d.custom_name.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
                     d.model_code.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
@@ -1390,10 +1469,10 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                           </>
                         ) : (
                           <>
-                            <p className="text-sm font-semibold text-slate-700">No devices in {activeRoomTab}</p>
+                            <p className="text-sm font-semibold text-slate-700">No devices in {rooms.find(room => room.id === activeRoomTab)?.name || 'this room'}</p>
                             <p className="text-xs text-slate-400 mt-1">Assign devices to this room or add a new device</p>
                             <button
-                              onClick={() => handleProtectedAction(() => setIsAddDeviceOpen(true))}
+                              onClick={() => handleManageAction(() => setIsAddDeviceOpen(true))}
                               className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold bg-[#0284c7] text-white hover:bg-sky-600 transition-colors shadow-xs cursor-pointer"
                             >
                               + Add device
@@ -1418,23 +1497,23 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           </>
         )}
 
-        {activeTab === 'devices' && (
+        {activeTab === 'devices' && canShowHomeData && (
           <>
             <DevicesToolbar rooms={rooms} room={deviceRoomFilter} onRoom={setDeviceRoomFilter}
               search={deviceSearch} onSearch={setDeviceSearch} status={deviceStatusFilter} onStatus={setDeviceStatusFilter}
               view={deviceView} onView={setDeviceView} />
 
-            {devices.length === 0 ? (
+            {devices.length === 0 && isSignedIn && !canManageLocation ? <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">No devices are shared with you in this home. Ask the owner to update your access.</p> : devices.length === 0 ? (
               <QuickDevicesCard
                 isLoggedIn={isSignedIn}
-                onAddDevice={() => handleProtectedAction(() => setIsAddDeviceOpen(true))}
+                onAddDevice={() => handleManageAction(() => setIsAddDeviceOpen(true))}
                 onExplore={() => handleProtectedAction(() => setActiveTab('explore'))}
               />
             ) : (
               (() => {
                 const filtered = devices
                   .filter(d => deviceStatusFilter === 'all' || (deviceStatusFilter === 'online' ? d.is_online === true : !d.is_online))
-                  .filter(d => deviceRoomFilter === 'all' || (rooms.find(r => r.name === deviceRoomFilter)?.id === d.room_id))
+                  .filter(d => deviceRoomFilter === 'all' || deviceRoomFilter === d.room_id)
                   .filter(d => !deviceSearch.trim() ||
                     d.custom_name.toLowerCase().includes(deviceSearch.trim().toLowerCase()) ||
                     d.model_code.toLowerCase().includes(deviceSearch.trim().toLowerCase()) ||
@@ -1468,10 +1547,10 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                           </>
                         ) : (
                           <>
-                            <p className="text-sm font-semibold text-slate-700">No devices in {deviceRoomFilter}</p>
+                            <p className="text-sm font-semibold text-slate-700">No devices in {rooms.find(room => room.id === deviceRoomFilter)?.name || 'this room'}</p>
                             <p className="text-xs text-slate-400 mt-1">Assign devices to this room or add a new device</p>
                             <button
-                              onClick={() => handleProtectedAction(() => setIsAddDeviceOpen(true))}
+                              onClick={() => handleManageAction(() => setIsAddDeviceOpen(true))}
                               className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold bg-[#0284c7] text-white hover:bg-sky-600 transition-colors shadow-xs cursor-pointer"
                             >
                               + Add device
@@ -1483,7 +1562,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                       <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
                         {filtered.map((dev) => {
                           const devRoom = rooms.find(r => r.id === dev.room_id);
-                          const roomLabel = devRoom ? devRoom.name : 'Living room';
+                          const roomLabel = devRoom ? devRoom.name : 'Unassigned';
                           return renderCompactDeviceCard(dev, roomLabel);
                         })}
                       </div>
@@ -1497,7 +1576,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
         {activeTab === 'explore' && <ExploreScreen />}
 
-        {activeTab === 'routines' && <>
+        {activeTab === 'routines' && activeHome && !canManageLocation && <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">Routines are managed by the home owner.</p>}
+        {activeTab === 'routines' && activeHome && canManageLocation && loadState.routines.loaded && <>
           {routineRunError && <p role="alert" className="w-full max-w-lg rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{routineRunError}</p>}
           <RoutinesScreen routines={routines} rooms={rooms} roomFilter={routineRoomFilter} onRoomFilter={setRoutineRoomFilter}
             canManage={canManageLocation} runningId={runningRoutineId} onCreate={() => handleOpenCreateRoutine('scene')}
@@ -1519,6 +1599,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               if (!isSignedIn) setIsSignInOpen(true);
             }}
             onSettings={() => setIsSettingsOpen(true)}
+            onHomeManagement={() => handleProtectedAction(() => { if (homesLoadFailed) { setScopeNotice('Reload your homes before opening Home Management.'); void loadHomes(false); } else setIsHomeManagementOpen(true); })}
             onHelp={() => setHelpTopic('index')}
             onNotifications={isSignedIn ? () => setShowNotifications(true) : undefined}
             unread={notifications.unread}
@@ -1654,10 +1735,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       <SettingsScreen
         home={activeHome}
         canManageHome={canManageLocation}
-        onHomeSaved={updated => {
-          setHomes(previous => previous.map(home => home.id === updated.id ? updated : home));
-          setActiveHome(previous => previous?.id === updated.id ? updated : previous);
-        }}
+        key={activeHomeId || 'no-home'}
+        onHomeSaved={updated => { if (inCurrentHome(homeCheckpoint)) homeUpdated(updated); }}
         lock={biometricLock}
         notifications={notifications}
         onNotifications={() => setShowNotifications(true)}
@@ -1672,17 +1751,25 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         }}
       />
 
+      {isHomeManagementOpen && isSignedIn && accountId && !biometricLock.locked && <HomeManagementScreen
+        homes={homes} initialHomeId={activeHomeId} currentUserId={accountId}
+        onClose={() => setIsHomeManagementOpen(false)} onHomeUpdated={homeUpdated} onHomeDeleted={homeDeleted}
+        onDeviceUpdated={deviceUpdated} onDeviceDeleted={deviceDeleted}
+        onCreateHome={() => { setIsHomeManagementOpen(false); setAllowSetupHomeClose(true); setIsSetupHomeOpen(true); }}
+        onOpenHome={id => { const home = homesRef.current.find(item => item.id === id); if (home) { activateHome(home); setActiveTab('home'); setIsHomeManagementOpen(false); } }} />}
+
       {/* 10. Dedicated Setup Your Home Onboarding Screen */}
       <SetupHomeScreen
         isOpen={isSetupHomeOpen}
         allowClose={allowSetupHomeClose}
         onClose={() => setIsSetupHomeOpen(false)}
         onSuccess={(createdHome) => {
+          if (!inCurrentHome(homeCheckpoint) || !setupOpen.current || setupGeneration.current !== setupRequestGeneration) return;
+          homesFetch.current++;
           setActiveTab('home');
           setHomesLoadFailed(false);
-          setHomes((prev) => [...prev, createdHome]);
-          setActiveHome(createdHome);
-          homeStorage.setActiveHomeId(createdHome.id);
+          const next = [...homesRef.current.filter(home => home.id !== createdHome.id), createdHome];
+          homesRef.current = next; setHomes(next); activateHome(createdHome);
           setIsSetupHomeOpen(false);
         }}
       />
@@ -1704,11 +1791,15 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             const token = authStorage.getToken();
             if (!token) throw new Error('Sign in again to load this home.');
             const userHomes = await homeApi.getHomes();
-            if (authStorage.getToken() !== token) throw new Error('The signed-in account changed.');
+            if (authStorage.getToken() !== token || !inCurrentHome(homeCheckpoint)) throw new Error('Home joined. Refresh your home list to continue.');
             const joinedHome = userHomes.find(home => home.id === id);
             if (!joinedHome) throw new Error('Home joined. Refresh the home list to continue.');
-            setHomes(userHomes);
-            setActiveHome(joinedHome);
+            deniedHomes.current.delete(id);
+            homesFetch.current++;
+            const accessibleHomes = userHomes.filter(home => !deniedHomes.current.has(home.id));
+            homesRef.current = accessibleHomes;
+            setHomes(accessibleHomes);
+            activateHome(joinedHome);
             setHomesLoadFailed(false);
             setIsSetupHomeOpen(false);
             homeStorage.setActiveHomeId(id);
@@ -1730,26 +1821,31 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         activeHome={activeHome}
         defaultWifiSsid={activeHome?.default_wifi_ssid || ''}
         rooms={rooms}
-        onDeviceAdded={(roomName, newDevice) => {
-          if (activeHome) loadDevices(activeHome.id);
+        key={`${activeHomeId || 'no-home'}:${homeCheckpoint.generation}`}
+        onDeviceAdded={(_roomName, newDevice) => {
+          if (!inCurrentHome(homeCheckpoint)) return;
+          if (activeHome) void loadDevices(activeHome.id);
           if (newDevice) {
             setDevices((prev) => {
               const exists = prev.some((d) => d.id === newDevice.id || (d.mac_4 === newDevice.mac_4 && d.model_code === newDevice.model_code));
               return exists ? prev : [newDevice, ...prev];
             });
           }
-          setActiveRoomTab(roomName);
-          setDeviceRoomFilter(roomName);
+          setActiveRoomTab(newDevice?.room_id || 'all');
+          setDeviceRoomFilter(newDevice?.room_id || 'all');
           setActiveTab('devices');
         }}
         onRoomAdded={(newRoom) => {
+          if (!inCurrentHome(homeCheckpoint) || newRoom.home_id !== currentHomeId.current) return;
+          homeScope.invalidate('rooms');
           setRooms((prev) => {
-            if (prev.some((r) => r.name.toLowerCase() === newRoom.name.toLowerCase())) {
+            if (prev.some((r) => r.id === newRoom.id)) {
               return prev;
             }
             return [...prev, newRoom];
           });
-          setActiveRoomTab(newRoom.name);
+          setActiveRoomTab(newRoom.id);
+          if (currentHomeId.current) void loadRooms(currentHomeId.current);
         }}
       />
 
@@ -1777,6 +1873,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             </div>
 
             <div>
+              {createRoomError && <p role="alert" className="mb-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{createRoomError}</p>}
               <label className="text-xs font-bold text-slate-700 block mb-1.5">
                 Room Name
               </label>
@@ -2182,7 +2279,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 16. Dedicated Full Screen Layout for Hardware Device Control ("New Screen") */}
       {selectedDeviceForControl && (() => {
         const devRoom = rooms.find(r => r.id === selectedDeviceForControl.room_id);
-        const roomLabel = devRoom ? devRoom.name : 'Living room';
+        const roomLabel = devRoom ? devRoom.name : 'Unassigned';
 
         return (
           <div
@@ -2299,6 +2396,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <p className="mb-2 text-sm text-slate-700">
                   {selectedDeviceForControl.last_seen_at ? 'Last seen ' + new Date(selectedDeviceForControl.last_seen_at).toLocaleString() : 'No connection reported yet'}
                 </p>
+                {!isDeviceOnline(selectedDeviceForControl) && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Device offline. Readings shown are the last reported values; controls are unavailable until it reconnects.</p>}
                 <div className="mb-3 flex flex-wrap gap-2">
                   <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('device')}>Device activity</button>
                   <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setRecoveryOpen(true)}>Connection help</button>
@@ -2315,7 +2413,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   deviceId={selectedDeviceForControl.device_id || selectedDeviceForControl.id}
                   initialSwitches={selectedDeviceForControl.switches}
                   switchConfigs={selectedDeviceForControl.switch_configs}
-                  isOnline={selectedDeviceForControl.is_online !== false}
+                  isOnline={isDeviceOnline(selectedDeviceForControl)}
                   device={selectedDeviceForControl}
                 />
                   </div>
@@ -2325,16 +2423,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   key={selectedDeviceForControl.id}
                   device={selectedDeviceForControl}
                   rooms={rooms}
-                  onSaved={updates => {
-                    const id = selectedDeviceForControl.id;
-                    setDevices(previous => previous.map(device => device.id === id ? { ...device, ...updates } : device));
-                    setSelectedDeviceForControl((previous: typeof selectedDeviceForControl) => previous?.id === id ? { ...previous, ...updates } : previous);
-                  }}
-                  onRemoved={() => {
-                    const id = selectedDeviceForControl.id;
-                    setDevices(previous => previous.filter(device => device.id !== id));
-                    setSelectedDeviceForControl(null);
-                  }}
+                  onSaved={device => { if (inCurrentHome(homeCheckpoint)) deviceUpdated(device); }}
+                  onRemoved={() => { if (inCurrentHome(homeCheckpoint)) deviceDeleted(selectedDeviceForControl.id); }}
                 />}
               </div>
             </main>
@@ -2375,14 +2465,30 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           canManage={canManageLocation} onClose={() => setHistoryView(undefined)} />
       )}
       {recoveryOpen && selectedDeviceForControl && <DeviceRecovery name={selectedDeviceForControl.custom_name}
-        lastSeen={selectedDeviceForControl.last_seen_at} online={!!selectedDeviceForControl.is_online}
+        lastSeen={selectedDeviceForControl.last_seen_at} online={isDeviceOnline(selectedDeviceForControl)}
         onClose={() => setRecoveryOpen(false)} onRefresh={async () => {
           const selected = selectedDeviceForControl;
-          const items = await deviceApi.getDevicesByHome(selected.home_id);
-          const updated = items.find(item => item.id === selected.id);
-          if (!updated) throw new Error('Device not found');
-          setSelectedDeviceForControl((current: typeof selectedDeviceForControl) => current?.id === selected.id ? updated : current);
-          setDevices(current => current.map(item => item.id === selected.id ? updated : item));
+          const request = homeScope.begin('devices', selected.home_id);
+          if (!request || !inCurrentHome(homeCheckpoint)) throw new Error('The active home changed.');
+          updateLoadState('devices', { loading: true, error: '' });
+          let items;
+          try {
+            items = await deviceApi.getDevicesByHome(selected.home_id);
+            if (items.some(item => item.home_id !== selected.home_id || typeof item.id !== 'string')) throw new Error('Unexpected device response');
+          } catch (error) {
+            if (inCurrentHome(homeCheckpoint) && homeScope.accepts(request)) readFailed('devices', error, selected.home_id);
+            throw error;
+          }
+          if (!inCurrentHome(homeCheckpoint) || !homeScope.accepts(request)) throw new Error('The device list changed. Refresh again.');
+          const now = Date.now();
+          setDevices(current => items.map(snapshot => mergeDeviceSnapshot(snapshot, current.find(item => item.id === snapshot.id), now)));
+          setSelectedDeviceForControl((current: typeof selectedDeviceForControl) => {
+            if (!current) return current;
+            const snapshot = items.find(item => item.id === current.id);
+            return snapshot ? mergeDeviceSnapshot(snapshot, current, now) : null;
+          });
+          updateLoadState('devices', { loading: false, loaded: true, error: '' });
+          if (!items.some(item => item.id === selected.id)) throw new Error('Device not found');
         }} />}
 
     </div>

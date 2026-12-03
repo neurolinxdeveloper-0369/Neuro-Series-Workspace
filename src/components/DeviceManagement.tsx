@@ -1,89 +1,136 @@
-import { useState, type FormEvent } from 'react';
-import { deviceApi } from '../services/device';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { deviceApi, type ManagedDevice } from '../services/device';
+import { authStorage } from '../services/auth';
+import { ApiError } from '../services/api';
 import type { Room } from '../services/home';
+import { Modal } from './Modal';
 
 interface DeviceManagementProps {
-  device: { id: string; custom_name: string; room_id: string | null };
+  device: { id: string; custom_name: string; room_id: string | null; home_id?: string; device_id?: string };
   rooms: Room[];
-  onSaved: (updates: { custom_name: string; room_id: string | null }) => void;
+  onSaved: (updated: ManagedDevice) => void;
   onRemoved: () => void;
+  expanded?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
-export function DeviceManagement({ device, rooms, onSaved, onRemoved }: DeviceManagementProps) {
+export function managementError(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403 || error.status === 404) return 'This record is unavailable or you no longer have permission to manage it. Refresh before trying again.';
+    return error.message.replace(/^API Error \[\d+\]:\s*/, '');
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
+export function DeviceManagement(props: DeviceManagementProps) {
+  return <DeviceManagementForm key={`${props.device.id}:${props.device.home_id || ''}`} {...props} />;
+}
+
+function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onBusyChange }: DeviceManagementProps) {
   const [name, setName] = useState(device.custom_name);
   const [room, setRoom] = useState(device.room_id ?? '');
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const mounted = useRef(true);
+  const inFlight = useRef(false);
+  const identity = useRef(authStorage.getSessionIdentity());
+  const current = () => mounted.current && authStorage.isCurrentSession(identity.current);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  const availableRooms = rooms.filter(item => !device.home_id || item.home_id === device.home_id);
+  const roomValid = !room || availableRooms.some(item => item.id === room);
+  const nameValid = !!name.trim() && name.trim().length <= 80 && !/[\u0000-\u001f\u007f]/.test(name.trim());
+  const confirmationValue = device.custom_name || device.device_id || device.id;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
-    setError('');
-    setMessage('');
+    if (inFlight.current || !current()) return;
+    setError(''); setMessage('');
+    if (!nameValid) { setError('Enter a device name of up to 80 characters.'); return; }
+    if (!roomValid) { setError('The selected room is unavailable. Choose a room in this home or Unassigned.'); return; }
+    inFlight.current = true; setBusy(true); onBusyChange?.(true);
     try {
       const updated = await deviceApi.updateDetails(device.id, name.trim(), room || null);
-      onSaved(updated);
-      setName(updated.custom_name);
-      setMessage('Device details saved.');
-    } catch {
-      setError('Unable to save changes. Check your connection and try again.');
+      if (!current()) return;
+      if (device.home_id && updated.home_id !== device.home_id) throw new Error('The device location changed. Refresh before trying again.');
+      setName(updated.custom_name); setRoom(updated.room_id ?? '');
+      setMessage('Device details saved.'); onSaved(updated);
+    } catch (failure) {
+      if (current()) setError(managementError(failure, 'Unable to save changes. Try again.'));
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      onBusyChange?.(false);
+      if (current()) setBusy(false);
     }
   }
 
   async function remove() {
-    setBusy(true);
-    setError('');
+    if (inFlight.current || !current() || confirmation !== confirmationValue) return;
+    inFlight.current = true; setBusy(true); onBusyChange?.(true); setError(''); setMessage('');
     try {
       await deviceApi.removeDevice(device.id);
-      onRemoved();
-    } catch {
-      setError('Unable to remove the device. Check your connection and try again.');
+      if (!current()) return;
+      setConfirmRemove(false); onRemoved();
+    } catch (failure) {
+      if (current()) setError(managementError(failure, 'Unable to delete the device. Try again.'));
     } finally {
-      setBusy(false);
+      inFlight.current = false;
+      onBusyChange?.(false);
+      if (current()) setBusy(false);
     }
   }
 
   return (
-    <details className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm sm:p-5">
-      <summary className="cursor-pointer font-semibold text-slate-900">Manage device</summary>
-      <form onSubmit={save} className="mt-4 grid gap-3">
+    <details open={expanded} className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm sm:p-5">
+      <summary className="min-h-8 cursor-pointer font-semibold text-slate-900">Manage device</summary>
+      <form onSubmit={save} className="mt-3 grid gap-3">
         <label className="grid gap-1.5 font-medium text-slate-800">
           Device name
-          <input value={name} onChange={event => setName(event.target.value)} required maxLength={80}
-            className="min-h-11 rounded-xl border border-slate-300 px-3 text-base" />
+          <input value={name} onChange={event => setName(event.target.value)} required maxLength={80} disabled={busy}
+            className="min-h-11 rounded-xl border border-slate-300 px-3 text-base disabled:opacity-60" />
         </label>
         <label className="grid gap-1.5 font-medium text-slate-800">
-          Room
-          <select value={room} onChange={event => setRoom(event.target.value)}
-            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-base">
+          Move to room
+          <select value={room} onChange={event => setRoom(event.target.value)} disabled={busy} aria-invalid={!roomValid}
+            className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-base disabled:opacity-60">
             <option value="">Unassigned</option>
-            {rooms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {!roomValid && <option value={room} disabled>Current room unavailable — choose a destination</option>}
+            {availableRooms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
-        <button type="submit" disabled={busy || !name.trim()}
+        <p className="text-xs leading-relaxed text-slate-600">Rooms belong to this home. Unassigned keeps the device in the home without a room.</p>
+        <button type="submit" disabled={busy || !nameValid || !roomValid}
           className="min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white disabled:opacity-50">
-          Save changes
+          {busy && !confirmRemove ? 'Saving…' : 'Save changes'}
         </button>
       </form>
       <div className="mt-4 border-t border-slate-200 pt-3">
-        {confirmRemove ? (
-          <>
-            <p className="mb-2 text-slate-700">Remove this device from the location? Routines can no longer control it.</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy} onClick={() => setConfirmRemove(false)} className="min-h-11 rounded-xl bg-slate-100 px-4 font-semibold">Cancel</button>
-              <button type="button" disabled={busy} onClick={() => void remove()} className="min-h-11 rounded-xl bg-rose-700 px-4 font-semibold text-white">Confirm removal</button>
-            </div>
-          </>
-        ) : (
-          <button type="button" disabled={busy} onClick={() => setConfirmRemove(true)} className="min-h-11 font-semibold text-rose-700">Remove device</button>
-        )}
+        <button type="button" disabled={busy} onClick={() => { setError(''); setConfirmation(''); setConfirmRemove(true); }} className="min-h-11 font-semibold text-rose-700 disabled:opacity-50">Delete device</button>
       </div>
       {message && <p role="status" className="mt-2 text-emerald-800">{message}</p>}
-      {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
+      {error && !confirmRemove && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
+      {confirmRemove && <Modal title="Delete device?" onClose={() => { if (!inFlight.current) { setConfirmRemove(false); setError(''); } }}>
+        <div className="grid gap-4 text-sm">
+          <div className="rounded-2xl bg-rose-50 p-4 text-rose-950">
+            <p className="break-words font-bold">{device.custom_name || 'Unnamed device'}</p>
+            <p className="mt-1 break-all text-xs">{device.device_id || device.id}</p>
+            <p className="mt-3 leading-relaxed">This permanently deletes this device’s registration and saved history. Routines that use it will be disabled. Members will lose access to it.</p>
+            <p className="mt-2 leading-relaxed">Physical hardware is not reset or switched off. It must be added again to use it in the app.</p>
+          </div>
+          <label className="grid gap-2 font-medium">Type <strong className="break-all">{confirmationValue}</strong> to confirm
+            <input value={confirmation} onChange={event => setConfirmation(event.target.value)} autoComplete="off" spellCheck={false} disabled={busy}
+              className="min-h-11 rounded-xl border border-slate-300 px-3 text-base" />
+          </label>
+          {error && <p role="alert" className="text-rose-800">{error}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" disabled={busy} onClick={() => { setConfirmRemove(false); setError(''); }} className="min-h-11 rounded-xl bg-slate-100 px-4 font-semibold disabled:opacity-50">Cancel</button>
+            <button type="button" disabled={busy || confirmation !== confirmationValue} onClick={() => void remove()} className="min-h-11 rounded-xl bg-rose-700 px-4 font-semibold text-white disabled:opacity-50">{busy ? 'Deleting…' : 'Delete device'}</button>
+          </div>
+        </div>
+      </Modal>}
     </details>
   );
 }

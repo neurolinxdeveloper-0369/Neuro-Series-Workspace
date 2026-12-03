@@ -8,9 +8,9 @@ import './MenuTabContent.css';
 interface MenuTabContentProps {
   isSignedIn?: boolean; user?: UserProfile | null; homeName?: string; rooms?: Room[];
   onBrowse: () => void; onExplore?: () => void; onAssistant?: () => void; onJoin: () => void;
-  onSettings: () => void; onHelp: () => void; onNotifications?: () => void; unread?: number; onSignOut?: () => void;
+  onSettings: () => void; onHelp: () => void; onNotifications?: () => void; unread?: number; onSignOut?: () => void; onHomeManagement?: () => void;
 }
-export function MenuTabContent({ isSignedIn, user, homeName, rooms = [], onBrowse, onExplore, onAssistant, onJoin, onSettings, onHelp, onNotifications, unread = 0, onSignOut }: MenuTabContentProps) {
+export function MenuTabContent({ isSignedIn, user, homeName, rooms = [], onBrowse, onExplore, onAssistant, onJoin, onSettings, onHelp, onNotifications, unread = 0, onSignOut, onHomeManagement }: MenuTabContentProps) {
   const [panel, setPanel] = useState<'profile' | 'home' | 'integrations' | null>(null);
   const row = (label: string, description: string, Icon: typeof House, action: () => void, count = 0) =>
     <button type="button" className="menu-settings-row" onClick={action}>
@@ -27,7 +27,7 @@ export function MenuTabContent({ isSignedIn, user, homeName, rooms = [], onBrows
         <span>{user?.email || user?.phone_number || (isSignedIn ? 'Manage your profile' : 'Sign in to manage your home')}</span></span>
       <ChevronRight aria-hidden="true" /><span aria-hidden="true" className="menu-profile-wave" />
     </button>
-    <section><h2>HOME &amp; SPACES</h2><div className="menu-row-group">{row('Home Management', 'Homes, rooms, members', House, () => setPanel('home'))}</div></section>
+    <section><h2>HOME &amp; SPACES</h2><div className="menu-row-group">{row('Home Management', 'Homes, rooms, devices', House, onHomeManagement || (() => setPanel('home')))}</div></section>
     <section><h2>APP &amp; SERVICES</h2><div className="menu-row-group">
       {row('Notifications', 'Alerts, device status, updates', Bell, onNotifications || onSettings, unread)}
       {row('Integrations', 'Third-party services & voice assistants', Layers, () => setPanel('integrations'))}

@@ -21,8 +21,7 @@ routineRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
     const routines = await routineService.getRoutines(homeId, userId);
     return res.json({ success: true, routines });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch routines';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load routines. Please try again.' });
   }
 });
 

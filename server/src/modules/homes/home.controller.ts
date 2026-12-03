@@ -1,22 +1,30 @@
-import { canAccessHome, requireHomeOwner } from './home.access.js';
+import { canAccessHome, ownsHome } from './home.access.js';
 import { Router, type Response } from 'express';
 import { homeService } from './home.service.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
 import type { PropertyType } from './home.types.js';
+import { managementFailure, managementId, managementName } from './management.service.js';
+import { deviceService } from '../devices/device.service.js';
 
 export const homeRouter = Router();
 
 // Protect all home endpoints with JWT authentication
 homeRouter.use(authenticateToken);
+const managementError = (res: Response, error: unknown) => {
+  const failure = managementFailure(error);
+  return res.status(failure.status).json({ success: false, error: failure.message });
+};
 homeRouter.param('id', async (req: AuthenticatedRequest, res, next, id) => {
-  if (req.method !== 'GET' || !/^\/[^/]+\/rooms\/?$/.test(req.path)) return requireHomeOwner(req, res, next, id);
   try {
-    if (!req.user || !await canAccessHome(req.user.id, id)) {
+    id = managementId(id);
+    const roomListing = req.method === 'GET' && /^\/[^/]+\/rooms\/?$/.test(req.path);
+    if (!req.user || !await (roomListing ? canAccessHome(req.user.id, id) : ownsHome(req.user.id, id))) {
       return res.status(404).json({ success: false, error: 'Location not found' });
     }
+    req.params.id = id;
     next();
   } catch (error) {
-    next(error);
+    return managementError(res, error);
   }
 });
 
@@ -31,8 +39,7 @@ homeRouter.get('/', async (req: AuthenticatedRequest, res: Response) => {
     const homes = await homeService.getAccessibleHomes(userId);
     return res.json({ success: true, homes });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch homes';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load locations. Please try again.' });
   }
 });
 
@@ -73,17 +80,15 @@ homeRouter.post('/', async (req: AuthenticatedRequest, res: Response) => {
       timezone,
       default_wifi_ssid,
       wifi_password,
-    } = req.body;
+    } = req.body ?? {};
 
-    if (!name || typeof name !== 'string' || !name.trim()) {
-      return res.status(400).json({ success: false, error: 'Home name is required' });
-    }
+    const homeName = managementName(name, 'Home name');
 
     const validPropertyTypes: PropertyType[] = ['Flat', 'Apartment', 'Villa', 'House', 'Office', 'Building'];
     const pType = validPropertyTypes.includes(property_type) ? (property_type as PropertyType) : 'House';
 
     const home = await homeService.createHome(userId, {
-      name,
+      name: homeName,
       property_type: pType,
       floor_count: Number(floor_count) || 1,
       address_line,
@@ -97,8 +102,7 @@ homeRouter.post('/', async (req: AuthenticatedRequest, res: Response) => {
 
     return res.status(201).json({ success: true, home });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to create home';
-    return res.status(500).json({ success: false, error: message });
+    return managementError(res, error);
   }
 });
 
@@ -118,13 +122,13 @@ homeRouter.get('/:id', async (req: AuthenticatedRequest, res: Response) => {
 
     return res.json({ success: true, home });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch home';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load this location. Please try again.' });
   }
 });
 
 // PUT /api/homes/:id - Update home details
-homeRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
+homeRouter.route('/:id').put(updateHome).patch(updateHome);
+async function updateHome(req: AuthenticatedRequest, res: Response) {
   try {
     const userId = req.user?.id;
     if (!userId) {
@@ -132,13 +136,6 @@ homeRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const homeId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const { default_wifi_ssid: ssid, wifi_password: password } = req.body;
-    if (ssid !== undefined && (typeof ssid !== 'string' || !ssid.trim() || Buffer.byteLength(ssid, 'utf8') > 32)) {
-      return res.status(400).json({ success: false, error: 'Wi-Fi name must be between 1 and 32 bytes.' });
-    }
-    if (password !== undefined && (typeof password !== 'string' || (password !== '' && !((password.length >= 8 && password.length <= 63) || /^[a-fA-F0-9]{64}$/.test(password))))) {
-      return res.status(400).json({ success: false, error: 'Use an 8–63 character Wi-Fi password or a 64-digit hexadecimal key.' });
-    }
     const updated = await homeService.updateHome(homeId, userId, req.body);
     if (!updated) {
       return res.status(404).json({ success: false, error: 'Home not found or update failed' });
@@ -146,10 +143,9 @@ homeRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
 
     return res.json({ success: true, home: updated });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to update home';
-    return res.status(500).json({ success: false, error: message });
+    return managementError(res, error);
   }
-});
+}
 
 // DELETE /api/homes/:id - Delete a home
 homeRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
@@ -160,15 +156,10 @@ homeRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const homeId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const deleted = await homeService.deleteHome(homeId, userId);
-    if (!deleted) {
-      return res.status(404).json({ success: false, error: 'Home not found or delete failed' });
-    }
-
-    return res.json({ success: true, message: 'Home removed successfully' });
+    const deleted = await homeService.deleteHome(homeId, userId, id => deviceService.hasActiveGatePulse(id));
+    return res.json({ success: true, ...deleted });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to delete home';
-    return res.status(500).json({ success: false, error: message });
+    return managementError(res, error);
   }
 });
 
@@ -190,8 +181,7 @@ homeRouter.get('/:id/rooms', async (req: AuthenticatedRequest, res: Response) =>
     const rooms = await homeService.getRoomsByHome(homeId, req.user!.id);
     return res.json({ success: true, rooms });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch rooms';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(503).json({ success: false, error: 'Could not load rooms. Please try again.' });
   }
 });
 
@@ -199,15 +189,11 @@ homeRouter.get('/:id/rooms', async (req: AuthenticatedRequest, res: Response) =>
 homeRouter.post('/:id/rooms', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const homeId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const { name } = req.body;
-    if (!name) {
-      return res.status(400).json({ success: false, error: 'Room name is required' });
-    }
+    const name = managementName(req.body?.name, 'Room name');
     const room = await homeService.createRoom(homeId, name);
     return res.status(201).json({ success: true, room });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to create room';
-    return res.status(500).json({ success: false, error: message });
+    return managementError(res, error);
   }
 });
 
@@ -216,14 +202,10 @@ homeRouter.delete('/:id/rooms/:roomId', async (req: AuthenticatedRequest, res: R
   try {
     const homeId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const roomId = Array.isArray(req.params.roomId) ? req.params.roomId[0] : req.params.roomId;
-    const deleted = await homeService.deleteRoom(homeId, roomId);
-    if (!deleted) {
-      return res.status(404).json({ success: false, error: 'Room not found' });
-    }
-    return res.json({ success: true, message: 'Room deleted successfully' });
+    const deleted = await homeService.deleteRoom(homeId, roomId, req.user!.id, id => deviceService.hasActiveGatePulse(id));
+    return res.json({ success: true, ...deleted });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to delete room';
-    return res.status(500).json({ success: false, error: message });
+    return managementError(res, error);
   }
 });
 

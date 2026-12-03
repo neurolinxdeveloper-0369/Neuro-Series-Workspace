@@ -11,7 +11,7 @@ export function useSessionLifecycle() {
     let checking: string | null = null;
     return startSessionLifecycle({
       windowEvents: window, documentEvents: document, now: Date.now,
-      setTimer: (handler, delay) => setTimeout(handler, delay), clearTimer: clearTimeout,
+      setTimer: (handler, delay) => setTimeout(handler, delay), clearTimer: timer => clearTimeout(timer),
       ...(Capacitor.isNativePlatform() ? { nativeResume: handler => NativeApp.addListener('appStateChange', handler) } : {}),
     }, current => {
       if (checking === current.identity) return;
