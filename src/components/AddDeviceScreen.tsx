@@ -38,6 +38,8 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import jsQR from 'jsqr';
 import { deviceApi, type Device, type PairingConfig, type ProvisionResult } from '../services/device';
 import { homeApi, type Home, type Room } from '../services/home';
+import { authStorage } from '../services/auth';
+import { ProvisioningFlow, ProvisioningFailure, type Receipt } from '../services/provisioningFlow';
 import { resolveDeviceFromSsid, MODEL_REGISTRY } from './DynamicDeviceLayout';
 import { HARDWARE_ICONS } from '../utils/icons';
 import { getAssetUrl } from '../utils/assets';
@@ -237,6 +239,14 @@ export const AddDeviceScreen = ({
   const setupCache = useRef<PreparedHomeSetup | null>(null);
   const setupInFlight = useRef(false);
   const setupGeneration = useRef(0);
+  const screenOpen = useRef(isOpen); screenOpen.current = isOpen;
+  const screenHome = useRef(homeId); screenHome.current = homeId;
+  const setupSession = useRef(authStorage.getSessionIdentity());
+  const credentialRevision = useRef(0);
+  const hotspotCheckRequest = useRef(0);
+  const provisioningFlow = useRef(new ProvisioningFlow<ProvisionResult>()).current;
+  const isSetupCurrent = (generation: number) => screenOpen.current && screenHome.current === homeId &&
+    generation === setupGeneration.current && authStorage.isCurrentSession(setupSession.current);
 
   const [scanFeedbackMessage, setScanFeedbackMessage] = useState<string | null>(null);
   const [scanNetworkMessage, setScanNetworkMessage] = useState<string | null>(null);
@@ -339,7 +349,7 @@ export const AddDeviceScreen = ({
 
   // Provisioning In-Progress & Hardware Response State
   const [isProvisioning, setIsProvisioning] = useState(false);
-  const confirmedPairing = useRef<{ key: string; ipAddress?: string; result?: ProvisionResult } | null>(null);
+  const [provisionRecovery, setProvisionRecovery] = useState<'check' | 'edit-wifi' | 'rejoin' | 'retry' | 'stop' | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const displayProvisionError = provisionError?.replace(/^API Error \[\d{3}\]:\s*/i, '');
   // Helper to send Device ID, Wi-Fi credentials & MQTT details to hardware at 192.168.4.1/api/wifi/configure
@@ -352,7 +362,7 @@ export const AddDeviceScreen = ({
     mqttPort: number;
     mqttUsername: string;
     mqttPassword: string;
-  }): Promise<{ ipAddress?: string }> => {
+  }, current: () => boolean): Promise<Receipt> => {
     const bridge = (window as any).AndroidWifiBridge;
     const body = JSON.stringify({
       ...payload,
@@ -370,15 +380,16 @@ export const AddDeviceScreen = ({
     // Only try another path if the firmware explicitly says the path is unsupported.
     // A lost reply may mean the device accepted the settings and restarted.
     for (const path of ['/api/wifi/configure', '/configure', '/api/configure', '/wifi']) {
+      if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
       const url = 'http://192.168.4.1' + path;
       let status: number;
       let responseBody: unknown;
-      if (bridge?.httpPost) {
-        const reply = JSON.parse(bridge.httpPost(url, body) || '{}');
+      try {
+      if (bridge?.httpPostForSsid || bridge?.httpPost) {
+        const reply = JSON.parse((bridge.httpPostForSsid ? bridge.httpPostForSsid(selectedHotspotRef.current, url, body) : bridge.httpPost(url, body)) || '{}');
         status = reply.status || 0;
-        if (!status && /EPERM|Operation not permitted/i.test(String(reply.error || ''))) {
-          throw new Error('Android blocked access to the device Wi-Fi. Pause any VPN or enable local-network access in its settings, then reconnect to the device Wi-Fi and retry.');
-        }
+        if (!status && (reply.code === 'VPN_BLOCKED' || /EPERM|Operation not permitted/i.test(String(reply.error || '')))) throw new ProvisioningFailure('network-blocked', 'rejoin');
+        if (!status && reply.code === 'SETUP_NOT_CONNECTED') throw new ProvisioningFailure('hardware-unreachable', 'rejoin');
         try { responseBody = JSON.parse(reply.body); } catch { responseBody = null; }
       } else if (Capacitor.getPlatform() === 'ios') {
         const reply = await CapacitorHttp.post({ url, data: JSON.parse(body), headers: { 'Content-Type': 'application/json' }, connectTimeout: 4000, readTimeout: 8000, disableRedirects: true });
@@ -395,18 +406,22 @@ export const AddDeviceScreen = ({
         status = reply.status;
         responseBody = await reply.json().catch(() => null);
       }
+      } catch (error) {
+        if (error instanceof ProvisioningFailure) throw error;
+        // A lost reply can mean the ESP accepted setup and rebooted. Do not resend.
+        return { delivery: 'unconfirmed' };
+      }
+      if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
       if ([404, 405, 501].includes(status)) continue;
-      if (status < 200 || status >= 300) {
-        throw new Error('The device did not confirm receiving setup. Reconnect to its setup Wi-Fi and try again.');
-      }
-      const data = responseBody as { status?: string; connected?: boolean; success?: boolean; error?: unknown; ip?: string; ipAddress?: string } | null;
-      if (data?.status === 'failed' || data?.success === false || data?.error) {
-        throw new Error('The device rejected setup. Check the Wi-Fi details and retry.');
-      }
+      const data = responseBody as { status?: string; code?: string; reason?: string; connected?: boolean; success?: boolean; error?: unknown; ip?: string; ipAddress?: string } | null;
+      const explicitWifiFailure = [data?.status, data?.code, data?.reason, data?.error].some(value => typeof value === 'string' && /^(wrong_password|invalid_password|auth_failed|wifi_auth_failed)$/i.test(value));
+      if (explicitWifiFailure) throw new ProvisioningFailure('wifi-rejected', 'edit-wifi');
+      if (!status || status >= 500) return { delivery: 'unconfirmed' };
+      if (status < 200 || status >= 300 || data?.status === 'failed' || data?.success === false || data?.error) throw new ProvisioningFailure('device-rejected', 'edit-wifi');
       const ip = data?.ip || data?.ipAddress;
-      return { ipAddress: (data?.status === 'connected' || data?.connected === true) && ip !== '192.168.4.1' ? ip : undefined };
+      return { delivery: 'accepted', ipAddress: (data?.status === 'connected' || data?.connected === true) && typeof ip === 'string' && ip !== '192.168.4.1' ? ip : undefined };
     }
-    throw new Error('This device does not support Wi-Fi setup. Check the device firmware.');
+    throw new ProvisioningFailure('unsupported-firmware', 'stop');
   };
 
   // Generate random ntxx-mac4-Code helper
@@ -430,6 +445,10 @@ export const AddDeviceScreen = ({
   // Setup device configuration sheet
   const initiateDeviceSetup = (model: DeviceModelItem, customMac?: string, loadSavedWifi = true) => {
     if (!nativeProvisioning) return;
+    const generation = ++setupGeneration.current;
+    provisioningFlow.cancel();
+    setIsProvisioning(false); setProvisionRecovery(null); setProvisionError(null);
+    const revision = ++credentialRevision.current;
     const m4 = customMac || getRandomMac4();
     const devId = createDeviceId(m4, model.modelCode);
     setActiveModel(model);
@@ -456,6 +475,7 @@ export const AddDeviceScreen = ({
 
     if (homeId && loadSavedWifi) {
       homeApi.getHomeWifiCredentials(homeId).then((creds) => {
+        if (!isSetupCurrent(generation) || revision !== credentialRevision.current) return;
         if (creds.ssid) {
           setWifiSsid(creds.ssid);
           setHasLoadedSavedWifi(true);
@@ -482,23 +502,34 @@ export const AddDeviceScreen = ({
       if (bridge?.connectToWifi && bridge.getSetupConnectionState) {
         bridge.connectToWifi(ssid, '');
         for (let attempt = 0; attempt < 35; attempt++) {
-          if (selectedHotspotRef.current !== ssid || generation !== setupGeneration.current) return;
+          if (selectedHotspotRef.current !== ssid || !isSetupCurrent(generation)) return;
           const status = bridge.getSetupConnectionState(ssid);
           if (status === 'connected') {
             setHotspotReady(true);
             return;
           }
-          if (status === 'unavailable') break;
+          if (status === 'unavailable') {
+            const reason = bridge.getSetupConnectionError?.(ssid);
+            setProvisionError(reason === 'PERMISSION_DENIED' ? 'Allow Nearby Wi-Fi and Location permissions, then retry the device connection.'
+              : reason === 'WIFI_DISABLED' ? 'Turn on Wi-Fi, then retry the device connection.'
+              : 'The phone could not join the device Wi-Fi. Approve the Wi-Fi prompt or join it in Wi-Fi Settings, then check the connection.');
+            return;
+          }
           await new Promise(resolve => setTimeout(resolve, 500));
         }
       }
-      setProvisionError('Join ' + ssid + ' in Wi-Fi Settings, then return and tap Check connection.');
+      if (isSetupCurrent(generation)) setProvisionError('Join ' + ssid + ' in Wi-Fi Settings, then return and tap Check connection.');
     } finally {
-      if (generation === setupGeneration.current) setIsJoiningHotspot(false);
+      if (isSetupCurrent(generation)) setIsJoiningHotspot(false);
     }
   };
 
   const checkHotspot = async () => {
+    const generation = setupGeneration.current;
+    const ssid = selectedHotspot;
+    const request = ++hotspotCheckRequest.current;
+    const current = () => isSetupCurrent(generation) && request === hotspotCheckRequest.current && selectedHotspotRef.current === ssid;
+    if (!ssid || !current()) return false;
     setProvisionError(null);
     try {
       const bridge = (window as any).AndroidWifiBridge;
@@ -519,6 +550,7 @@ export const AddDeviceScreen = ({
               const res = await fetch(url, { signal: AbortSignal.timeout(1500), redirect: 'error' });
               info = res.ok ? await res.json() : null;
             }
+            if (!current()) return false;
             // The reported SSID must match the selected setup network.
             const reported = info?.ssid || (info?.model && info?.mac && `NEURO-${info.model}-${info.mac}`);
             if (reported === selectedHotspot) {
@@ -529,6 +561,7 @@ export const AddDeviceScreen = ({
         }
       }
     } catch { /* show the same actionable retry message */ }
+    if (!current()) return false;
     setHotspotReady(false);
     setProvisionError('Not connected to ' + selectedHotspot + '. Join it in Wi-Fi Settings and try again.');
     return false;
@@ -543,15 +576,14 @@ export const AddDeviceScreen = ({
       return;
     }
     setupInFlight.current = true;
-    const generation = ++setupGeneration.current;
     setSelectedHotspot(ssid);
     selectedHotspotRef.current = ssid;
     setIsJoiningHotspot(true);
     setHotspotReady(false);
     setScanFeedbackMessage('Preparing setup for ' + ssid + '…');
     setSetupProgress('Approve the Wi-Fi connection request on your phone…');
-    confirmedPairing.current = null;
     initiateDeviceFromSsid(ssid, false);
+    const generation = setupGeneration.current;
     setCurrentView('connect_device');
     const cached = setupCache.current?.homeId === homeId ? setupCache.current : null;
     pairingConfig.current = cached?.config || null;
@@ -560,13 +592,13 @@ export const AddDeviceScreen = ({
     try {
       await joinHotspot(ssid, generation);
     } catch (error) {
-      if (selectedHotspotRef.current !== ssid || generation !== setupGeneration.current) return;
+      if (selectedHotspotRef.current !== ssid || !isSetupCurrent(generation)) return;
       const reason = error instanceof Error ? error.message.replace(/^API Error \[\d{3}\]:\s*/i, '') : 'Setup is unavailable.';
       setProvisionError(reason.includes('Device pairing is temporarily unavailable') || reason.includes('Device setup is not configured')
         ? 'Device setup is not configured on the server. Please contact support before retrying.'
         : reason + ' Check your connection and retry.');
     } finally {
-      if (generation === setupGeneration.current) {
+      if (isSetupCurrent(generation)) {
         setupInFlight.current = false;
         setIsJoiningHotspot(false);
       }
@@ -893,7 +925,10 @@ export const AddDeviceScreen = ({
   }, [isOpen, currentView, refreshRevision]);
   const leaveNearbySetup = () => {
     setupGeneration.current++;
+    hotspotCheckRequest.current++;
+    provisioningFlow.cancel();
     setupInFlight.current = false;
+    setIsProvisioning(false); setProvisionRecovery(null);
     setIsJoiningHotspot(false);
     selectedHotspotRef.current = '';
     setSelectedHotspot('');
@@ -901,7 +936,6 @@ export const AddDeviceScreen = ({
     setSelectedScanSsid('');
     setScanFeedbackMessage(null);
     pairingConfig.current = null;
-    confirmedPairing.current = null;
     setWifiPassword('');
     setHotspotReady(false);
     setProvisionError(null);
@@ -910,37 +944,44 @@ export const AddDeviceScreen = ({
 
   const handleContinueProvisioning = async () => {
     if (!nativeProvisioning) return;
-    if (isProvisioning || !wifiSsid.trim() || !homeId ||
-        (selectedHotspot && !hotspotReady && !confirmedPairing.current)) return;
+    if (provisioningFlow.busy || !wifiSsid.trim() || !homeId ||
+        (selectedHotspot && !hotspotReady && !provisioningFlow.attempt)) return;
+    const generation = setupGeneration.current;
+    const current = () => isSetupCurrent(generation);
+    if (!current()) return;
     setIsProvisioning(true);
-    setProvisionError(null);
-    const key = JSON.stringify([homeId, generatedDeviceId, wifiSsid.trim()]);
-    let attempt = confirmedPairing.current;
+    setProvisionError(null); setProvisionRecovery(null);
+    let roomId = selectedRoomId;
+    let roomName = selectedRoomName;
     try {
-      if (attempt?.key !== key) {
-        setSetupProgress('Sending setup to your device…');
+      const finished = await provisioningFlow.run({ homeId, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword }, {
+      isCurrent: current,
+      onPhase: (phase, delivery) => {
+        if (!current()) return;
+        setSetupProgress(phase === 'sending' ? 'Sending setup to your device…' : phase === 'registering'
+          ? delivery === 'unconfirmed' ? 'Setup reply was lost. Reconnecting to the server to check the device…' : 'Registering your device…'
+          : 'Waiting for the device to restart and come online…');
+      },
+      send: async () => {
         const bridge = (window as any).AndroidWifiBridge;
         if (selectedHotspot && bridge &&
             bridge.getSetupConnectionState?.(selectedHotspot) !== 'connected' &&
             bridge.getConnectedSsid?.() !== selectedHotspot) {
-          throw new Error('The setup Wi-Fi disconnected. Join it again before continuing.');
+          throw new ProvisioningFailure('hardware-unreachable', 'rejoin');
         }
         const cached = setupCache.current?.homeId === homeId ? setupCache.current : null;
         const config = pairingConfig.current || cached?.config || await deviceApi.getPairingConfig(homeId);
-        const hardware = await sendConfigToHardware({ ...config, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword });
-        attempt = { key, ipAddress: hardware.ipAddress };
-        confirmedPairing.current = attempt;
-      }
-      (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.();
-      setSetupProgress('Waiting for the device to restart and come online…');
-
-      let roomId = selectedRoomId;
-      let roomName = selectedRoomName;
-      if (!attempt.result) {
+        if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
+        return sendConfigToHardware({ ...config, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword }, current);
+      },
+      release: () => { if (current()) { (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.(); setHotspotReady(false); } },
+      register: async receipt => {
         // Switching off the setup network can take a moment on phones without cellular data.
         await new Promise(resolve => setTimeout(resolve, 700));
+        if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
         if (isCreatingNewRoom && newRoomName.trim()) {
           const created = await homeApi.createRoom(homeId, newRoomName.trim());
+          if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
           roomId = created.id;
           roomName = created.name;
           setSelectedRoomId(roomId);
@@ -948,7 +989,7 @@ export const AddDeviceScreen = ({
           setIsCreatingNewRoom(false);
           onRoomAdded(created);
         }
-        attempt.result = await deviceApi.provisionDevice({
+        return deviceApi.provisionDevice({
           deviceId: generatedDeviceId,
           homeId,
           roomId: roomId || null,
@@ -958,32 +999,20 @@ export const AddDeviceScreen = ({
           icon: selectedDeviceIcon || undefined,
           wifiSsid: wifiSsid.trim(),
           firmwareVersion: 'v1.2.4-neuro',
-          ipAddress: attempt.ipAddress,
+          ipAddress: receipt.ipAddress,
         });
-      }
-      const result = attempt.result;
-      let lastSeenAt: string | null = null;
-      if (!result.verificationFrom) throw new Error('Setup was sent, but the server cannot confirm it yet. Update the backend and try again.');
-      const deadline = performance.now() + 40_000;
-      while (!lastSeenAt && performance.now() < deadline) {
-        try {
-          const status = await deviceApi.getPairingStatus(result.deviceId, result.verificationFrom);
-          if (status.online) lastSeenAt = status.lastSeenAt;
-        } catch { /* the phone may still be reconnecting to the internet */ }
-        if (!lastSeenAt && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1500));
-      }
-      if (!lastSeenAt) throw new Error('Setup was sent, but the device hasn’t come online. Check its power and Wi-Fi, then tap Check again.');
-      onDeviceAdded(roomName, { ...result.device, is_online: true, last_seen_at: lastSeenAt, endpoints: result.endpoints });
+      },
+      status: result => deviceApi.getPairingStatus(result.deviceId, result.verificationFrom),
+      });
+      if (!finished || !current()) return;
+      onDeviceAdded(roomName, { ...finished.result.device, is_online: true, last_seen_at: finished.lastSeenAt, endpoints: finished.result.endpoints });
       leaveNearbySetup();
       setCurrentView('provision_success');
     } catch (err) {
-      if (confirmedPairing.current && !confirmedPairing.current.result &&
-          !(err instanceof Error && err.message.includes('server cannot confirm'))) {
-        setProvisionError('Setup was sent. Reconnect your phone to the internet, then tap Check again.');
-      } else {
-        setProvisionError(err instanceof Error ? err.message : 'Setup didn’t finish. Check your Wi-Fi and try again.');
-      }
-      if (!confirmedPairing.current && selectedHotspot) {
+      if (!current()) return;
+      const failure = err instanceof ProvisioningFailure ? err : new ProvisioningFailure('server-unreachable', 'check');
+      setProvisionError(failure.message); setProvisionRecovery(failure.recovery);
+      if (!provisioningFlow.attempt && selectedHotspot) {
         const bridge = (window as any).AndroidWifiBridge;
         if (bridge?.getSetupConnectionState) {
           setHotspotReady(bridge.getSetupConnectionState(selectedHotspot) === 'connected' ||
@@ -991,24 +1020,49 @@ export const AddDeviceScreen = ({
         }
       }
     } finally {
-      if (confirmedPairing.current) pairingConfig.current = null;
-      if (confirmedPairing.current || !selectedHotspot) {
-        (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.();
-      }
-      setIsProvisioning(false);
+      if (current()) { if (provisioningFlow.attempt) pairingConfig.current = null; setIsProvisioning(false); }
     }
   };
 
+  const retryHotspot = async () => {
+    if (setupInFlight.current || provisioningFlow.busy || !selectedHotspot) return;
+    const generation = setupGeneration.current;
+    setupInFlight.current = true;
+    try { await joinHotspot(selectedHotspot, generation); }
+    catch { if (isSetupCurrent(generation)) setProvisionError('The phone could not join the device Wi-Fi. Open Wi-Fi Settings, join the device network and check again.'); }
+    finally { if (isSetupCurrent(generation)) setupInFlight.current = false; }
+  };
+
+  const editWifiForRetry = () => {
+    if (!provisioningFlow.resetCredentials()) return;
+    setupGeneration.current++; hotspotCheckRequest.current++; credentialRevision.current++;
+    setHotspotReady(false); setProvisionError(null); setProvisionRecovery(null);
+    setSetupProgress('Correct the home Wi-Fi details, then rejoin the device setup Wi-Fi before sending again.');
+  };
+
+  const recoveryActions = !isProvisioning && (provisioningFlow.attempt || provisionRecovery === 'rejoin') && <div className="mt-4 space-y-3 rounded-xl bg-white p-4 text-sm">
+    {provisioningFlow.attempt && provisionRecovery !== 'stop' && <>
+      <p>If the home Wi-Fi details are wrong, use your model’s instructions to return the device to setup mode. Edit the Wi-Fi details and rejoin its setup network. Keep the existing device record.</p>
+      <button type="button" onClick={editWifiForRetry} className="min-h-11 rounded-xl border border-sky-200 px-3 font-semibold text-sky-800">Edit Wi-Fi and retry</button>
+    </>}
+    {(window as any).AndroidWifiBridge?.openWifiSettings && <button type="button" onClick={() => (window as any).AndroidWifiBridge.openWifiSettings()} className="min-h-11 rounded-xl px-3 font-semibold text-sky-800">Open Wi-Fi Settings</button>}
+  </div>;
+
   useEffect(() => {
     if (!isOpen) return;
+    setCurrentView(catalogOnly ? 'catalog' : 'main');
+    setSelectedHotspot(''); setHotspotReady(false); setIsJoiningHotspot(false); setIsProvisioning(false);
+    setProvisionError(null); setProvisionRecovery(null); setWifiPassword(''); setShowWifiPassword(false);
+    setHasLoadedSavedWifi(false); setSavedDbWifi(null);
     return () => {
       setupGeneration.current++;
+      hotspotCheckRequest.current++; provisioningFlow.cancel();
       setupInFlight.current = false;
       selectedHotspotRef.current = '';
       pairingConfig.current = null;
       (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.();
     };
-  }, [isOpen]);
+  }, [isOpen, homeId]);
 
   if (!isOpen) return null;
 
@@ -1559,7 +1613,7 @@ export const AddDeviceScreen = ({
           {provisionError && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{displayProvisionError}</p>}
           {!isJoiningHotspot && <div className="mb-4 flex flex-wrap gap-3">
             {(window as any).AndroidWifiBridge &&
-              <button type="button" onClick={() => void handleSetUpDevice(selectedHotspot)} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Retry connection</button>}
+              <button type="button" onClick={() => void retryHotspot()} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Retry connection</button>}
             {(window as any).AndroidWifiBridge?.openWifiSettings &&
               <button type="button" onClick={() => (window as any).AndroidWifiBridge.openWifiSettings()}
                 className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Wi-Fi Settings</button>}
@@ -1615,37 +1669,38 @@ export const AddDeviceScreen = ({
       {currentView === 'provision_form' && selectedHotspot && (
         <section className="mx-auto w-full max-w-md p-5 pb-12">
           <button type="button" aria-label="Back" data-screen-back disabled={isProvisioning} onClick={() => {
-            if (confirmedPairing.current) { leaveNearbySetup(); setCurrentView('scan_nearby'); }
+            if (provisioningFlow.attempt) { leaveNearbySetup(); setCurrentView('scan_nearby'); }
             else setCurrentView('assign_room');
           }}
             className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
           <h1 className="text-2xl font-bold">Set up {activeModel.name}</h1>
-          <p role="status" className="mb-5 mt-2 text-sm">{isProvisioning ? setupProgress : isJoiningHotspot ? 'Approve the connection on your phone…' : confirmedPairing.current ? 'Setup sent. Checking whether your device is online.' : hotspotReady ? 'Device Wi-Fi connected.' : 'Join ' + selectedHotspot + ' to continue.'}</p>
-          {!confirmedPairing.current && !hotspotReady && !isJoiningHotspot && (
+          <p role="status" className="mb-5 mt-2 text-sm">{isProvisioning ? setupProgress : isJoiningHotspot ? 'Approve the connection on your phone…' : provisioningFlow.attempt ? 'Setup was sent. A fresh device report is needed to finish.' : hotspotReady ? 'Device Wi-Fi connected.' : 'Check the home Wi-Fi details, then join ' + selectedHotspot + ' to continue.'}</p>
+          {!provisioningFlow.attempt && !hotspotReady && !isJoiningHotspot && (
             <div className="mb-5 flex flex-wrap gap-4">
               {typeof window !== 'undefined' && (window as any).AndroidWifiBridge &&
-                <button type="button" className="font-semibold text-sky-700" onClick={() => void joinHotspot(selectedHotspot)}>Join device Wi-Fi</button>}
+                <button type="button" className="font-semibold text-sky-700" onClick={() => void retryHotspot()}>Join device Wi-Fi</button>}
               <button type="button" className="font-semibold text-sky-700" onClick={() => void checkHotspot()}>Check connection</button>
             </div>
           )}
-          {!confirmedPairing.current && (
+          {!provisioningFlow.attempt && (
             <fieldset disabled={isProvisioning} className="mb-5 space-y-3">
               <label className="block text-sm font-medium">Home Wi-Fi (2.4 GHz)
-                <input value={wifiSsid} onChange={event => { setWifiSsid(event.target.value); setWifiPassword(''); }} autoCapitalize="none"
+                <input value={wifiSsid} onChange={event => { credentialRevision.current++; setWifiSsid(event.target.value); setWifiPassword(''); }} autoCapitalize="none"
                   className="mt-1 w-full rounded-xl border p-3" />
               </label>
               <label className="block text-sm font-medium">Wi-Fi password
-                <input type="password" value={wifiPassword} onChange={event => setWifiPassword(event.target.value)} autoComplete="off"
+                <input type="password" value={wifiPassword} onChange={event => { credentialRevision.current++; setWifiPassword(event.target.value); }} autoComplete="off"
                   className="mt-1 w-full rounded-xl border p-3" />
               </label>
             </fieldset>
           )}
           {provisionError && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{displayProvisionError}</p>}
           <button type="button" onClick={() => void handleContinueProvisioning()}
-            disabled={isProvisioning || !wifiSsid.trim() || (!hotspotReady && !confirmedPairing.current)}
+            disabled={isProvisioning || isJoiningHotspot || provisionRecovery === 'stop' || !wifiSsid.trim() || (!hotspotReady && !provisioningFlow.attempt)}
             className="w-full rounded-full bg-sky-700 p-3.5 font-bold text-white disabled:opacity-50">
-            {isProvisioning ? 'Setting up…' : confirmedPairing.current ? 'Check again' : 'Send setup to ' + selectedHotspot}
+            {isProvisioning ? 'Setting up…' : provisioningFlow.attempt ? 'Check again' : 'Send setup to ' + selectedHotspot}
           </button>
+          {recoveryActions}
         </section>
       )}
 
@@ -1669,6 +1724,7 @@ export const AddDeviceScreen = ({
               <div className="w-10" />
             </div>
 
+            <fieldset disabled={isProvisioning || !!provisioningFlow.attempt} className="min-w-0 border-0 p-0">
             {/* Clean Device Name & Model Card */}
             <div className="bg-white rounded-[28px] p-5 shadow-sm border border-slate-100/90 mb-4">
               <div className="flex items-center justify-between mb-4">
@@ -1890,7 +1946,8 @@ export const AddDeviceScreen = ({
                       <input
                         type="text"
                         value={wifiSsid}
-                        onChange={(e) => setWifiSsid(e.target.value)}
+                        disabled={isProvisioning || !!provisioningFlow.attempt}
+                        onChange={(e) => { credentialRevision.current++; setWifiSsid(e.target.value); setWifiPassword(''); }}
                         placeholder="Enter 2.4GHz Wi-Fi network name"
                         className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-800 outline-none focus:border-[#0284c7] font-sans"
                       />
@@ -1903,6 +1960,8 @@ export const AddDeviceScreen = ({
                     {hasLoadedSavedWifi && savedDbWifi?.ssid && (
                       <div 
                         onClick={() => {
+                          if (isProvisioning || provisioningFlow.attempt) return;
+                          credentialRevision.current++;
                           setWifiSsid(savedDbWifi.ssid);
                           if (savedDbWifi.password) setWifiPassword(savedDbWifi.password);
                         }}
@@ -1949,11 +2008,11 @@ export const AddDeviceScreen = ({
                               <button
                                 key={`${net.ssid}-${idx}`}
                                 type="button"
+                                disabled={isProvisioning || !!provisioningFlow.attempt}
                                 onClick={() => {
+                                  credentialRevision.current++;
                                   setWifiSsid(net.ssid);
-                                  if (savedDbWifi?.ssid === net.ssid && savedDbWifi?.password) {
-                                    setWifiPassword(savedDbWifi.password);
-                                  }
+                                  setWifiPassword(savedDbWifi?.ssid === net.ssid ? savedDbWifi.password || '' : '');
                                 }}
                                 className={`w-full px-3.5 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
                                   isSelected ? 'bg-sky-50/70 font-semibold text-slate-900' : 'hover:bg-slate-50 text-slate-700'
@@ -2041,7 +2100,8 @@ export const AddDeviceScreen = ({
                     <input
                       type={showWifiPassword ? 'text' : 'password'}
                       value={wifiPassword}
-                      onChange={(e) => setWifiPassword(e.target.value)}
+                      disabled={isProvisioning || !!provisioningFlow.attempt}
+                      onChange={(e) => { credentialRevision.current++; setWifiPassword(e.target.value); }}
                       placeholder="Enter Wi-Fi password"
                       className="w-full px-3 py-2 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:border-[#0284c7]"
                     />
@@ -2076,6 +2136,7 @@ export const AddDeviceScreen = ({
               </div>
 
             </div>
+            </fieldset>
           </div>
 
           {/* Error Banner if Provisioning Failed */}
@@ -2093,7 +2154,7 @@ export const AddDeviceScreen = ({
           <div className="mt-auto pt-4">
             <button
               onClick={handleContinueProvisioning}
-              disabled={isProvisioning || !wifiSsid.trim()}
+              disabled={isProvisioning || provisionRecovery === 'stop' || !wifiSsid.trim()}
               className="w-full py-4 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold text-base shadow-lg shadow-sky-500/25 transition-all active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
               {isProvisioning ? (
@@ -2102,9 +2163,10 @@ export const AddDeviceScreen = ({
                   <span>{setupProgress}</span>
                 </>
               ) : (
-                <span>{confirmedPairing.current ? 'Check again' : 'Allow and continue'}</span>
+                <span>{provisioningFlow.attempt ? 'Check again' : 'Allow and continue'}</span>
               )}
             </button>
+            {recoveryActions}
           </div>
         </div>
       )}

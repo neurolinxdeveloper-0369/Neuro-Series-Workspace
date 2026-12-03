@@ -8,6 +8,7 @@ import { Router, type Response, type NextFunction } from 'express';
 import { deviceService, SwitchDisplayConfigError } from './device.service.js';
 import { GatePulseError } from './gate-pulse.js';
 import { managementFailure, managementId } from '../homes/management.service.js';
+import { provisioningFailure } from './provisioning.policy.js';
 
 export const deviceRouter = Router();
 
@@ -70,37 +71,15 @@ deviceRouter.get('/home/:homeId/pairing-config', (_req, res) => {
 // POST /api/devices/provision - Provision physical device with parent and child endpoints
 deviceRouter.post('/provision', async (req: AuthenticatedRequest, res) => {
   try {
-    const { deviceId, homeId, roomId, modelCode, mac4, customName, icon, wifiSsid, wifiPassword, firmwareVersion, ipAddress } = req.body;
-    if (!homeId || !modelCode || !customName || !wifiSsid) {
-      return res.status(400).json({ success: false, error: 'homeId, modelCode, customName and wifiSsid are required' });
-    }
-
-    if (!await ownsHome(req.user!.id, homeId)) {
-      return res.status(404).json({ success: false, error: 'Location not found' });
-    }
-    const verification = await db.query('SELECT clock_timestamp() AS started_at');
-    const result = await deviceService.provisionDevice({
-      deviceId: deviceId ? String(deviceId).trim() : undefined,
-      homeId,
-      roomId,
-      modelCode,
-      mac4: mac4 || 'BC88',
-      customName,
-      icon,
-      wifiSsid,
-      wifiPassword,
-      firmwareVersion: firmwareVersion || 'v1.2.4-neuro',
-      ipAddress,
-    });
+    const result = await deviceService.provisionDevice(req.body, req.user!.id);
 
     return res.status(201).json({
       success: true,
       ...result,
-      verificationFrom: verification.rows[0].started_at,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Provisioning failed';
-    return res.status(500).json({ success: false, error: message });
+    const failure = provisioningFailure(error);
+    return res.status(failure.status).json({ success: false, error: failure.message, code: failure.code });
   }
 });
 
@@ -134,23 +113,24 @@ deviceRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
 });
 
 // Device middleware checks home access before this query.
-deviceRouter.get('/:id/pairing-status', async (req, res, next) => {
-  const after = typeof req.query.after === 'string' ? new Date(req.query.after) : null;
+deviceRouter.get('/:id/pairing-status', async (req, res) => {
+  const after = typeof req.query.after === 'string' && req.query.after.length <= 64 ? new Date(req.query.after) : null;
   if (!after || !Number.isFinite(after.getTime())) {
-    return res.status(400).json({ success: false, error: 'A valid setup start time is required.' });
+    return res.status(400).json({ success: false, error: 'A valid setup start time is required.', code: 'INVALID_PAIRING_BASELINE' });
   }
   try {
     const result = await db.query(
       `SELECT (is_online IS TRUE AND last_seen_at > $2::timestamptz
         AND last_seen_at > clock_timestamp() - INTERVAL '12 seconds') AS online, last_seen_at
-       FROM devices WHERE device_id = $1`,
-      [req.params.id, after.toISOString()]
+       FROM devices WHERE id = $1`,
+      [res.locals.managementDeviceId, after.toISOString()]
     );
     res.setHeader('Cache-Control', 'no-store');
     const row = result.rows[0];
+    if (!row) return res.status(404).json({ success: false, error: 'Device not found.' });
     return res.json({ online: row?.online === true, lastSeenAt: row?.online === true ? row.last_seen_at : null });
   } catch (error) {
-    next(error);
+    return res.status(503).json({ success: false, error: 'Could not check device connectivity. Please try again.', code: 'PAIRING_STATUS_UNAVAILABLE' });
   }
 });
 

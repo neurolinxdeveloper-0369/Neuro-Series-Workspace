@@ -1,5 +1,6 @@
 import { api } from './api';
 import { Capacitor } from '@capacitor/core';
+import { ProvisioningFailure } from './provisioningFlow';
 
 export interface SwitchDisplayConfig {
   color_on: string;
@@ -141,7 +142,9 @@ export interface PairingConfig {
 export const deviceApi = {
   getPairingConfig: async (homeId: string): Promise<PairingConfig> => {
     const path = `/devices/home/${encodeURIComponent(homeId)}/pairing-config`;
-    return api.get<PairingConfig>(path);
+    const config = await api.get<PairingConfig>(path);
+    if (!config || typeof config.mqttHost !== 'string' || !config.mqttHost.trim() || !Number.isInteger(config.mqttPort) || config.mqttPort < 1 || config.mqttPort > 65535 || typeof config.mqttUsername !== 'string' || !config.mqttUsername || typeof config.mqttPassword !== 'string' || !config.mqttPassword) throw new ProvisioningFailure('setup-not-configured', 'stop');
+    return config;
   },
 
   getDevices: async (): Promise<SmartDevice[]> => {
@@ -161,8 +164,8 @@ export const deviceApi = {
       throw new Error('Use the installed Neuro Touch app to add devices.');
     }
     const res = await api.post<ProvisionResult>('/devices/provision', input);
-    if (!res.success || !res.deviceId) {
-      throw new Error('Failed to provision device');
+    if (res.success !== true || typeof res.deviceId !== 'string' || (input.deviceId && res.deviceId !== input.deviceId) || !res.device || typeof res.device.id !== 'string' || res.device.device_id !== res.deviceId || res.device.home_id !== input.homeId || res.device.model_code !== input.modelCode.toUpperCase() || !Array.isArray(res.endpoints) || typeof res.verificationFrom !== 'string' || !Number.isFinite(Date.parse(res.verificationFrom))) {
+      throw new ProvisioningFailure('invalid-response', 'stop');
     }
     return res;
   },

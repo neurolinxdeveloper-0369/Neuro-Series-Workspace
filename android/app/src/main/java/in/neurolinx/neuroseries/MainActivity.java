@@ -33,15 +33,74 @@ import com.getcapacitor.BridgeActivity;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     private static final int CAMERA_PERMISSION_REQ_CODE = 101;
     private BroadcastReceiver wifiScanReceiver;
+    private AndroidWifiBridge wifiBridge;
+
+    // Pure request ownership: callbacks from a released/older request can never
+    // repopulate its network, even when they were already queued by Android.
+    static final class SetupSession<T> {
+        private long generation;
+        private String ssid = "";
+        private String state = "unavailable";
+        private String error = "SETUP_NOT_CONNECTED";
+        private T network;
+        private boolean manual;
+        synchronized long begin(String selected) { generation++; ssid = selected; state = "connecting"; error = ""; network = null; manual = false; return generation; }
+        synchronized void clear() { generation++; ssid = ""; state = "unavailable"; error = "SETUP_NOT_CONNECTED"; network = null; manual = false; }
+        synchronized long generation() { return generation; }
+        synchronized String selected() { return ssid; }
+        synchronized boolean matches(long request, String selected) { return generation == request && !ssid.isEmpty() && ssid.equals(selected); }
+        synchronized boolean available(long request, T value) {
+            return available(request, value, false);
+        }
+        synchronized boolean available(long request, T value, boolean manuallyJoined) {
+            if (request != generation || ssid.isEmpty()) return false;
+            network = value; state = "connected"; error = ""; manual = manuallyJoined; return true;
+        }
+        synchronized void failed(long request, String reason) {
+            if (request != generation) return;
+            generation++; network = null; state = "unavailable"; error = reason;
+        }
+        synchronized void lost(long request, T value) { if (request == generation && Objects.equals(network, value)) failed(request, "SETUP_NOT_CONNECTED"); }
+        synchronized T network(String selected) { return ssid.equals(selected) && "connected".equals(state) ? network : null; }
+        synchronized boolean manual(String selected) { return ssid.equals(selected) && manual; }
+        synchronized String state(String selected) { return ssid.equals(selected) ? state : "unavailable"; }
+        synchronized String error(String selected) { return ssid.equals(selected) ? error : "SETUP_NOT_CONNECTED"; }
+    }
+
+    private static final Set<String> SETUP_MODELS = new HashSet<>(Arrays.asList(
+        "TP4", "TP6", "TP8", "TP12", "SN", "PN", "GATE", "EM1", "EMS1", "EM3", "EMS3", "IR1", "IRP", "SHUB", "MSEN",
+        "MTR", "AQUA", "HP16", "HA1", "CRT", "CRTT", "TNK", "TNKP", "LTCL", "LTRGB", "LTC3", "HUB", "SHA", "CONS", "CUST"
+    ));
+    static boolean recognizedSetupSsid(String ssid) {
+        if (ssid == null || ssid.length() > 32 || ssid.matches(".*[\\r\\n\\x00].*")) return false;
+        Matcher match = Pattern.compile("^(?:NEURO[-_](?:BLE[-_])?)?([A-Z0-9]+)[-_]([A-F0-9]{4})$", Pattern.CASE_INSENSITIVE).matcher(ssid);
+        return match.matches() && SETUP_MODELS.contains(match.group(1).toUpperCase(java.util.Locale.ROOT));
+    }
+    static boolean manualRouteMatches(String expected, String reported, String primary, int wifiNetworks) {
+        if (!recognizedSetupSsid(expected)) return false;
+        boolean redacted = reported == null || reported.isEmpty() || "<unknown ssid>".equals(reported);
+        return redacted ? wifiNetworks == 1 && expected.equals(primary) : expected.equals(reported);
+    }
 
     // Native Android Wi-Fi Bridge exposed to WebView JavaScript as window.AndroidWifiBridge
     public class AndroidWifiBridge {
         private final Context context;
         private long lastWifiScanRequest = -31000;
+        private final SetupSession<Network> setup = new SetupSession<>();
+        private ConnectivityManager.NetworkCallback activeNetworkCallback;
+        private final Set<java.net.HttpURLConnection> setupConnections = new HashSet<>();
+        private boolean destroyed;
 
         public AndroidWifiBridge(Context context) {
             this.context = context;
@@ -170,22 +229,32 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
-        private volatile ConnectivityManager.NetworkCallback activeNetworkCallback = null;
-        private volatile Network setupNetwork = null;
-        private volatile String setupSsid = "";
-        private volatile String setupState = "unavailable";
-
         @JavascriptInterface
-        public String getSetupConnectionState(String ssid) {
-            return setupSsid.equals(ssid) ? setupState : "unavailable";
+        public synchronized String getSetupConnectionState(String ssid) {
+            Network network = setup.network(ssid);
+            if (network != null && setup.manual(ssid)) {
+              try {
+                ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (manager == null || !manualRouteMatches(ssid, network, manager)) setup.lost(setup.generation(), network);
+              } catch (SecurityException error) { setup.failed(setup.generation(), "PERMISSION_DENIED"); }
+            }
+            return setup.state(ssid);
         }
 
         @JavascriptInterface
-        public void connectToWifi(String ssid, String password) {
+        public String getSetupConnectionError(String ssid) {
+            return setup.error(ssid);
+        }
+
+        @JavascriptInterface
+        public synchronized void connectToWifi(String ssid, String password) {
+            if (destroyed) return;
             unbindProcessFromNetwork();
-            setupSsid = ssid;
-            setupState = "connecting";
+            final long generation = setup.begin(ssid == null ? "" : ssid);
+            if (!recognizedSetupSsid(ssid)) { setup.failed(generation, "SETUP_NOT_CONNECTED"); return; }
             try {
+                WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi == null || !wifi.isWifiEnabled()) { setup.failed(generation, "WIFI_DISABLED"); return; }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     android.net.wifi.WifiNetworkSpecifier.Builder builder = new android.net.wifi.WifiNetworkSpecifier.Builder()
                         .setSsid(ssid);
@@ -202,79 +271,63 @@ public class MainActivity extends BridgeActivity {
 
                     ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
                     if (cm != null) {
-                        if (activeNetworkCallback != null) {
-                            try { cm.unregisterNetworkCallback(activeNetworkCallback); } catch (Exception ignored) {}
-                            activeNetworkCallback = null;
-                        }
-
                         activeNetworkCallback = new ConnectivityManager.NetworkCallback() {
                             @Override
                             public void onAvailable(Network network) {
-                                if (activeNetworkCallback != this) return;
-                                setupNetwork = network;
-                                setupState = "connected";
+                                setup.available(generation, network);
                                 // The setup HTTP bridge uses this network directly. Keep
                                 // the process on the normal route for authenticated API calls.
                             }
 
                             @Override
                             public void onLost(Network network) {
-                                if (activeNetworkCallback != this) return;
-                                setupState = "unavailable";
-                                setupNetwork = null;
+                                setup.lost(generation, network);
                             }
 
                             @Override
                             public void onUnavailable() {
-                                if (activeNetworkCallback == this) setupState = "unavailable";
+                                // Android does not distinguish decline, timeout and
+                                // an unavailable AP here; never diagnose router passwords.
+                                setup.failed(generation, "USER_DECLINED_OR_UNAVAILABLE");
                             }
                         };
                         cm.requestNetwork(request, activeNetworkCallback, 18000);
                         return;
                     }
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
+            } catch (SecurityException error) {
+                setup.failed(generation, "PERMISSION_DENIED");
+                return;
+            } catch (Exception error) {
+                setup.failed(generation, "USER_DECLINED_OR_UNAVAILABLE");
+                return;
             }
-            setupState = "unavailable";
+            setup.failed(generation, "USER_DECLINED_OR_UNAVAILABLE");
             openWifiSettings();
         }
 
         @JavascriptInterface
         public boolean bindProcessToWifi() {
-            try {
-                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    for (Network net : cm.getAllNetworks()) {
-                        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                            boolean bound = cm.bindProcessToNetwork(net);
-                            android.util.Log.d("AndroidWifiBridge", "bindProcessToNetwork result: " + bound + " for net: " + net);
-                            return bound;
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-            return false;
+            // Local HTTP uses its exact Network directly. Never steal the app's
+            // process route from cellular/home internet during device setup.
+            try { return resolveSetupNetwork(setup.selected()) != null; } catch (Exception ignored) { return false; }
         }
 
         @JavascriptInterface
-        public boolean unbindProcessFromNetwork() {
-            setupNetwork = null;
-            setupSsid = "";
-            setupState = "unavailable";
+        public synchronized boolean unbindProcessFromNetwork() {
+            setup.clear();
+            ConnectivityManager.NetworkCallback previous = activeNetworkCallback;
+            activeNetworkCallback = null;
+            for (java.net.HttpURLConnection connection : new ArrayList<>(setupConnections)) { try { connection.disconnect(); } catch (Exception ignored) {} }
+            setupConnections.clear();
             try {
                 ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) {
-                    if (activeNetworkCallback != null) {
+                    if (previous != null) {
                         try {
-                            cm.unregisterNetworkCallback(activeNetworkCallback);
+                            cm.unregisterNetworkCallback(previous);
                             android.util.Log.d("AndroidWifiBridge", "activeNetworkCallback unregistered successfully");
                         } catch (Exception ignored) {}
-                        activeNetworkCallback = null;
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         boolean result = cm.bindProcessToNetwork(null);
@@ -288,148 +341,134 @@ public class MainActivity extends BridgeActivity {
             return false;
         }
 
-        @JavascriptInterface
-        public String httpPost(String urlString, String jsonBody) {
-            android.util.Log.d("AndroidWifiBridge", "httpPost requested for: " + urlString);
-            try {
-                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-                Network wifiNetwork = setupNetwork;
-                if (wifiNetwork == null && cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    for (Network net : cm.getAllNetworks()) {
-                        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                            wifiNetwork = net;
-                            break;
-                        }
-                    }
-                }
+        synchronized void destroy() { destroyed = true; unbindProcessFromNetwork(); }
 
+        private final class SetupFailure extends Exception {
+            final String code;
+            SetupFailure(String code) { super(code); this.code = code; }
+        }
+
+        private String networkSsid(NetworkCapabilities capabilities) {
+            if (capabilities != null && capabilities.getTransportInfo() instanceof WifiInfo) {
+                String value = ((WifiInfo) capabilities.getTransportInfo()).getSSID();
+                if (value != null && value.length() >= 2 && value.charAt(0) == 34 && value.charAt(value.length() - 1) == 34) value = value.substring(1, value.length() - 1);
+                return value;
+            }
+            return null;
+        }
+
+        private synchronized Network resolveSetupNetwork(String ssid) throws SetupFailure {
+            if (destroyed) throw new SetupFailure("REQUEST_CANCELLED");
+            if (!recognizedSetupSsid(ssid) || (!setup.selected().isEmpty() && !setup.selected().equals(ssid))) throw new SetupFailure("SETUP_NOT_CONNECTED");
+            ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (manager == null) throw new SetupFailure("SETUP_NOT_CONNECTED");
+            Network tracked = setup.network(ssid);
+            if (tracked != null) {
+                if (!setup.manual(ssid)) return tracked;
+                if (manualRouteMatches(ssid, tracked, manager)) return tracked;
+                setup.lost(setup.generation(), tracked);
+                throw new SetupFailure("SETUP_NOT_CONNECTED");
+            }
+            WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null || !wifi.isWifiEnabled()) throw new SetupFailure("WIFI_DISABLED");
+            List<Network> candidates = new ArrayList<>();
+            for (Network network : manager.getAllNetworks()) {
+                NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+                if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                candidates.add(network);
+                if (ssid.equals(networkSsid(capabilities))) return rememberManualNetwork(ssid, network);
+            }
+            // Redacted older Android SSIDs are safe only with one Wi-Fi route.
+            if (candidates.size() == 1) {
+                Network candidate = candidates.get(0);
+                if (MainActivity.manualRouteMatches(ssid, networkSsid(manager.getNetworkCapabilities(candidate)), getConnectedSsid(), 1)) return rememberManualNetwork(ssid, candidate);
+            }
+            throw new SetupFailure("SETUP_NOT_CONNECTED");
+        }
+
+        private boolean manualRouteMatches(String ssid, Network network, ConnectivityManager manager) {
+            NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+            if (capabilities == null || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
+            int wifiNetworks = 0;
+            for (Network candidate : manager.getAllNetworks()) {
+                NetworkCapabilities info = manager.getNetworkCapabilities(candidate);
+                if (info != null && info.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !info.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) wifiNetworks++;
+            }
+            return MainActivity.manualRouteMatches(ssid, networkSsid(capabilities), getConnectedSsid(), wifiNetworks);
+        }
+
+        private Network rememberManualNetwork(String ssid, Network network) {
+            // A manual join is a new ownership generation too. Late callbacks
+            // from the preceding declined/timed-out request must be ignored.
+            long generation = setup.begin(ssid);
+            setup.available(generation, network, true);
+            return network;
+        }
+
+        private String setupError(String code) {
+            try {
+                JSONObject error = new JSONObject();
+                error.put("status", 0); error.put("ok", false); error.put("code", code); error.put("error", code);
+                return error.toString();
+            } catch (Exception ignored) { return "{}"; }
+        }
+
+        private String localRequest(String ssid, String urlString, String body) {
+            java.net.HttpURLConnection connection = null;
+            long generation = -1;
+            try {
                 java.net.URL url = new java.net.URL(urlString);
                 if (!"http".equals(url.getProtocol()) || !"192.168.4.1".equals(url.getHost()) ||
-                        (url.getPort() != -1 && url.getPort() != 80) || url.getUserInfo() != null) {
-                    throw new IllegalArgumentException("Invalid device setup address");
+                    (url.getPort() != -1 && url.getPort() != 80) || url.getUserInfo() != null) throw new SetupFailure("SETUP_NOT_CONNECTED");
+                Network network;
+                synchronized (this) { network = resolveSetupNetwork(ssid); generation = setup.generation(); }
+                connection = (java.net.HttpURLConnection) network.openConnection(url);
+                synchronized (this) {
+                    if (!setup.matches(generation, ssid)) throw new SetupFailure("REQUEST_CANCELLED");
+                    setupConnections.add(connection);
                 }
-                java.net.HttpURLConnection conn;
-                if (wifiNetwork != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    conn = (java.net.HttpURLConnection) wifiNetwork.openConnection(url);
-                } else {
-                    conn = (java.net.HttpURLConnection) url.openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestMethod(body == null ? "GET" : "POST");
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setConnectTimeout(5000); connection.setReadTimeout(7000);
+                if (body != null) {
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setDoOutput(true);
+                    byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    try (java.io.OutputStream output = connection.getOutputStream()) { output.write(bytes); }
                 }
-
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(7000);
-                conn.setDoOutput(true);
-
-                if (jsonBody != null) {
-                    byte[] input = jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    try (java.io.OutputStream os = conn.getOutputStream()) {
-                        os.write(input, 0, input.length);
-                    }
+                int status = connection.getResponseCode();
+                java.io.InputStream stream = status >= 200 && status < 400 ? connection.getInputStream() : connection.getErrorStream();
+                StringBuilder response = new StringBuilder();
+                if (stream != null) try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(stream, java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line; while ((line = reader.readLine()) != null) response.append(line);
                 }
-
-                int code = conn.getResponseCode();
-                java.io.InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-                String responseText = "";
-                if (is != null) {
-                    java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line);
-                    }
-                    reader.close();
-                    responseText = sb.toString();
-                }
-                JSONObject res = new JSONObject();
-                res.put("status", code);
-                res.put("ok", code >= 200 && code < 300);
-                res.put("body", responseText);
-                android.util.Log.d("AndroidWifiBridge", "httpPost success: " + code);
-                return res.toString();
-            } catch (Exception e) {
-                android.util.Log.e("AndroidWifiBridge", "httpPost exception: " + e.getMessage(), e);
-                try {
-                    JSONObject err = new JSONObject();
-                    err.put("status", 0);
-                    err.put("ok", false);
-                    err.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
-                    return err.toString();
-                } catch (Exception ignored) {}
-                return "{\"status\":0,\"ok\":false,\"error\":\"Network error\"}";
+                if (!setup.matches(generation, ssid)) throw new SetupFailure("REQUEST_CANCELLED");
+                JSONObject result = new JSONObject();
+                result.put("status", status); result.put("ok", status >= 200 && status < 300); result.put("body", response.toString());
+                return result.toString();
+            } catch (SetupFailure failure) { return setupError(failure.code); }
+            catch (SecurityException failure) { return setupError("PERMISSION_DENIED"); }
+            catch (Exception failure) {
+                if (generation >= 0 && !setup.matches(generation, ssid)) return setupError("REQUEST_CANCELLED");
+                String message = failure.getMessage();
+                return setupError(message != null && (message.contains("EPERM") || message.contains("Operation not permitted")) ? "VPN_BLOCKED" : "NETWORK_ERROR");
+            } finally {
+                if (connection != null) { synchronized (this) { setupConnections.remove(connection); } connection.disconnect(); }
             }
         }
 
         @JavascriptInterface
-        public String httpGet(String urlString) {
-            android.util.Log.d("AndroidWifiBridge", "httpGet requested for: " + urlString);
-            try {
-                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-                Network wifiNetwork = setupNetwork;
-                if (wifiNetwork == null && cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    for (Network net : cm.getAllNetworks()) {
-                        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                            wifiNetwork = net;
-                            break;
-                        }
-                    }
-                }
+        public String httpPost(String urlString, String jsonBody) { return localRequest(setup.selected(), urlString, jsonBody == null ? "" : jsonBody); }
 
-                java.net.URL url = new java.net.URL(urlString);
-                if (!"http".equals(url.getProtocol()) || !"192.168.4.1".equals(url.getHost()) ||
-                        (url.getPort() != -1 && url.getPort() != 80) || url.getUserInfo() != null) {
-                    throw new IllegalArgumentException("Invalid device setup address");
-                }
-                java.net.HttpURLConnection conn;
-                if (wifiNetwork != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    conn = (java.net.HttpURLConnection) wifiNetwork.openConnection(url);
-                } else {
-                    conn = (java.net.HttpURLConnection) url.openConnection();
-                }
+        @JavascriptInterface
+        public String httpPostForSsid(String ssid, String urlString, String jsonBody) { return localRequest(ssid, urlString, jsonBody == null ? "" : jsonBody); }
 
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(6000);
+        @JavascriptInterface
+        public String httpGet(String urlString) { return localRequest(setup.selected(), urlString, null); }
 
-                int code = conn.getResponseCode();
-                java.io.InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-                String responseText = "";
-                if (is != null) {
-                    java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(is, java.nio.charset.StandardCharsets.UTF_8));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line);
-                    }
-                    reader.close();
-                    responseText = sb.toString();
-                }
-                JSONObject res = new JSONObject();
-                res.put("status", code);
-                res.put("ok", code >= 200 && code < 300);
-                res.put("body", responseText);
-                android.util.Log.d("AndroidWifiBridge", "httpGet success: " + code);
-                return res.toString();
-            } catch (Exception e) {
-                android.util.Log.e("AndroidWifiBridge", "httpGet exception: " + e.getMessage(), e);
-                try {
-                    JSONObject err = new JSONObject();
-                    err.put("status", 0);
-                    err.put("ok", false);
-                    err.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
-                    return err.toString();
-                } catch (Exception ignored) {}
-                return "{\"status\":0,\"ok\":false,\"error\":\"Network error\"}";
-            }
-        }
+        @JavascriptInterface
+        public String httpGetForSsid(String ssid, String urlString) { return localRequest(ssid, urlString, null); }
 
         @JavascriptInterface
         public boolean hasInternetConnection() {
@@ -503,18 +542,13 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String nativeApiCall(String urlString, String method, String jsonBody, String authToken) {
             android.util.Log.d("AndroidWifiBridge", "nativeApiCall requested: " + method + " " + urlString);
+            java.net.HttpURLConnection conn = null;
             try {
                 ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
                 Network targetInternetNet = null;
                 if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     // Try to unbind from any dead local SoftAP first
-                    if (activeNetworkCallback != null) {
-                        try {
-                            cm.unregisterNetworkCallback(activeNetworkCallback);
-                        } catch (Exception ignored) {}
-                        activeNetworkCallback = null;
-                    }
-                    cm.bindProcessToNetwork(null);
+                    unbindProcessFromNetwork();
 
                     // Wait up to 3 seconds for Android OS to finish re-associating with home Wi-Fi or LTE
                     for (int waitCount = 0; waitCount < 6; waitCount++) {
@@ -544,7 +578,6 @@ public class MainActivity extends BridgeActivity {
                         (!pairingConfig && !registerDevice)) {
                     throw new IllegalArgumentException("Invalid pairing API address");
                 }
-                java.net.HttpURLConnection conn;
                 if (targetInternetNet != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     conn = (java.net.HttpURLConnection) targetInternetNet.openConnection(url);
                     android.util.Log.d("AndroidWifiBridge", "nativeApiCall opened connection via internet network: " + targetInternetNet);
@@ -601,6 +634,8 @@ public class MainActivity extends BridgeActivity {
                     return err.toString();
                 } catch (Exception ignored) {}
                 return "{\"status\":0,\"ok\":false,\"error\":\"Network error\"}";
+            } finally {
+                if (conn != null) conn.disconnect();
             }
         }
 
@@ -695,7 +730,8 @@ public class MainActivity extends BridgeActivity {
             WebSettings settings = webView.getSettings();
 
             // Register native Android Wi-Fi Bridge
-            webView.addJavascriptInterface(new AndroidWifiBridge(MainActivity.this), "AndroidWifiBridge");
+            wifiBridge = new AndroidWifiBridge(MainActivity.this);
+            webView.addJavascriptInterface(wifiBridge, "AndroidWifiBridge");
             wifiScanReceiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
@@ -797,6 +833,7 @@ public class MainActivity extends BridgeActivity {
     }
     @Override
     public void onDestroy() {
+        if (wifiBridge != null) { wifiBridge.destroy(); wifiBridge = null; }
         if (wifiScanReceiver != null) {
             unregisterReceiver(wifiScanReceiver);
             wifiScanReceiver = null;

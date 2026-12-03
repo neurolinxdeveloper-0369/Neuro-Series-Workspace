@@ -6,6 +6,7 @@ import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
 import { GatePulseController, GatePulseError } from './gate-pulse.js';
 import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.service.js';
+import { ProvisioningError, provisioningFailure, validateProvisioningInput } from './provisioning.policy.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 
 export class SwitchDisplayConfigError extends Error {
@@ -338,37 +339,46 @@ class DeviceService {
   /**
    * Provisions a physical device, creates parent record and child endpoints
    */
-  public async provisionDevice(dto: ProvisionDeviceDTO): Promise<{
+  public async provisionDevice(dto: ProvisionDeviceDTO, ownerId?: string): Promise<{
     device: DeviceRecord;
     endpoints: DeviceEndpointRecord[];
     deviceId: string;
+    verificationFrom: string;
   }> {
-    const mac4 = (dto.mac4 || 'BC88').toUpperCase().slice(-4);
-    const modelCode = (dto.modelCode || 'TP8').toUpperCase();
-    const deviceId = (dto.deviceId && dto.deviceId.trim())
-      ? dto.deviceId.trim()
-      : this.generateDeviceId(mac4, modelCode);
+    dto = validateProvisioningInput(dto);
+    const { mac4, modelCode } = dto;
+    const deviceId = dto.deviceId ?? this.generateDeviceId(mac4, modelCode);
 
-    const client = await db.connect();
+    const client = await db.connect().catch(error => { throw provisioningFailure(error); });
     let deviceRecord: DeviceRecord;
+    let verificationFrom: string;
     const endpoints: DeviceEndpointRecord[] = [];
     try {
       await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout='3s'");
       const targetHomeId = dto.homeId;
+      // Follow management deletion's table order before taking home/device row locks.
+      await client.query('LOCK TABLE homes IN ROW EXCLUSIVE MODE');
+      const home = await client.query('SELECT id FROM homes WHERE id=$1 AND ($2::uuid IS NULL OR owner_id=$2) FOR UPDATE', [targetHomeId, ownerId ?? null]);
+      if (!home.rowCount) throw new ProvisioningError('Location not found.', 404, 'LOCATION_NOT_FOUND');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 741903))', [deviceId]);
+      const existing = (await client.query('SELECT id,home_id,room_id,model_code FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
+      if (existing && existing.home_id !== targetHomeId) throw new ProvisioningError('This device is already registered to another location. Remove its existing registration before moving it.', 409, 'DEVICE_REGISTRATION_CONFLICT');
+      if (existing && existing.model_code !== modelCode) throw new ProvisioningError('The selected model does not match this device registration. Choose the original model before retrying.', 409, 'DEVICE_MODEL_CONFLICT');
 
       // Verify a supplied room belongs to the selected location.
-      let targetRoomId = dto.roomId || null;
+      let targetRoomId = dto.roomId ?? existing?.room_id ?? null;
       if (targetRoomId) {
-        const roomCheck = await client.query(`SELECT id FROM rooms WHERE id::text = $1 AND home_id = $2`, [targetRoomId, targetHomeId]);
+        const roomCheck = await client.query(`SELECT id FROM rooms WHERE id=$1 AND home_id=$2 FOR KEY SHARE`, [targetRoomId, targetHomeId]);
         if (roomCheck.rows.length === 0) {
-          throw new Error('Room does not belong to this location');
+          throw new ProvisioningError('Room not found in this location.', 404, 'ROOM_NOT_FOUND');
         }
       }
 
-      if (!targetRoomId && targetHomeId) {
+      if (!targetRoomId && !existing) {
         // Check if a default 'Living room' exists or create it
         const defaultRoom = await client.query(
-          `SELECT id FROM rooms WHERE home_id = $1 AND LOWER(name) = 'living room' LIMIT 1`,
+          `SELECT id FROM rooms WHERE home_id = $1 AND LOWER(name) = 'living room' ORDER BY created_at,id LIMIT 1 FOR KEY SHARE`,
           [targetHomeId]
         );
         if (defaultRoom.rows.length > 0) {
@@ -390,11 +400,11 @@ class DeviceService {
         ON CONFLICT (device_id) DO UPDATE SET
           room_id = EXCLUDED.room_id,
           custom_name = EXCLUDED.custom_name,
-          icon = EXCLUDED.icon,
+          icon = COALESCE(EXCLUDED.icon, devices.icon),
           wifi_ssid = EXCLUDED.wifi_ssid,
           ip_address = COALESCE(EXCLUDED.ip_address, devices.ip_address),
           updated_at = CURRENT_TIMESTAMP
-        WHERE devices.home_id = EXCLUDED.home_id
+        WHERE devices.home_id = EXCLUDED.home_id AND devices.model_code = EXCLUDED.model_code
         RETURNING *;
       `;
       const deviceValues = [
@@ -405,14 +415,14 @@ class DeviceService {
         modelCode,
         dto.customName.trim(),
         dto.icon || null,
-        dto.wifiSsid.trim(),
+        dto.wifiSsid,
         dto.ipAddress || null,
         dto.firmwareVersion || 'v1.2.4-neuro',
       ];
 
       const deviceResult = await client.query(deviceQuery, deviceValues);
       deviceRecord = deviceResult.rows[0];
-      if (!deviceRecord) throw new Error('Device already belongs to another location');
+      if (!deviceRecord) throw new ProvisioningError('The device registration changed. Check its location and model before retrying.', 409, 'DEVICE_REGISTRATION_CONFLICT');
 
       // 2. Insert Child Endpoints
       const endpointConfigs = this.getEndpointsForModel(modelCode);
@@ -423,24 +433,27 @@ class DeviceService {
           INSERT INTO device_endpoints (
             device_id, endpoint_index, name, endpoint_type, state, is_favorite
           ) VALUES ($1, $2, $3, $4, $5, false)
-          ON CONFLICT (device_id, endpoint_index) DO UPDATE SET
-            name = EXCLUDED.name,
-            endpoint_type = EXCLUDED.endpoint_type
-          RETURNING *;
+          ON CONFLICT (device_id, endpoint_index) DO NOTHING;
         `;
-        const epResult = await client.query(epQuery, [
+        await client.query(epQuery, [
           deviceId,
           i + 1,
           ep.name,
           ep.type,
           JSON.stringify({ status: 'OFF' }),
         ]);
-        endpoints.push(epResult.rows[0]);
       }
+      endpoints.push(...(await client.query('SELECT * FROM device_endpoints WHERE device_id=$1 ORDER BY endpoint_index', [deviceId])).rows);
+      // Freshness starts after registration and any lock wait, without clearing
+      // real telemetry/state. Only a later hardware report can confirm this attempt.
+      // Round upward to the JSON/JavaScript millisecond precision, so a report
+      // a few microseconds before registration cannot appear newer after parsing.
+      const cutoff = (await client.query("SELECT date_trunc('milliseconds', clock_timestamp()) + INTERVAL '1 millisecond' AS started_at")).rows[0].started_at;
+      verificationFrom = new Date(cutoff).toISOString();
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      throw error;
+      throw provisioningFailure(error);
     } finally {
       client.release();
     }
@@ -449,6 +462,7 @@ class DeviceService {
       device: deviceRecord,
       endpoints,
       deviceId,
+      verificationFrom,
     };
   }
 
