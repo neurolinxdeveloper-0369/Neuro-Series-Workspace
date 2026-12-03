@@ -88,11 +88,48 @@ test('different home, registered ID, hardware ID or model prevents cross-scope s
   assert.deepEqual(mergeDeviceTelemetry(live, { deviceId: 'unrelated', last_seen_at: at(0), voltage: 10 }, now), live);
 });
 
-test('saved switch display metadata updates its channel while leaving stale device and meter values last known', () => {
+test('device LED metadata synchronizes all switches without implying a fresh physical report', () => {
   const previous = base({ last_seen_at: at(-30000), endpoints: [{ endpoint_index: 1, display_config: { brightness: 50, color_on: '#123456' } },
     { endpoint_index: 2, display_config: { brightness: 10 } }] });
-  const result = mergeDeviceTelemetry(previous, { switchDisplayConfig: { channel: 1, config: { brightness: 0 } } }, now);
-  assert.equal(result.endpoints[0].display_config.brightness, 0); assert.equal(result.endpoints[0].display_config.color_on, '#123456');
-  assert.equal(result.endpoints[1].display_config.brightness, 10); assert.equal(result.last_seen_at, previous.last_seen_at); assert.equal(result.is_online, false);
+  const config = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 0 };
+  const result = mergeDeviceTelemetry(previous, { displayConfig: config, displayConfigScope: 'device', hardwareConfirmed: false }, now);
+  assert.deepEqual(result.display_config, config);
+  assert.deepEqual(result.endpoints.map(endpoint => endpoint.display_config), [config, config]);
+  assert.equal(result.last_seen_at, previous.last_seen_at); assert.equal(result.is_online, false);
   assert.equal(result.voltage, 230);
+});
+
+test('partial, malformed and legacy per-switch frames cannot desynchronize device LED preferences', () => {
+  const config = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 100 };
+  const previous = base({ display_config: config, endpoints: [{ endpoint_index: 1, display_config: config }] });
+  for (const incoming of [{ switchDisplayConfig: { channel: 1, config: { brightness: 0 } } },
+    { displayConfigScope: 'device', displayConfig: { brightness: 0 } },
+    { displayConfigScope: 'device', displayConfig: { ...config, brightness: 101 } },
+    { displayConfigScope: 'device', displayConfig: { ...config, color_on: 'blue' } },
+    { displayConfigScope: 'switch', displayConfig: config }]) {
+    const result = mergeDeviceTelemetry(previous, incoming, now);
+    assert.deepEqual(result.display_config, config); assert.deepEqual(result.endpoints, previous.endpoints);
+  }
+});
+
+test('heartbeat freshness and another channel report never re-stamp a retained switch state', () => {
+  const previous = base({ last_seen_at: at(-5000), switch_reported_at: { 1: at(-5000), 2: at(-5000) } });
+  const heartbeat = mergeDeviceTelemetry(previous, { last_seen_at: at(0), is_online: true, switch_reported_at: { 1: at(0), 2: at(0) } }, now);
+  assert.deepEqual(heartbeat.switch_reported_at, previous.switch_reported_at);
+  const oneChannel = mergeDeviceTelemetry(heartbeat, { last_seen_at: at(0), switches: { 1: false }, switch_reported_at: { 1: at(0), 2: at(0) }, switches_reported_at: at(0) }, now);
+  assert.equal(oneChannel.switch_reported_at[1], at(0)); assert.equal(oneChannel.switch_reported_at[2], at(-5000));
+  assert.deepEqual(oneChannel.switches, { 1: false, 2: false });
+  const oldChannel = mergeDeviceTelemetry(oneChannel, { last_seen_at: at(0), switches: { 1: true }, switch_reported_at: { 1: at(-1000) } }, now);
+  assert.equal(oldChannel.switches[1], false); assert.equal(oldChannel.switch_reported_at[1], at(0));
+});
+
+test('switch and relay snapshot ordering uses each actual report, separately from a newer heartbeat', () => {
+  const live = base({ last_seen_at: at(-2000), switches: { 1: true, 2: true }, relay: true, switch_reported_at: { 1: at(-2000), 2: at(-4000) } });
+  const snapshot = base({ last_seen_at: at(-1000), custom_name: 'Saved name', switches: { 1: false, 2: false }, relay: false, switch_reported_at: { 1: at(-5000), 2: at(-3000) } });
+  const merged = mergeDeviceSnapshot(snapshot, live, now);
+  assert.equal(merged.custom_name, 'Saved name'); assert.equal(merged.last_seen_at, at(-1000));
+  assert.deepEqual(merged.switches, { 1: true, 2: false }); assert.deepEqual(merged.switch_reported_at, { 1: at(-2000), 2: at(-3000) });
+  assert.equal(merged.relay, true);
+  const relay = mergeDeviceTelemetry(merged, { last_seen_at: at(0), relay: false, switch_reported_at: { 1: at(0) } }, now);
+  assert.equal(relay.relay, false); assert.equal(relay.switches[1], false); assert.equal(relay.switch_reported_at[1], at(0));
 });

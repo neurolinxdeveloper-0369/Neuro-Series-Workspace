@@ -2,13 +2,15 @@ import { api } from './api';
 import { Capacitor } from '@capacitor/core';
 import { ProvisioningFailure } from './provisioningFlow';
 
-export interface SwitchDisplayConfig {
+export interface DeviceDisplayConfig {
   color_on: string;
   color_off: string;
   brightness: number;
 }
 
-export type SwitchDisplayConfigPatch = Partial<SwitchDisplayConfig>;
+export type DeviceDisplayConfigPatch = Partial<DeviceDisplayConfig>;
+export type SwitchDisplayConfig = DeviceDisplayConfig;
+export type SwitchDisplayConfigPatch = DeviceDisplayConfigPatch;
 
 export const DEFAULT_SWITCH_DISPLAY_CONFIG: Readonly<SwitchDisplayConfig> = {
   color_on: '#33B5E5',
@@ -16,12 +18,46 @@ export const DEFAULT_SWITCH_DISPLAY_CONFIG: Readonly<SwitchDisplayConfig> = {
   brightness: 100,
 };
 
-export interface SwitchDisplayConfigResult {
-  success: boolean;
-  channel: number;
-  config: SwitchDisplayConfig;
+export interface DeviceDisplayConfigResult {
+  success: true;
+  scope: 'device';
+  deviceId: string;
+  deviceRecordId: string;
+  config: DeviceDisplayConfig;
   delivery: 'broker_accepted';
   hardwareConfirmed: false;
+}
+export type SwitchDisplayConfigResult = DeviceDisplayConfigResult;
+
+export interface CommandReceipt {
+  success: true;
+  deviceId: string;
+  delivery: 'broker_accepted';
+  hardwareConfirmed: false;
+}
+export interface SwitchCommandReceipt extends CommandReceipt {
+  channel: number;
+  state: boolean;
+  /** Last reported switches, never proof of this command's physical completion. */
+  switches: Record<string, boolean>;
+}
+const recordValue = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+function validateReceipt(value: unknown, id: string): asserts value is CommandReceipt {
+  const result = recordValue(value);
+  if (result?.success !== true || !nonEmpty(result.deviceId) || !(result.deviceId === id || result.deviceRecordId === id) || result.delivery !== 'broker_accepted' || result.hardwareConfirmed !== false) throw new Error('Command acceptance is unavailable. Check device state before retrying.');
+}
+function validDisplayConfig(value: unknown): value is DeviceDisplayConfig {
+  const config = recordValue(value);
+  return !!config && typeof config.color_on === 'string' && /^#[0-9a-f]{6}$/i.test(config.color_on) && typeof config.color_off === 'string' && /^#[0-9a-f]{6}$/i.test(config.color_off) && Number.isInteger(config.brightness) && Number(config.brightness) >= 0 && Number(config.brightness) <= 100;
+}
+function validateDisplayResult(value: unknown, id: string): asserts value is DeviceDisplayConfigResult {
+  const result = recordValue(value);
+  if (result?.success !== true || result.scope !== 'device' || !nonEmpty(result.deviceId) || !nonEmpty(result.deviceRecordId) || !(result.deviceId === id || result.deviceRecordId === id) || !validDisplayConfig(result.config)) throw new Error('The server did not confirm this device’s saved LED appearance. Reload before sending changes.');
+}
+function validateDisplayPatch(patch: DeviceDisplayConfigPatch) {
+  const values = recordValue(patch);
+  if (!values || !Object.keys(values).length || Object.keys(values).some(key => !['color_on', 'color_off', 'brightness'].includes(key)) || !validDisplayConfig({ ...DEFAULT_SWITCH_DISPLAY_CONFIG, ...values })) throw new Error('Choose valid colors and a brightness from 0 to 100.');
 }
 
 export interface DeviceReading {
@@ -54,8 +90,12 @@ export interface Device {
   firmware_version?: string;
   is_online?: boolean;
   switches?: Record<string, boolean>;
+  /** Timestamp of actual switch/relay telemetry; heartbeat time is separate. */
+  switches_reported_at?: string | null;
+  switch_reported_at?: Record<string, string>;
   switch_configs?: Array<{ index: number; name: string; iconPath?: string }>;
   endpoints?: DeviceEndpoint[];
+  display_config?: DeviceDisplayConfig;
   last_seen_at?: string;
   voltage?: number;
   current?: number;
@@ -191,24 +231,19 @@ export const deviceApi = {
     return result;
   },
 
-  pulseGate: async (id: string): Promise<{ success: boolean; pulseMs: number; delivery: 'broker_accepted'; hardwareConfirmed: false }> => {
-    return api.post(`/devices/${encodeURIComponent(id)}/action`, { channel: 1, action: 'pulse' });
+  pulseGate: async (id: string): Promise<CommandReceipt & { pulseMs: number }> => {
+    const result = await api.post<CommandReceipt & { pulseMs: number }>(`/devices/${encodeURIComponent(id)}/action`, { channel: 1, action: 'pulse' });
+    validateReceipt(result, id);
+    if (result.pulseMs !== 1500) throw new Error('Gate pulse acceptance is unavailable. Check the gate before retrying.');
+    return result;
   },
 
-  controlSwitch: async (id: string, channel: number, action: 'on' | 'off' | 'toggle'): Promise<{
-    success: boolean;
-    deviceId: string;
-    channel: number;
-    state: boolean;
-    switches: Record<string, boolean>;
-  }> => {
-    return api.post<{
-      success: boolean;
-      deviceId: string;
-      channel: number;
-      state: boolean;
-      switches: Record<string, boolean>;
-    }>(`/devices/${id}/action`, { channel, action });
+  controlSwitch: async (id: string, channel: number, action: 'on' | 'off' | 'toggle'): Promise<SwitchCommandReceipt> => {
+    if (!Number.isInteger(channel) || channel < 1 || channel > 12 || !['on', 'off', 'toggle'].includes(action)) throw new Error('Choose a supported switch action.');
+    const result = await api.post<SwitchCommandReceipt>(`/devices/${encodeURIComponent(id)}/action`, { channel, action });
+    validateReceipt(result, id);
+    if (result.channel !== channel || typeof result.state !== 'boolean' || (action !== 'toggle' && result.state !== (action === 'on')) || !recordValue(result.switches) || Object.values(result.switches).some(value => typeof value !== 'boolean')) throw new Error('Switch command acceptance is unavailable. Check device state before retrying.');
+    return result;
   },
 
   updateSwitchConfigs: async (id: string, configs: Array<{ index: number; name: string; iconPath?: string }>): Promise<{
@@ -223,23 +258,23 @@ export const deviceApi = {
     }>(`/devices/${id}/switches/config`, { configs });
   },
 
-  getSwitchDisplayConfig: async (id: string, channel: number): Promise<SwitchDisplayConfig> => {
-    const result = await api.get<{ success: boolean; channel: number; config: SwitchDisplayConfig }>(
-      `/devices/${encodeURIComponent(id)}/switches/${channel}/display-config`
-    );
-    if (!result.success || !result.config) throw new Error('Could not load the switch colors and brightness.');
+  getDeviceDisplayConfig: async (id: string): Promise<DeviceDisplayConfig> => {
+    const result = await api.get<DeviceDisplayConfigResult>(`/devices/${encodeURIComponent(id)}/display-config`);
+    validateDisplayResult(result, id);
     return result.config;
   },
 
-  updateSwitchDisplayConfig: async (id: string, channel: number, patch: SwitchDisplayConfigPatch): Promise<SwitchDisplayConfigResult> => {
-    const result = await api.patch<SwitchDisplayConfigResult>(
-      `/devices/${encodeURIComponent(id)}/switches/${channel}/display-config`, patch
-    );
-    if (!result.success || !result.config) throw new Error('Could not send the switch colors and brightness.');
+  updateDeviceDisplayConfig: async (id: string, patch: DeviceDisplayConfigPatch): Promise<DeviceDisplayConfigResult> => {
+    validateDisplayPatch(patch);
+    const result = await api.patch<DeviceDisplayConfigResult>(`/devices/${encodeURIComponent(id)}/display-config`, patch);
+    validateDisplayResult(result, id); validateReceipt(result, id);
+    if (Object.entries(patch).some(([key, value]) => result.config[key as keyof DeviceDisplayConfig].toString().toUpperCase() !== String(value).toUpperCase())) throw new Error('The server did not confirm the requested LED appearance. Reload before retrying.');
     return result;
   },
 
-  resetEnergy: async (id: string): Promise<{ success: boolean; message: string }> => {
-    return api.post<{ success: boolean; message: string }>(`/devices/${id}/reset-energy`, {});
+  resetEnergy: async (id: string): Promise<CommandReceipt> => {
+    const result = await api.post<CommandReceipt>(`/devices/${encodeURIComponent(id)}/reset-energy`, {});
+    validateReceipt(result, id);
+    return result;
   },
 };

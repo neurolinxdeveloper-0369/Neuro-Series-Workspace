@@ -20,5 +20,7 @@ test('switch publication is bounded, non-retained and never treats a late callba
     assert.equal(messages.length, 1);
     emqxService.client = { connected: true, publish: (_topic, _value, _options, callback) => callback(new Error('PRIVATE broker credential detail')) };
     await assert.rejects(emqxService.sendSwitchCommand('scene-fixture', 2, false), error => error.delivery === 'unconfirmed' && !error.message.includes('PRIVATE'));
+    emqxService.client = { connected: true, publish: (_topic, _value, _options, callback) => callback(null, { reasonCode: 135 }) };
+    await assert.rejects(emqxService.sendSwitchCommand('scene-fixture', 2, false), error => error.delivery === 'unconfirmed');
   } finally { emqxService.client = original; }
 });

@@ -5,7 +5,7 @@ import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middl
 import { canAccessHome, findOwnedDevice, ownsHome } from '../homes/home.access.js';
 import { homeService } from '../homes/home.service.js';
 import { Router, type Response, type NextFunction } from 'express';
-import { deviceService, SwitchDisplayConfigError } from './device.service.js';
+import { deviceService, DeviceCommandError, SwitchCommandError, SwitchDisplayConfigError } from './device.service.js';
 import { GatePulseError } from './gate-pulse.js';
 import { managementFailure, managementId } from '../homes/management.service.js';
 import { provisioningFailure } from './provisioning.policy.js';
@@ -33,7 +33,7 @@ deviceRouter.param('homeId', async (req: AuthenticatedRequest, res, next, homeId
 deviceRouter.param('id', async (req: AuthenticatedRequest, res: Response, next: NextFunction, id: string) => {
   try {
     if (!id || id.length > 64 || /[\u0000-\u001f\u007f]/.test(id)) return res.status(400).json({ success: false, error: 'Invalid device ID.' });
-    const displayControl = req.method === 'PATCH' && /^\/[^/]+\/switches\/[^/]+\/display-config\/?$/.test(req.path);
+    const displayControl = req.method === 'PATCH' && (/^\/[^/]+\/switches\/[^/]+\/display-config\/?$/.test(req.path) || /^\/[^/]+\/display-config\/?$/.test(req.path));
     const includeMembers = req.method === 'GET' || displayControl || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
     const device = req.user && await findOwnedDevice(req.user.id, id, includeMembers, req.method !== 'GET');
     if (!device) return res.status(404).json({ success: false, error: 'Device not found' });
@@ -136,14 +136,27 @@ deviceRouter.get('/:id/pairing-status', async (req, res) => {
 
 const displayChannel = (value: unknown) => typeof value === 'string' && /^(?:[1-9]|1[0-2])$/.test(value) && String(Number(value)) === value ? Number(value) : null;
 const displayConfigFailure = (res: Response, error: unknown) => res.status(error instanceof SwitchDisplayConfigError ? error.status : 503)
-  .json({ success: false, error: error instanceof SwitchDisplayConfigError ? error.message : 'Could not complete switch display settings. Please try again.' });
+  .json({ success: false, error: error instanceof SwitchDisplayConfigError ? error.message : 'Could not complete device LED settings. Please try again.' });
+
+deviceRouter.get('/:id/display-config', async (req: AuthenticatedRequest, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await deviceService.getDeviceDisplayConfig(String(res.locals.managementDeviceId), req.user!.id) });
+  } catch (error) { return displayConfigFailure(res, error); }
+});
+deviceRouter.patch('/:id/display-config', async (req: AuthenticatedRequest, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await deviceService.updateDeviceDisplayConfig(String(res.locals.managementDeviceId), req.body, req.user!.id) });
+  } catch (error) { return displayConfigFailure(res, error); }
+});
 
 deviceRouter.get('/:id/switches/:channel/display-config', async (req: AuthenticatedRequest, res) => {
   const channel = displayChannel(req.params.channel);
   if (channel === null) return res.status(400).json({ success: false, error: 'Choose a switch number from 1 to 12.' });
   try {
     res.setHeader('Cache-Control', 'no-store');
-    return res.json({ success: true, ...await deviceService.getSwitchDisplayConfig(String(req.params.id), channel, req.user!.id) });
+    return res.json({ success: true, ...await deviceService.getSwitchDisplayConfig(String(res.locals.managementDeviceId), channel, req.user!.id) });
   } catch (error) { return displayConfigFailure(res, error); }
 });
 
@@ -152,7 +165,7 @@ deviceRouter.patch('/:id/switches/:channel/display-config', async (req: Authenti
   if (channel === null) return res.status(400).json({ success: false, error: 'Choose a switch number from 1 to 12.' });
   try {
     res.setHeader('Cache-Control', 'no-store');
-    return res.json({ success: true, ...await deviceService.updateSwitchDisplayConfig(String(req.params.id), channel, req.body, req.user!.id) });
+    return res.json({ success: true, ...await deviceService.updateSwitchDisplayConfig(String(res.locals.managementDeviceId), channel, req.body, req.user!.id) });
   } catch (error) { return displayConfigFailure(res, error); }
 });
 
@@ -170,14 +183,14 @@ deviceRouter.get('/:id', async (req, res, next) => {
 // POST /api/devices/:id/action - Control hardware switch channel (e.g. {"action":"on","channel":3})
 deviceRouter.post('/:id/action', async (req, res) => {
   try {
-    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = String(res.locals.managementDeviceId);
     const { action, channel } = req.body;
     if (channel === undefined || channel === null) {
       return res.status(400).json({ success: false, error: 'Channel is required (1-8)' });
     }
     const chNum = typeof channel === 'number' ? channel : typeof channel === 'string' && /^(?:[1-9]|1[0-2])$/.test(channel) ? Number(channel) : NaN;
     if (action === 'pulse') {
-      return res.json({ success: true, deviceId: id, channel: 1, ...await deviceService.pulseGate(id, chNum) });
+      return res.json({ success: true, channel: 1, ...await deviceService.pulseGate(id, chNum) });
     }
     if (action !== 'on' && action !== 'off' && action !== 'toggle') {
       return res.status(400).json({ success: false, error: 'Invalid switch action' });
@@ -186,15 +199,15 @@ deviceRouter.post('/:id/action', async (req, res) => {
     const result = await deviceService.controlSwitch(id, chNum, action);
     return res.json({ success: true, ...result });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Switch control failed';
-    return res.status(error instanceof GatePulseError ? error.status : 400).json({ success: false, error: message });
+    const status = error instanceof GatePulseError ? error.status : error instanceof SwitchCommandError ? ['DATABASE_UNAVAILABLE','COMMAND_UNCONFIRMED','BROKER_UNAVAILABLE'].includes(error.code) ? 503 : 400 : 503;
+    return res.status(status).json({ success: false, error: error instanceof GatePulseError || error instanceof SwitchCommandError ? error.message : 'Could not send the device command. Please try again.', ...(error instanceof SwitchCommandError ? { code: error.code } : {}) });
   }
 });
 
 // PUT & POST /api/devices/:id/switches/config - Update switch names and icons across devices
 const handleSwitchConfigsUpdate = async (req: any, res: any) => {
   try {
-    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const id = String(res.locals.managementDeviceId);
     const configs = req.body.configs || req.body.switchConfigs || req.body;
     if (!Array.isArray(configs)) {
       return res.status(400).json({ success: false, error: 'Array of switch configurations is required' });
@@ -202,8 +215,7 @@ const handleSwitchConfigsUpdate = async (req: any, res: any) => {
     const result = await deviceService.updateSwitchConfigs(id, configs);
     return res.json({ success: true, ...result });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to update switch configs';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(error instanceof DeviceCommandError ? error.status : 503).json({ success: false, error: error instanceof DeviceCommandError ? error.message : 'Could not save switch names and icons. Please try again.' });
   }
 };
 
@@ -215,15 +227,10 @@ deviceRouter.post('/:id/switch-configs', handleSwitchConfigsUpdate);
 // POST /api/devices/:id/reset-energy - Reset energy counter on hardware and database
 deviceRouter.post(['/:id/reset-energy', '/:id/reset_energy'], async (req, res) => {
   try {
-    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    await deviceService.resetEnergy(id);
-    return res.json({
-      success: true,
-      message: `Energy reset command sent to hardware (${id}). Energy counter started from 0.`,
-    });
+    const receipt = await deviceService.resetEnergy(String(res.locals.managementDeviceId));
+    return res.json({ success: true, ...receipt });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to reset energy counter';
-    return res.status(500).json({ success: false, error: message });
+    return res.status(error instanceof DeviceCommandError ? error.status : 503).json({ success: false, error: error instanceof DeviceCommandError ? error.message : 'Could not send the reset command. Please try again.', code: error instanceof DeviceCommandError ? error.code : 'COMMAND_UNAVAILABLE' });
   }
 });
 

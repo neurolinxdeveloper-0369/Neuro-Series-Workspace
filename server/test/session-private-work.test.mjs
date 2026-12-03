@@ -3,11 +3,15 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { test } from 'node:test';
+import * as deviceModels from '../dist/config/device-models.js';
 
 const cacheModule = { exports: {} };
 const cacheSource = await readFile(new URL('../../src/utils/deviceCache.ts', import.meta.url), 'utf8');
 vm.runInNewContext(ts.transpileModule(cacheSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: cacheModule, exports: cacheModule.exports });
 const { clearPrivateDeviceCaches, deviceCacheKey } = cacheModule.exports;
+const freshnessModule = { exports: {} };
+const freshnessSource = await readFile(new URL('../../src/utils/deviceFreshness.ts', import.meta.url), 'utf8');
+vm.runInNewContext(ts.transpileModule(freshnessSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: freshnessModule, exports: freshnessModule.exports });
 const source = await readFile(new URL('../../src/components/AiAssistantModal.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 const notificationSource = await readFile(new URL('../../src/hooks/useNotifications.ts', import.meta.url), 'utf8');
@@ -25,13 +29,15 @@ function fixture() {
     '../utils/assets': { getAssetUrl: path => path },
     '../services/ai': { aiApi: { getStatus: async () => ({ ollama: { available: false } }), chat: () => { chatCalls++; return response.promise; } } },
     '../services/auth': { authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity } },
+    '../../server/src/config/device-models': deviceModels,
+    '../utils/deviceFreshness': freshnessModule.exports,
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, require: name => { assert.ok(name in dependencies, name); return dependencies[name]; },
     console: { warn() {} }, window: { SpeechRecognition: Recognition },
     setTimeout: callback => { const id = timers.size + 1; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id), Date,
   });
-  const tree = module.exports.AiAssistantModal({ isOpen: true, homeId: 'home-a', onClose() {}, devices: [{ device_id: 'panel-a', switches: [true] }], onToggleSwitch: (...args) => commands.push(args) });
+  const tree = module.exports.AiAssistantModal({ isOpen: true, homeId: 'home-a', onClose() {}, devices: [{ device_id: 'panel-a', model_code: 'PN', switches: { 1: true }, is_online: true, last_seen_at: new Date().toISOString(), endpoints: [{ endpoint_index: 1, endpoint_type: 'RELAY' }] }], onToggleSwitch: async (...args) => { commands.push(args); return { delivery: 'broker_accepted', hardwareConfirmed: false, deviceId: args[0], channel: args[1] + 1, state: args[2], switches: { 1: true } }; } });
   const text = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node?.props ? text(node.props.children) : '';
   function find(predicate, node) {
     if (!node || typeof node !== 'object') return;
@@ -40,7 +46,8 @@ function fixture() {
     return node.props?.children === undefined ? undefined : find(predicate, node.props.children);
   }
   return { response, commands, writes, logout: () => { identity = 'session-b'; }, close: () => effects.forEach(cleanup => cleanup()),
-    send: () => find(node => node.type === 'button' && text(node).includes('Turn off all'), tree).props.onClick(),
+    send: () => find(node => node.type === 'button' && text(node).includes('Living Room Switches'), tree).props.onClick(),
+    control: () => find(node => node.type === 'button' && text(node).includes('Turn off all'), tree).props.onClick(),
     mic: () => find(node => node.type === 'button' && node.props.title === 'Voice command', tree)?.props.onClick(),
     get recognition() { return recognition; }, get chatCalls() { return chatCalls; },
   };
@@ -56,9 +63,10 @@ test('a late failed AI request cannot run local device actions after logout or m
   }
 });
 
-test('the same AI fallback still works during its original live session', async () => {
+test('read-only AI fallback stays available in its original live session and explicit controls use the validated local path', async () => {
   const h = fixture(); const work = h.send(); h.response.reject(new Error('offline'));
-  await work; assert.deepEqual(h.commands, [['panel-a', 0, false]]); h.close();
+  await work; assert.deepEqual(h.commands, []); assert.equal(h.chatCalls, 1);
+  await h.control(); assert.deepEqual(h.commands, [['panel-a', 0, false]]); assert.equal(h.chatCalls, 1); h.close();
 });
 
 test('a delayed AI reply and an obsolete voice callback cannot enter a later session', async () => {

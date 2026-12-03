@@ -7,6 +7,7 @@ import { db } from '../../config/database.js';
 import { GatePulseController, GatePulseError } from './gate-pulse.js';
 import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.service.js';
 import { ProvisioningError, provisioningFailure, validateProvisioningInput } from './provisioning.policy.js';
+import { getDeviceModel, getRelayControl, getControllableRelayChannels } from '../../config/device-models.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 
 export class SwitchDisplayConfigError extends Error {
@@ -15,13 +16,15 @@ export class SwitchDisplayConfigError extends Error {
 export class SwitchCommandError extends Error {
   constructor(public code: string, public delivery: 'not_sent' | 'unconfirmed', message: string) { super(message); }
 }
+export class DeviceCommandError extends Error {
+  constructor(message: string, public status: number, public code: string) { super(message); }
+}
 
 const defaultDisplayConfig: SwitchDisplayConfig = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 100 };
-const displaySwitchCounts: Record<string, number> = { TP4: 4, TP6: 6, TP8: 8, TP12: 12, SN: 2, PN: 1 };
 const validDisplayColor = (value: unknown): value is string => typeof value === 'string' && value.length === 7 && /^#[0-9a-fA-F]{6}$/.test(value);
 
 export function validateSwitchDisplayConfigPatch(value: unknown): SwitchDisplayConfigPatch {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SwitchDisplayConfigError('Provide at least one switch display setting.', 400);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SwitchDisplayConfigError('Provide at least one device display setting.', 400);
   const values = value as Record<string, unknown>;
   const keys = Object.keys(values);
   if (!keys.length || keys.some(key => !['color_on', 'color_off', 'brightness'].includes(key))) throw new SwitchDisplayConfigError('Only color_on, color_off and brightness can be changed.', 400);
@@ -47,16 +50,16 @@ function savedSwitchDisplayConfig(value: unknown): SwitchDisplayConfig {
   };
 }
 
-type DisplayEndpoint = { endpoint_id: string; device_id: string; model_code: string; is_online: boolean; last_seen_at: Date | string | null; display_config: unknown };
-const displayEndpointQuery = `SELECT e.id AS endpoint_id,e.display_config,d.device_id,d.model_code,d.is_online,d.last_seen_at
-  FROM device_endpoints e JOIN devices d ON d.device_id=e.device_id JOIN homes h ON h.id=d.home_id
-  WHERE (d.device_id=$1 OR d.id::text=$1) AND e.endpoint_index=$2 AND e.endpoint_type='RELAY'
-    AND d.model_code IN ('TP4','TP6','TP8','TP12','SN','PN')
-    AND (h.owner_id=$3 OR EXISTS (SELECT 1 FROM home_members m WHERE m.home_id=h.id AND m.user_id=$3
-      AND ${memberDeviceScope} AND (NOT $4::boolean OR m.role='control')))`;
+type DisplayDevice = { id: string; device_id: string; model_code: string; is_online: boolean; last_seen_at: Date | string | null; display_config: unknown; endpoints: unknown };
+const displayDeviceQuery = `SELECT d.id,d.display_config,d.device_id,d.model_code,d.is_online,d.last_seen_at,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('endpoint_index',e.endpoint_index,'endpoint_type',e.endpoint_type)) FROM device_endpoints e WHERE e.device_id=d.device_id),'[]'::jsonb) AS endpoints
+  FROM devices d JOIN homes h ON h.id=d.home_id
+  WHERE (d.device_id=$1 OR d.id::text=$1)
+    AND (h.owner_id=$2 OR EXISTS (SELECT 1 FROM home_members m WHERE m.home_id=h.id AND m.user_id=$2
+      AND ${memberDeviceScope} AND (NOT $3::boolean OR m.role='control')))`;
 
-function requireDisplayEndpoint(row: DisplayEndpoint | undefined, channel: number): DisplayEndpoint {
-  if (!row || channel > (displaySwitchCounts[row.model_code] ?? 0)) throw new SwitchDisplayConfigError('Switch not found or display settings are not supported.', 404);
+function requireDisplayDevice(row: DisplayDevice | undefined): DisplayDevice {
+  if (!row || !getDeviceModel(row.model_code)?.supportsDisplayConfig || !getControllableRelayChannels(row.model_code, row.endpoints).length) throw new SwitchDisplayConfigError('Device not found or LED settings are not supported.', 404);
   return row;
 }
 
@@ -86,13 +89,15 @@ class DeviceService {
 
   public async pulseGate(identifier: string, channel: number) {
     if (channel !== 1) throw new GatePulseError('Gate pulses use switch 1.', 400);
-    const result = await db.query(`SELECT d.id,d.device_id,d.is_online,d.last_seen_at FROM devices d
+    const result = await db.query(`SELECT d.id,d.device_id,d.model_code,d.is_online,d.last_seen_at FROM devices d
       JOIN device_endpoints e ON e.device_id=d.device_id AND e.endpoint_type='RELAY' AND e.endpoint_index=1
-      WHERE (d.device_id=$1 OR d.id::text=$1) AND d.model_code='GATE' LIMIT 1`, [identifier]);
+      WHERE (d.device_id=$1 OR d.id::text=$1) LIMIT 1`, [identifier]);
     const device = result.rows[0];
-    if (!device) throw new GatePulseError('A registered gate controller is required.', 400);
-    return this.gatePulses.run(device.device_id, async () => {
-      if (!device.is_online || !device.last_seen_at || Date.now() - new Date(device.last_seen_at).getTime() > 12000) throw new GatePulseError('Device offline.', 409);
+    if (!device || !getDeviceModel(device.model_code)?.gatePulse) throw new GatePulseError('A registered gate controller is required.', 400);
+    const resultReceipt = await this.gatePulses.run(device.device_id, async () => {
+      const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+      const now = Date.now();
+      if (!device.is_online || !Number.isFinite(seenAt) || seenAt < now - 12000 || seenAt > now + 5000) throw new GatePulseError('Device offline.', 409);
       const activity = await db.query('INSERT INTO device_activity(device_id,channel,target) VALUES($1,1,true) RETURNING id', [device.id]);
       const publish = emqxService.createGatePulsePublisher(device.device_id);
       return async state => {
@@ -109,6 +114,7 @@ class DeviceService {
         }
       };
     });
+    return { ...resultReceipt, deviceId: device.device_id, deviceRecordId: device.id };
   }
 
   /**
@@ -138,6 +144,8 @@ class DeviceService {
       CREATE INDEX IF NOT EXISTS idx_devices_home_id ON devices(home_id);
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS icon VARCHAR(255);
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switches JSONB DEFAULT '{}';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS switches_reported_at TIMESTAMPTZ;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_reported_at JSONB NOT NULL DEFAULT '{}'::jsonb;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_configs JSONB DEFAULT '[]';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS uptime_sec INT DEFAULT NULL;
 
@@ -172,6 +180,20 @@ class DeviceService {
       CREATE INDEX IF NOT EXISTS idx_endpoints_device_id ON device_endpoints(device_id);
       ALTER TABLE device_endpoints ADD COLUMN IF NOT EXISTS display_config JSONB NOT NULL
         DEFAULT '{"color_on":"#33B5E5","color_off":"#FFFFFF","brightness":100}'::jsonb;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS display_config JSONB;
+      -- Legacy per-switch rows have no appearance-update timestamp. Adopt channel
+      -- one's valid values deterministically; this migration never publishes MQTT.
+      UPDATE devices d SET display_config=COALESCE((
+        SELECT jsonb_build_object(
+          'color_on',CASE WHEN length(e.display_config->>'color_on')=7 AND e.display_config->>'color_on' ~ '^#[0-9a-fA-F]{6}$' THEN upper(e.display_config->>'color_on') ELSE '#33B5E5' END,
+          'color_off',CASE WHEN length(e.display_config->>'color_off')=7 AND e.display_config->>'color_off' ~ '^#[0-9a-fA-F]{6}$' THEN upper(e.display_config->>'color_off') ELSE '#FFFFFF' END,
+          'brightness',CASE WHEN jsonb_typeof(e.display_config->'brightness')='number' AND e.display_config->>'brightness' ~ '^(0|[1-9][0-9]?|100)$' THEN (e.display_config->>'brightness')::integer ELSE 100 END)
+        FROM device_endpoints e WHERE e.device_id=d.device_id AND e.endpoint_index=1
+      ),'{"color_on":"#33B5E5","color_off":"#FFFFFF","brightness":100}'::jsonb) WHERE d.display_config IS NULL;
+      ALTER TABLE devices ALTER COLUMN display_config SET DEFAULT '{"color_on":"#33B5E5","color_off":"#FFFFFF","brightness":100}'::jsonb;
+      ALTER TABLE devices ALTER COLUMN display_config SET NOT NULL;
+      UPDATE device_endpoints e SET display_config=d.display_config FROM devices d
+        WHERE e.device_id=d.device_id AND e.display_config IS DISTINCT FROM d.display_config;
     `;
     try {
       await db.query(query);
@@ -231,112 +253,9 @@ class DeviceService {
    * Defines endpoints based on model code
    */
   public getEndpointsForModel(modelCode: string): EndpointConfig[] {
-    const code = (modelCode || '').toUpperCase();
-    switch (code) {
-      case 'TP4':
-        return [
-          { name: 'Switch 1', type: 'RELAY' },
-          { name: 'Switch 2', type: 'RELAY' },
-          { name: 'Switch 3', type: 'RELAY' },
-          { name: 'Switch 4', type: 'RELAY' },
-        ];
-      case 'TP6':
-        return Array.from({ length: 6 }, (_, i) => ({ name: `Switch ${i + 1}`, type: 'RELAY' }));
-      case 'TP8':
-        return Array.from({ length: 8 }, (_, i) => ({ name: `Switch ${i + 1}`, type: 'RELAY' }));
-      case 'TP12':
-        return Array.from({ length: 12 }, (_, i) => ({ name: `Switch ${i + 1}`, type: 'RELAY' }));
-      case 'SN':
-        return [
-          { name: 'Socket', type: 'RELAY' },
-          { name: 'Switch', type: 'RELAY' },
-        ];
-      case 'PN':
-        return [{ name: 'Switch 1', type: 'RELAY' }];
-      case 'GATE':
-        return [{ name: 'Gate Trigger', type: 'RELAY' }];
-      case 'IR1':
-        return [{ name: 'IR Remote', type: 'RELAY' }];
-      case 'IRP':
-        return [
-          { name: 'IR Remote', type: 'RELAY' },
-          { name: 'AC Control', type: 'RELAY' },
-        ];
-      case 'EM1':
-        return [{ name: 'Power Meter', type: 'SENSOR' }];
-      case 'EMS1':
-        return [
-          { name: 'Power Meter', type: 'SENSOR' },
-          { name: 'Switch 1', type: 'RELAY' },
-        ];
-      case 'EM3':
-        return [
-          { name: 'Phase R', type: 'PHASE' },
-          { name: 'Phase Y', type: 'PHASE' },
-          { name: 'Phase B', type: 'PHASE' },
-        ];
-      case 'EMS3':
-        return [
-          { name: 'Phase R', type: 'PHASE' },
-          { name: 'Phase Y', type: 'PHASE' },
-          { name: 'Phase B', type: 'PHASE' },
-          { name: 'Main Switch', type: 'RELAY' },
-        ];
-      case 'SHUB':
-        return [
-          { name: 'Temperature', type: 'SENSOR' },
-          { name: 'Humidity', type: 'SENSOR' },
-        ];
-      case 'MSEN':
-        return [{ name: 'Motion Detector', type: 'SENSOR' }];
-      case 'MTR':
-        return [
-          { name: 'Motor Power', type: 'RELAY' },
-          { name: 'Direction', type: 'RELAY' },
-        ];
-      case 'AQUA':
-        return [
-          { name: 'Aqua Pump', type: 'RELAY' },
-          { name: 'Flow Sensor', type: 'SENSOR' },
-        ];
-      case 'HP16':
-        return [{ name: 'Heavy Outlet 16A', type: 'RELAY' }];
-      case 'HA1':
-        return [{ name: 'Hi Amp Load', type: 'RELAY' }];
-      case 'CRT':
-        return [{ name: 'Curtain Driver', type: 'RELAY' }];
-      case 'CRTT':
-        return [
-          { name: 'Curtain Driver', type: 'RELAY' },
-          { name: 'Touch Switch', type: 'RELAY' },
-        ];
-      case 'TNK':
-        return [
-          { name: 'Tank Level', type: 'SENSOR' },
-          { name: 'Water Pump', type: 'RELAY' },
-        ];
-      case 'TNKP':
-        return [
-          { name: 'Tank Level Pro', type: 'SENSOR' },
-          { name: 'Inlet Valve', type: 'RELAY' },
-          { name: 'Auto Pump', type: 'RELAY' },
-        ];
-      case 'HUB':
-        return [{ name: 'Smart Hub Gateway', type: 'RELAY' }];
-      case 'SHA':
-        return [{ name: 'Smart Home Adapter', type: 'RELAY' }];
-      case 'LTCL':
-        return [{ name: 'Ceiling Light', type: 'RELAY' }];
-      case 'LTRGB':
-        return [{ name: 'RGB Light', type: 'RELAY' }];
-      case 'LTC3':
-        return [{ name: 'Tri-Color Light', type: 'RELAY' }];
-      case 'CONS':
-        return [{ name: 'Home Console', type: 'RELAY' }];
-      case 'CUST':
-      default:
-        return [{ name: 'Relay 1', type: 'RELAY' }];
-    }
+    const model = getDeviceModel(modelCode);
+    if (!model) throw new ProvisioningError('Choose a supported device model.', 400, 'INVALID_PROVISIONING_INPUT');
+    return model.endpoints.map(endpoint => ({ ...endpoint }));
   }
 
   /**
@@ -558,11 +477,16 @@ class DeviceService {
 
       const tripReason = typeof data.trip_reason === 'string' ? data.trip_reason : null;
       const alerts = (typeof data.alerts === 'object' && data.alerts !== null) ? data.alerts : null;
+      const hasSwitchReport = Object.keys(switches).length > 0;
 
       // 1. Update devices table in PostgreSQL with switch state & full energy meter metrics
-      await db.query(
+      const report = await db.query(
         `UPDATE devices 
          SET switches = COALESCE(switches, '{}'::jsonb) || $1::jsonb,
+             switches_reported_at = CASE WHEN $18::boolean THEN clock_timestamp() ELSE switches_reported_at END,
+             switch_reported_at = CASE WHEN $18::boolean THEN COALESCE(switch_reported_at,'{}'::jsonb) ||
+               (SELECT jsonb_object_agg(reported.key,to_jsonb(clock_timestamp())) FROM jsonb_each($1::jsonb) reported)
+               ELSE switch_reported_at END,
              is_online = $2,
              rssi = COALESCE($3, rssi),
              voltage = COALESCE($4, voltage),
@@ -580,7 +504,7 @@ class DeviceService {
              energy_data = COALESCE(energy_data, '{}'::jsonb) || $16::jsonb,
              last_seen_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
-         WHERE device_id = $17`,
+         WHERE device_id = $17 RETURNING model_code,last_seen_at,switches_reported_at,switch_reported_at`,
         [
           JSON.stringify(switches),
           isOnline,
@@ -599,13 +523,17 @@ class DeviceService {
           alerts ? JSON.stringify(alerts) : null,
           JSON.stringify(data),
           deviceId,
+          hasSwitchReport,
         ]
       );
+      const reported = report.rows[0];
+      if (!reported) return;
 
       // 2. Update device_endpoints table for each switch channel
       for (const [chStr, stateVal] of Object.entries(switches)) {
         const chNum = parseInt(chStr, 10);
-        if (!isNaN(chNum)) {
+        const mapping = getDeviceModel(reported.model_code)?.relayControls.find(control => control.channel === chNum);
+        if (mapping) {
           const epState = JSON.stringify({
             status: stateVal ? 'ON' : 'OFF',
             power: stateVal,
@@ -613,8 +541,8 @@ class DeviceService {
           await db.query(
             `UPDATE device_endpoints 
              SET state = $1::jsonb 
-             WHERE device_id = $2 AND endpoint_index = $3`,
-            [epState, deviceId, chNum]
+             WHERE device_id = $2 AND endpoint_index = $3 AND endpoint_type='RELAY'`,
+            [epState, deviceId, mapping.endpointIndex]
           );
         }
       }
@@ -629,7 +557,7 @@ class DeviceService {
         );
       }
 
-      if (Object.keys(switches).length) await markObserved(deviceId, switches);
+      if (hasSwitchReport) await markObserved(deviceId, switches);
 
       // 3. Broadcast to all connected WebSocket clients in real time
       const wsBroadcastPayload = {
@@ -639,6 +567,7 @@ class DeviceService {
         is_online: isOnline,
         rssi,
         last_seen_at: new Date().toISOString(),
+        ...(hasSwitchReport ? { switches_reported_at: reported.switches_reported_at, switch_reported_at: reported.switch_reported_at } : {}),
         ...(voltage !== null ? { voltage } : {}),
         ...(current !== null ? { current } : {}),
         ...(power !== null ? { power } : {}),
@@ -659,14 +588,19 @@ class DeviceService {
     }
   }
 
-  public async resetEnergy(deviceId: string): Promise<void> {
+  public async resetEnergy(identifier: string) {
     const result = await db.query(
-      `SELECT 1 FROM devices WHERE device_id = $1 AND model_code IN ('EM1', 'EMS1', 'EM3', 'EMS3')
-       AND is_online = true AND last_seen_at > NOW() - INTERVAL '12 seconds'`,
-      [deviceId]
+      'SELECT id,device_id,model_code,is_online,last_seen_at FROM devices WHERE (id::text=$1 OR device_id=$1)',
+      [identifier]
     );
-    if (!result.rowCount) throw new Error('An online energy meter is required');
-    await emqxService.sendEnergyResetCommand(deviceId);
+    const device = result.rows[0];
+    if (!device || !getDeviceModel(device.model_code)?.energyReset) throw new DeviceCommandError('A supported energy meter is required.', 404, 'DEVICE_UNAVAILABLE');
+    const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+    const now = Date.now();
+    if (!device.is_online || !Number.isFinite(seenAt) || seenAt < now - 12000 || seenAt > now + 5000) throw new DeviceCommandError('The energy meter is offline.', 409, 'DEVICE_OFFLINE');
+    try { await emqxService.sendEnergyResetCommand(device.device_id); }
+    catch { throw new DeviceCommandError('The broker did not confirm the reset command. It may still reach the meter; check its readings before retrying.', 503, 'COMMAND_UNCONFIRMED'); }
+    return { deviceId: device.device_id, deviceRecordId: device.id, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
   }
 
   /**
@@ -707,47 +641,68 @@ class DeviceService {
   }
 
   /**
-   * Reads the last broker-accepted appearance settings for one registered switch.
+   * Reads one device-wide appearance configuration. Firmware has no channel selector.
    */
-  public async getSwitchDisplayConfig(identifier: string, channel: number, userId: string) {
-    validateDisplayChannel(channel);
-    const result = await db.query<DisplayEndpoint>(displayEndpointQuery, [identifier, channel, userId, false]);
-    const endpoint = requireDisplayEndpoint(result.rows[0], channel);
-    return { channel, config: savedSwitchDisplayConfig(endpoint.display_config) };
+  public async getDeviceDisplayConfig(identifier: string, userId: string) {
+    const result = await db.query<DisplayDevice>(displayDeviceQuery, [identifier, userId, false]);
+    const device = requireDisplayDevice(result.rows[0]);
+    return { scope: 'device' as const, deviceId: device.device_id, deviceRecordId: device.id, config: savedSwitchDisplayConfig(device.display_config) };
   }
 
-  public async updateSwitchDisplayConfig(identifier: string, channel: number, input: unknown, userId: string) {
-    validateDisplayChannel(channel);
+  public async updateDeviceDisplayConfig(identifier: string, input: unknown, userId: string) {
     const patch = validateSwitchDisplayConfigPatch(input);
     const client = await db.connect();
     let brokerAccepted = false;
     let deviceId = '';
+    let deviceRecordId = '';
     let config: SwitchDisplayConfig;
     try {
       await client.query('BEGIN');
       await client.query("SET LOCAL lock_timeout='3s'");
-      const params = [identifier, channel, userId, true];
-      const locked = await client.query<DisplayEndpoint>(displayEndpointQuery + ' FOR UPDATE OF e', params);
-      requireDisplayEndpoint(locked.rows[0], channel);
+      const params = [identifier, userId, true];
+      const locked = await client.query<DisplayDevice>(displayDeviceQuery + ' FOR UPDATE OF d', params);
+      requireDisplayDevice(locked.rows[0]);
       // Recheck scope and liveness after acquiring the lock, including after any wait.
-      const current = await client.query<DisplayEndpoint>(displayEndpointQuery, params);
-      const endpoint = requireDisplayEndpoint(current.rows[0], channel);
-      if (!endpoint.is_online || !endpoint.last_seen_at || Date.now() - new Date(endpoint.last_seen_at).getTime() > 12000) throw new SwitchDisplayConfigError('Device is offline. Reconnect it before sending display settings.', 409);
-      deviceId = endpoint.device_id;
-      config = { ...savedSwitchDisplayConfig(endpoint.display_config), ...patch };
-      try { await emqxService.sendSwitchDisplayConfig(deviceId, channel, patch); }
-      catch { throw new SwitchDisplayConfigError('The broker did not confirm the display command. It may still reach the switch; saved settings were not changed.', 503); }
+      const current = await client.query<DisplayDevice>(displayDeviceQuery, params);
+      const device = requireDisplayDevice(current.rows[0]);
+      const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+      const now = Date.now();
+      if (!device.is_online || !Number.isFinite(seenAt) || seenAt < now - 12000 || seenAt > now + 5000) throw new SwitchDisplayConfigError('Device is offline. Reconnect it before sending LED settings.', 409);
+      deviceId = device.device_id;
+      deviceRecordId = device.id;
+      config = { ...savedSwitchDisplayConfig(device.display_config), ...patch };
+      try { await emqxService.sendDeviceDisplayConfig(deviceId, patch); }
+      catch { throw new SwitchDisplayConfigError('The broker did not confirm the LED command. It may still reach the device; saved settings were not changed.', 503); }
       brokerAccepted = true;
-      await client.query('UPDATE device_endpoints SET display_config=$1::jsonb WHERE id=$2', [JSON.stringify(config), endpoint.endpoint_id]);
+      await client.query('UPDATE devices SET display_config=$1::jsonb,updated_at=clock_timestamp() WHERE id=$2', [JSON.stringify(config), device.id]);
+      await client.query('UPDATE device_endpoints SET display_config=$1::jsonb WHERE device_id=$2', [JSON.stringify(config), deviceId]);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
       if (brokerAccepted) throw new SwitchDisplayConfigError('The broker accepted the command, but settings could not be saved. Reload before retrying. Hardware confirmation is unavailable.', 503);
-      if (error && typeof error === 'object' && 'code' in error && error.code === '55P03') throw new SwitchDisplayConfigError('This switch is being updated. Please try again.', 409);
+      if (error && typeof error === 'object' && 'code' in error && ['55P03','40P01'].includes(String(error.code))) throw new SwitchDisplayConfigError('This device is being updated. Please try again.', 409);
       throw error;
     } finally { client.release(); }
-    socketManager.broadcastDeviceUpdate(deviceId, { deviceId, switchDisplayConfig: { channel, config }, hardwareConfirmed: false });
-    return { channel, config, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
+    socketManager.broadcastDeviceUpdate(deviceId, { deviceId, displayConfig: config, displayConfigScope: 'device', hardwareConfirmed: false });
+    return { scope: 'device' as const, deviceId, deviceRecordId, config, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
+  }
+
+  private async requireLegacyDisplayChannel(identifier: string, channel: number, userId: string) {
+    validateDisplayChannel(channel);
+    const result = await db.query<DisplayDevice>(displayDeviceQuery, [identifier, userId, false]);
+    const device = requireDisplayDevice(result.rows[0]);
+    if (!getRelayControl(device.model_code, channel, device.endpoints)) throw new SwitchDisplayConfigError('Switch not found.', 404);
+    return device.id;
+  }
+
+  /** Compatibility URL only: every switch reads or changes the same whole-device config. */
+  public async getSwitchDisplayConfig(identifier: string, channel: number, userId: string) {
+    const id = await this.requireLegacyDisplayChannel(identifier, channel, userId);
+    return { ...await this.getDeviceDisplayConfig(id, userId), channel };
+  }
+  public async updateSwitchDisplayConfig(identifier: string, channel: number, input: unknown, userId: string) {
+    const id = await this.requireLegacyDisplayChannel(identifier, channel, userId);
+    return { ...await this.updateDeviceDisplayConfig(id, input, userId), channel };
   }
 
   /** Publishes a relay command; firmware telemetry confirms the resulting state. */
@@ -758,6 +713,7 @@ class DeviceService {
     runId?: string
   ): Promise<{
     deviceId: string;
+    deviceRecordId: string;
     channel: number;
     state: boolean;
     switches: Record<string, boolean>;
@@ -770,12 +726,10 @@ class DeviceService {
     }
     // 1. Resolve the control channel from the registered device capabilities.
     const devRes = await db.query(
-      `SELECT d.id, d.device_id, d.model_code, d.switches, d.is_online, d.last_seen_at
-       FROM devices d JOIN device_endpoints e ON e.device_id = d.device_id
-       WHERE (d.id::text = $1 OR d.device_id = $1) AND e.endpoint_type = 'RELAY'
-         AND CASE WHEN d.model_code IN ('EMS1', 'EMS3') THEN $2::int = 1 ELSE e.endpoint_index = $2 END
-       LIMIT 1`,
-      [identifier, channel]
+      `SELECT d.id,d.device_id,d.model_code,d.switches,d.is_online,d.last_seen_at,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('endpoint_index',e.endpoint_index,'endpoint_type',e.endpoint_type)) FROM device_endpoints e WHERE e.device_id=d.device_id),'[]'::jsonb) AS endpoints
+       FROM devices d WHERE (d.id::text=$1 OR d.device_id=$1) LIMIT 1`,
+      [identifier]
     ).catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE', 'not_sent', 'The command could not be prepared. Please try again.'); });
     if (devRes.rows.length === 0) {
       throw new SwitchCommandError('DEVICE_UNAVAILABLE', 'not_sent', 'Device or switch is unavailable in this location.');
@@ -785,6 +739,7 @@ class DeviceService {
     if (device.model_code === 'GATE' && (this.gatePulses.isActive(device.device_id) || emqxService.isGatePulsePending(device.device_id))) {
       throw new GatePulseError('The previous gate pulse must finish before another command.', 409);
     }
+    if (!getRelayControl(device.model_code, channel, device.endpoints)) throw new SwitchCommandError('DEVICE_UNAVAILABLE', 'not_sent', 'This model does not support that switch command.');
     const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
     const now = Date.now();
     const isOnline = device.is_online && Number.isFinite(seenAt) && seenAt >= now - 12000 && seenAt <= now + 5000;
@@ -817,10 +772,11 @@ class DeviceService {
     try { await db.query("UPDATE device_activity SET status = 'sent' WHERE id = $1", [rows[0].id]); } catch { historySaved = false; }
 
     // Confirmed state comes from firmware telemetry. This response describes the requested command.
-    const updatedSwitches = { ...currentSwitches, [String(channel)]: targetState };
+    const updatedSwitches = { ...currentSwitches };
 
     return {
       deviceId,
+      deviceRecordId: device.id,
       channel,
       state: targetState,
       switches: updatedSwitches,
@@ -837,46 +793,34 @@ class DeviceService {
     deviceId: string,
     configs: Array<{ index: number; name: string; iconPath?: string }>
   ): Promise<any> {
+    const client = await db.connect();
+    let hardwareId = '';
     try {
-      // 1. Update devices table switch_configs
-      await db.query(
-        `UPDATE devices 
-         SET switch_configs = $1::jsonb,
-             updated_at = CURRENT_TIMESTAMP 
-         WHERE device_id = $2 OR id::text = $2`,
-        [JSON.stringify(configs), deviceId]
-      );
-
-      // 2. Update device_endpoints rows
+      await client.query('BEGIN'); await client.query("SET LOCAL lock_timeout='3s'");
+      const result = await client.query(`SELECT d.id,d.device_id,d.model_code,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('endpoint_index',e.endpoint_index,'endpoint_type',e.endpoint_type)) FROM device_endpoints e WHERE e.device_id=d.device_id),'[]'::jsonb) AS endpoints
+        FROM devices d WHERE d.id::text=$1 OR d.device_id=$1 FOR UPDATE OF d`, [deviceId]);
+      const device = result.rows[0];
+      if (!device) throw new DeviceCommandError('Device not found.', 404, 'DEVICE_UNAVAILABLE');
+      hardwareId = device.device_id;
+      if (!Array.isArray(configs) || configs.length > 12) throw new DeviceCommandError('Provide valid switch names and icons.', 400, 'INVALID_ACTION');
+      const seen = new Set<number>();
       for (const item of configs) {
-        const endpointIndex = item.index + 1;
-        if (item.name) {
-          await db.query(
-            `UPDATE device_endpoints 
-             SET name = $1, icon = $2 
-             WHERE (device_id = $3 OR device_id = (SELECT device_id FROM devices WHERE id::text = $3))
-               AND endpoint_index = $4`,
-            [item.name, item.iconPath || null, deviceId, endpointIndex]
-          ).catch(() => {});
-        }
+        const control = item && getRelayControl(device.model_code, item.index + 1, device.endpoints);
+        if (!item || !Number.isInteger(item.index) || item.index < 0 || seen.has(item.index) || !control || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 100 || /[\u0000-\u001f\u007f]/.test(item.name) ||
+          (item.iconPath !== undefined && (typeof item.iconPath !== 'string' || item.iconPath.length > 2048 || item.iconPath.includes('\0')))) throw new DeviceCommandError('Choose a registered switch with a valid name and icon.', 400, 'INVALID_ACTION');
+        seen.add(item.index);
+        await client.query(`UPDATE device_endpoints SET name=$1,icon=CASE WHEN $2::boolean THEN $3 ELSE icon END
+          WHERE device_id=$4 AND endpoint_index=$5 AND endpoint_type='RELAY'`, [item.name.trim(), item.iconPath !== undefined, item.iconPath || null, hardwareId, control.endpointIndex]);
       }
-
-      // 3. Broadcast to all WebSocket clients (mobile app + web browser)
-      socketManager.broadcastDeviceUpdate(deviceId, {
-        deviceId,
-        switchConfigs: configs,
-      });
-
-      console.log(`🔄 [SWITCH CONFIGS SYNC] Updated switch configs for device ${deviceId} and broadcasted`);
-      return {
-        success: true,
-        deviceId,
-        switchConfigs: configs,
-      };
+      await client.query('UPDATE devices SET switch_configs=$1::jsonb,updated_at=clock_timestamp() WHERE id=$2', [JSON.stringify(configs), device.id]);
+      await client.query('COMMIT');
     } catch (err) {
-      console.error(`❌ Failed to update switch configs for device ${deviceId}:`, err);
+      await client.query('ROLLBACK');
       throw err;
-    }
+    } finally { client.release(); }
+    socketManager.broadcastDeviceUpdate(hardwareId, { deviceId: hardwareId, switchConfigs: configs });
+    return { deviceId: hardwareId, switchConfigs: configs };
   }
 }
 

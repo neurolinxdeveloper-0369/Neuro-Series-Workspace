@@ -166,6 +166,15 @@ test('All Off shares the synchronous gate and cannot dispatch another old target
   assert.equal(commands, 4); f.unmount(); pending.resolve({ success: true }); await settle(); assert.equal(commands, 4);
 });
 
+test('All Off rechecks current access, registration and online status before each queued command', async () => {
+  const pending = deferred(); let commands = 0;
+  const dependencies = { offTargets: Array.from({ length: 5 }, (_, index) => ({ deviceId: 'fixture-' + index, deviceName: 'Panel ' + index, channel: 1, online: true })), controlSwitch: () => { commands++; return pending.promise; } };
+  const f = fixture('QuickControls', quickProps(), dependencies);
+  f.nodes().find(node => node.props['aria-label'] === 'Turn all devices off in All rooms').props.onClick();
+  assert.equal(commands, 4); dependencies.offTargets = []; f.render(); pending.resolve({ success: true }); await settle(); f.render();
+  assert.equal(commands, 4); assert.match(f.text(), /access or registration changed/); assert.match(f.text(), /Physical device state is not confirmed/);
+});
+
 test('starting a new uncertain scene request requires explicit checked consent; history and cancellation send nothing', () => {
   let confirmed = 0; let closed = 0; let history = 0;
   const f = fixture('SceneRetryReview', { sceneName: 'Evening scene', onClose: () => { closed++; }, onConfirm: () => { confirmed++; }, onHistory: () => { history++; } });

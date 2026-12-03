@@ -1,7 +1,7 @@
-import { findOwnedDevice } from '../homes/home.access.js';
 import { homeService } from '../homes/home.service.js';
 import { deviceService } from '../devices/device.service.js';
 import { routineService } from '../routines/routine.service.js';
+import { getControllableRelayChannels } from '../../config/device-models.js';
 
 export interface AiChatAction {
   type: 'control' | 'scene' | 'nav' | 'whatsapp_support';
@@ -168,15 +168,16 @@ export class AiService {
 
       const now = Date.now();
       const devices = devicesRaw.map((d: any) => {
-        const isOnline = Boolean(d.is_online) && d.last_seen_at && (now - new Date(d.last_seen_at).getTime() <= 12000);
+        const seenAt = d.last_seen_at ? new Date(d.last_seen_at).getTime() : NaN;
+        const isOnline = Boolean(d.is_online) && Number.isFinite(seenAt) && seenAt >= now - 12000 && seenAt <= now + 5000;
         const devRoom = d.room_id ? roomMap.get(d.room_id) || 'Living room' : 'Living room';
 
         const switchList: Array<{ channel: number; name: string; isOn: boolean; controlledByScenes: string[] }> = [];
         const rawSwitches = d.switches || {};
         const rawConfigs = d.switch_configs || [];
 
-        const count = d.model_code === 'TP6' ? 6 : d.model_code === 'TP4' ? 4 : d.model_code === 'TP2' ? 2 : d.model_code === 'TP1' ? 1 : 8;
-        for (let i = 1; i <= count; i++) {
+        for (const control of getControllableRelayChannels(d.model_code, d.endpoints)) {
+          const i = control.channel;
           const cfg = rawConfigs.find((c: any) => c.index === i - 1);
           const channelKey = `${d.device_id || d.id}_${i}`;
           const scenesForChannel = sceneActionMap.get(channelKey) || [];
@@ -274,6 +275,12 @@ export class AiService {
         action: { type: 'nav', tabId: 'routines', label: 'Open Routines' },
         realtimeContext: { homeName: telemetry.homeName, totalDevices: telemetry.totalDevices, onlineDevices: telemetry.onlineDevices, offlineDevices: telemetry.offlineDevices },
         provider: 'grounded-engine', model: 'scene-proposal' };
+    }
+    if (/\b(?:turn|switch)\s+(?:on|off)\b|\blights?\s+(?:on|off)\b|\ball\s+off\b/i.test(message)) {
+      return { reply: 'Open Devices to choose a switch action. No device commands have been sent.',
+        action: { type: 'nav', tabId: 'devices', label: 'Open Devices' },
+        realtimeContext: { homeName: telemetry.homeName, totalDevices: telemetry.totalDevices, onlineDevices: telemetry.onlineDevices, offlineDevices: telemetry.offlineDevices },
+        provider: 'grounded-engine', model: 'control-proposal' };
     }
     const ollamaCheck = await this.isOllamaAvailable();
 
@@ -382,23 +389,16 @@ When the user asks how many switches are turned ON or what switches are in a roo
           // Parse any JSON action block
           let action: AiChatAction | undefined;
           let sceneProposal = false;
+          let controlRequested = false;
           const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/);
           if (jsonMatch && jsonMatch[1]) {
             try {
               const parsed = JSON.parse(jsonMatch[1]);
               sceneProposal = parsed.action === 'scene';
+              controlRequested = parsed.action === 'control';
               if (parsed.action === 'control' && typeof parsed.deviceId === 'string' && Number.isInteger(parsed.channel) &&
                   (parsed.targetState === 'on' || parsed.targetState === 'off')) {
-                const device = await findOwnedDevice(userId, parsed.deviceId);
-                if (!device || !telemetry.devices.some(item => item.deviceId === device.device_id)) throw new Error('Device not found in the active location');
-                await deviceService.controlSwitch(device.device_id, parsed.channel, parsed.targetState);
-                action = {
-                  type: 'control',
-                  deviceId: parsed.deviceId,
-                  channel: Number(parsed.channel),
-                  targetState: parsed.targetState === 'on' ? 'on' : 'off',
-                  label: `${parsed.targetState === 'on' ? 'Turned ON' : 'Turned OFF'} Channel ${parsed.channel}`,
-                };
+                action = { type: 'nav', tabId: 'devices', label: 'Open Devices' };
               } else if (parsed.action === 'scene' && typeof parsed.routineId === 'string') {
                 const scene = telemetry.routines.find(routine => routine.id === parsed.routineId && routine.type === 'scene');
                 if (!scene) throw new Error('Scene not found in the active location');
@@ -418,7 +418,9 @@ When the user asks how many switches are turned ON or what switches are in a roo
             } catch {}
           }
 
-          const cleanReply = sceneProposal ? 'Open Routines to choose the scene you want to run. No scene commands have been sent.' : rawContent.replace(/```json[\s\S]*?```/g, '').trim();
+          const cleanReply = sceneProposal ? 'Open Routines to choose the scene you want to run. No scene commands have been sent.' : controlRequested
+            ? 'Open Devices to choose a switch action. No device commands have been sent.'
+            : rawContent.replace(/```json[\s\S]*?```/g, '').trim();
 
           return {
             reply: cleanReply || rawContent,
@@ -637,36 +639,14 @@ When the user asks how many switches are turned ON or what switches are in a roo
 
     // G. Switch ON control
     else if (q.includes('turn on') || q.includes('switch on') || q.includes('lights on')) {
-      const targetDev = telemetry.devices.find((d) => d.isOnline) || telemetry.devices[0];
-      if (targetDev) {
-        action = {
-          type: 'control',
-          deviceId: targetDev.deviceId,
-          channel: 1,
-          targetState: 'on',
-          label: `Turned ON ${targetDev.switches[0]?.name || 'Switch 1'}`,
-        };
-        deviceService.controlSwitch(targetDev.deviceId, 1, 'on').catch(() => {});
-        reply = `💡 **Command Executed!** Switched **ON** **${targetDev.switches[0]?.name || 'Switch 1'}** on **${targetDev.name}** in *${targetDev.roomName}*.`;
-      } else {
-        reply = `⚠️ No active online capacitive switch devices were found in **${telemetry.homeName}** to toggle.`;
-      }
+      action = { type: 'nav', tabId: 'devices', label: 'Open Devices' };
+      reply = 'Open Devices to choose a switch action. No device commands have been sent.';
     }
 
     // H. Turn OFF all switches
     else if (q.includes('turn off all') || q.includes('all off') || q.includes('lights off') || q.includes('switch off all')) {
-      let toggled = 0;
-      for (const dev of telemetry.devices) {
-        for (const sw of dev.switches) {
-          deviceService.controlSwitch(dev.deviceId, sw.channel, 'off').catch(() => {});
-          toggled++;
-        }
-      }
-      action = {
-        type: 'control',
-        label: 'All Switches OFF',
-      };
-      reply = `🌙 **All Off Command Sent!** Turned off switches across all rooms in **${telemetry.homeName}** (${toggled} channels updated).`;
+      action = { type: 'nav', tabId: 'devices', label: 'Open Devices' };
+      reply = 'Open Devices to choose a switch action. No device commands have been sent.';
     }
 
     // I. Run Scene

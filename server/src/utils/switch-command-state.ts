@@ -1,4 +1,4 @@
-type Pending = { sequence: number; target: boolean; sent: boolean; timer: ReturnType<typeof setTimeout> };
+type Pending = { sequence: number; target: boolean; sent: boolean; sentAt?: number; baseline?: number; timer: ReturnType<typeof setTimeout> };
 type Callbacks = {
   send: (channel: number, target: boolean) => Promise<unknown>;
   display: (channel: number, state: boolean) => void;
@@ -27,7 +27,7 @@ export class SwitchCommandState {
   toggle(channel: number) { this.set(channel, !this.displayed.get(channel)); }
 
   set(channel: number, target: boolean) {
-    if (this.disposed) return;
+    if (this.disposed || !Number.isInteger(channel) || channel < 1 || channel > 12 || typeof target !== 'boolean') return;
     const previous = this.pending.get(channel);
     if (previous) clearTimeout(previous.timer);
     const sequence = ++this.sequence;
@@ -38,13 +38,15 @@ export class SwitchCommandState {
   }
 
   observe(channel: number, state: boolean, reportedAt?: number) {
-    if (this.disposed || (reportedAt !== undefined && reportedAt < (this.reports.get(channel) ?? -Infinity))) return;
-    if (reportedAt !== undefined) this.reports.set(channel, reportedAt);
+    // Untimed cached snapshots and repeated pre-command reports cannot acknowledge
+    // a new request. Server-stamped telemetry is the only evidence used here.
+    if (this.disposed || !Number.isInteger(channel) || channel < 1 || channel > 12 || typeof state !== 'boolean' || !Number.isFinite(reportedAt) || reportedAt! > Date.now() + 5000 || reportedAt! <= (this.reports.get(channel) ?? -Infinity)) return;
+    this.reports.set(channel, reportedAt!);
     this.confirmed.set(channel, state);
     const pending = this.pending.get(channel);
     if (pending) {
       // A late report for an earlier target must not flicker the latest requested state.
-      if (!pending.sent || state !== pending.target) return;
+      if (!pending.sent || state !== pending.target || reportedAt! < pending.sentAt! || reportedAt! <= (pending.baseline ?? -Infinity)) return;
       clearTimeout(pending.timer);
       this.pending.delete(channel);
     }
@@ -81,8 +83,10 @@ export class SwitchCommandState {
     if (!pending) return;
     this.flights.add(channel);
     pending.sent = true;
+    pending.sentAt = Date.now();
+    pending.baseline = this.reports.get(channel);
     try { await this.callbacks.send(channel, pending.target); }
-    catch { this.reject(channel, pending.sequence, 'Could not send the command. Check your internet connection and make sure the device is online.'); }
+    catch { this.reject(channel, pending.sequence, 'Command delivery could not be confirmed. Check the reported device state, your internet connection and whether the device is online before retrying.'); }
     finally {
       this.flights.delete(channel);
       // Serialize requests per channel and coalesce rapid taps to the newest target.

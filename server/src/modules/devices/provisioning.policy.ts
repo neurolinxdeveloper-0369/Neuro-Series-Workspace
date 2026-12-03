@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import type { ProvisionDeviceDTO } from './device.types.js';
+import { getDeviceModel } from '../../config/device-models.js';
 
 type ProvisioningCode = 'INVALID_PROVISIONING_INPUT' | 'LOCATION_NOT_FOUND' | 'ROOM_NOT_FOUND' | 'DEVICE_REGISTRATION_CONFLICT' | 'DEVICE_MODEL_CONFLICT' | 'PROVISIONING_BUSY' | 'PROVISIONING_UNAVAILABLE';
 export class ProvisioningError extends Error {
@@ -8,7 +9,6 @@ export class ProvisioningError extends Error {
 const invalid = (message: string): never => { throw new ProvisioningError(message, 400, 'INVALID_PROVISIONING_INPUT'); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const controls = /[\u0000-\u001f\u007f]/;
-const supportedModels = new Set(['TP4', 'TP6', 'TP8', 'TP12', 'SN', 'PN', 'GATE', 'IR1', 'IRP', 'EM1', 'EMS1', 'EM3', 'EMS3', 'SHUB', 'MSEN', 'MTR', 'AQUA', 'HP16', 'HA1', 'CRT', 'CRTT', 'TNK', 'TNKP', 'HUB', 'SHA', 'LTCL', 'LTRGB', 'LTC3', 'CONS', 'CUST']);
 function id(value: unknown, label: string): string {
   if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) return invalid(`${label} ID is invalid.`);
   return value.toLowerCase();
@@ -21,7 +21,7 @@ export function validateProvisioningInput(value: unknown): ProvisionDeviceDTO {
   if (Object.keys(body).some(key => !allowed.includes(key))) return invalid('Provide only supported device setup details.');
   const homeId = id(body.homeId, 'Location');
   const roomId = body.roomId == null ? null : id(body.roomId, 'Room');
-  if (typeof body.modelCode !== 'string' || body.modelCode.length > 30 || controls.test(body.modelCode) || !supportedModels.has(body.modelCode.trim().toUpperCase())) return invalid('Choose a supported device model.');
+  if (typeof body.modelCode !== 'string' || body.modelCode.length > 30 || controls.test(body.modelCode) || !getDeviceModel(body.modelCode)) return invalid('Choose a supported device model.');
   const modelCode = body.modelCode.trim().toUpperCase();
   if (typeof body.customName !== 'string' || !body.customName.trim() || body.customName.trim().length > 80 || controls.test(body.customName)) return invalid('Device name must be between 1 and 80 characters without control characters.');
   if (typeof body.wifiSsid !== 'string' || !body.wifiSsid.trim() || Buffer.byteLength(body.wifiSsid, 'utf8') > 32 || body.wifiSsid.includes('\0')) return invalid('Wi-Fi name must be between 1 and 32 bytes.');

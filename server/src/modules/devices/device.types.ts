@@ -31,20 +31,25 @@ export interface DeviceRecord {
   ip_address?: string | null;
   firmware_version?: string | null;
   switches?: Record<string, boolean>;
+  switches_reported_at?: string | null;
+  switch_reported_at?: Record<string, string>;
   switch_configs?: Array<{ index: number; name: string; iconPath?: string }>;
+  display_config?: DeviceDisplayConfig;
   is_online: boolean;
   last_seen_at?: string | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface SwitchDisplayConfig {
+export interface DeviceDisplayConfig {
   color_on: string;
   color_off: string;
   brightness: number;
 }
-
-export type SwitchDisplayConfigPatch = Partial<SwitchDisplayConfig>;
+export type DeviceDisplayConfigPatch = Partial<DeviceDisplayConfig>;
+/** Compatibility metadata. Appearance now applies to the entire device. */
+export type SwitchDisplayConfig = DeviceDisplayConfig;
+export type SwitchDisplayConfigPatch = DeviceDisplayConfigPatch;
 
 export interface DeviceEndpointRecord {
   id: string;

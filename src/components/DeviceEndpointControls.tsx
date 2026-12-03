@@ -1,92 +1,80 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { getControllableRelayChannels, getRelayControl } from '../../server/src/config/device-models';
 import { deviceApi, type Device } from '../services/device';
+import { authStorage } from '../services/auth';
+import { isDeviceOnline } from '../utils/deviceFreshness';
+
+type Pending = { channel: number; target: boolean; requestedAt: number; baseline: number; expiresAt: number; sequence: number };
 
 export function DeviceEndpointControls({ device, online }: { device: Device; online: boolean }) {
-  const [pending, setPending] = useState<{ channel: number; target: boolean; expiresAt: number } | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   const [confirm, setConfirm] = useState<{ channel: number; name: string; target: boolean } | null>(null);
   const [message, setMessage] = useState('');
-  const endpoints = device?.endpoints ?? [];
+  const mounted = useRef(true);
+  const session = useRef(authStorage.getSessionIdentity()).current;
+  const latest = useRef({ device, online }); latest.current = { device, online };
+  const active = useRef<Pending | null>(null);
+  const sequence = useRef(0);
+  const endpoints = Array.isArray(device.endpoints) ? device.endpoints.filter(endpoint => endpoint && typeof endpoint.id === 'string') : [];
+  const controls = getControllableRelayChannels(device.model_code, endpoints);
+  const available = online && isDeviceOnline(device);
+  const canControl = device.can_control !== false;
+  const current = () => mounted.current && authStorage.isCurrentSession(session) && latest.current.device.id === device.id;
+  const canSend = (channel: number) => current() && latest.current.online && isDeviceOnline(latest.current.device) && latest.current.device.can_control !== false && navigator.onLine !== false && !!getRelayControl(latest.current.device.model_code, channel, latest.current.device.endpoints);
 
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; active.current = null; }; }, []);
   useEffect(() => {
-    if (!pending) return;
-    if (device.switches?.[String(pending.channel)] === pending.target) {
-      const timer = setTimeout(() => setPending(current => current === pending ? null : current), 0);
-      return () => clearTimeout(timer);
+    active.current = null; setPending(null); setConfirm(null); setMessage('');
+  }, [device.id]);
+  useEffect(() => {
+    if (available && canControl) return;
+    active.current = null; setPending(null); setConfirm(null);
+  }, [available, canControl]);
+  useEffect(() => {
+    if (active.current && !getRelayControl(device.model_code, active.current.channel, device.endpoints)) { active.current = null; setPending(null); setConfirm(null); }
+  }, [device.endpoints, device.model_code]);
+  useEffect(() => {
+    if (!pending || active.current !== pending) return;
+    const stamp = Date.parse(device.switch_reported_at?.[String(pending.channel)] || '');
+    const fresh = Number.isFinite(stamp) && stamp > pending.baseline && stamp >= pending.requestedAt && stamp <= Date.now() + 5000 && Date.now() - stamp <= 12000;
+    if (fresh && device.switches?.[String(pending.channel)] === pending.target) {
+      active.current = null; setPending(null); setMessage('A matching relay state was reported by the device.'); return;
     }
     const timer = setTimeout(() => {
-      setPending(null);
-      setMessage('The device has not confirmed this change. Check the equipment before retrying.');
+      if (!current() || active.current !== pending) return;
+      active.current = null; setPending(null); setMessage('No fresh device confirmation within 3 seconds. Check the equipment and its connection before retrying.');
     }, Math.max(0, pending.expiresAt - Date.now()));
     return () => clearTimeout(timer);
-  }, [pending, device.switches]);
-
-  const awaiting = pending && device.switches?.[String(pending.channel)] !== pending.target;
+  }, [pending, device.switches, device.switch_reported_at]);
 
   async function send(channel: number, target: boolean) {
-    if (!online || awaiting) return;
-    setConfirm(null);
-    setMessage('');
-    setPending({ channel, target, expiresAt: Date.now() + 15000 });
+    if (active.current || !canSend(channel)) return;
+    const request: Pending = { channel, target, requestedAt: Date.now(), baseline: Date.parse(device.switch_reported_at?.[String(channel)] || '') || -Infinity, expiresAt: Date.now() + 3000, sequence: ++sequence.current };
+    active.current = request; setPending(request); setConfirm(null); setMessage('');
     try {
-      await deviceApi.controlSwitch(device.device_id || device.id, channel, target ? 'on' : 'off');
+      const result = await deviceApi.controlSwitch(device.device_id || device.id, channel, target ? 'on' : 'off');
+      if (!current() || active.current !== request) return;
+      if (!result.success) throw new Error('Not accepted');
+      setMessage('Broker accepted the command. Waiting for a fresh device report.');
     } catch {
-      setPending(null);
-      setMessage('The command could not be sent. Check your connection and try again.');
+      if (!current() || active.current !== request) return;
+      active.current = null; setPending(null); setMessage('Command delivery could not be confirmed. Check the equipment before trying again.');
     }
   }
 
-  return (
-    <section className="space-y-4 rounded-3xl bg-white p-4 text-slate-900 shadow-sm sm:p-6">
-      <div>
-        <h2 className="text-lg font-bold">Controls and readings</h2>
-        <p className="mt-1 text-sm text-slate-600">{online ? 'Values update when the device reports them.' : 'Device offline. Any readings shown are the last reported values.'}</p>
-      </div>
-      {endpoints.length === 0 && <p className="text-sm text-slate-600">No controls or sensors have been registered for this device.</p>}
-      <ul className="divide-y divide-slate-200">
-        {endpoints.map(endpoint => {
-          const channel = endpoint.endpoint_index;
-          const state = device.switches?.[String(channel)];
-          const reading = endpoint.state?.reading;
-          const reportedAt = reading?.reportedAt ? new Date(reading.reportedAt) : null;
-          const switchText = state === undefined ? 'State unknown' : state ? 'On' : 'Off';
-          return (
-            <li key={endpoint.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
-              <div>
-                <p className="font-semibold">{endpoint.name}</p>
-                <p className="text-sm text-slate-600">
-                  {endpoint.endpoint_type === 'RELAY' ? switchText : reading
-                    ? (typeof reading.value === 'boolean' ? (reading.value ? 'Active' : 'Inactive') : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(reading.value)) + (reading.unit ? ' ' + reading.unit : '')
-                    : 'No reading yet'}
-                </p>
-                {reportedAt && Number.isFinite(reportedAt.valueOf()) && <time className="text-xs text-slate-500" dateTime={reportedAt.toISOString()}>{reportedAt.toLocaleString()}</time>}
-              </div>
-              {endpoint.endpoint_type === 'RELAY' && (
-                <div className="flex gap-2">
-                  {[true, false].map(target => (
-                    <button key={String(target)} type="button" aria-label={endpoint.name + (target ? ' on' : ' off')}
-                      disabled={!online || !!awaiting || state === target}
-                      className="min-h-11 rounded-xl border border-slate-300 px-4 text-sm font-semibold disabled:opacity-50"
-                      onClick={() => setConfirm({ channel, name: endpoint.name, target })}>
-                      {target ? 'On' : 'Off'}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {confirm && (
-        <div className="rounded-xl bg-slate-100 p-3">
-          <p className="text-sm">Turn {confirm.name} {confirm.target ? 'on' : 'off'}?</p>
-          <div className="mt-2 flex gap-2">
-            <button type="button" className="min-h-11 px-3 font-semibold" onClick={() => setConfirm(null)}>Cancel</button>
-            <button type="button" disabled={!online} className="min-h-11 rounded-xl bg-sky-700 px-3 font-semibold text-white" onClick={() => void send(confirm.channel, confirm.target)}>Confirm</button>
-          </div>
-        </div>
-      )}
-      {awaiting && <p role="status" className="text-sm text-slate-700">Waiting for device confirmation?</p>}
-      {message && <p role="alert" className="text-sm text-rose-800">{message}</p>}
-    </section>
-  );
+  return <section className="space-y-4 rounded-3xl bg-white p-4 text-slate-900 shadow-sm sm:p-6">
+    <div><h2 className="text-lg font-bold">Controls and readings</h2><p className="mt-1 text-sm text-slate-600">{available ? 'Values update when the device reports them.' : 'Device offline. Any readings shown are the last reported values.'}</p>{!canControl && <p className="mt-2 text-sm text-slate-600">View-only access. Device controls are unavailable.</p>}{!controls.length && endpoints.some(endpoint => endpoint.endpoint_type === 'RELAY') && <p className="mt-2 text-sm text-slate-600">This model has no supported switch command for its registered endpoints.</p>}</div>
+    {!endpoints.length && <p className="text-sm text-slate-600">No controls or sensors have been registered for this device.</p>}
+    <ul className="divide-y divide-slate-200">{endpoints.map(endpoint => {
+      const control = controls.find(item => item.endpointIndex === endpoint.endpoint_index);
+      const state = control ? device.switches?.[String(control.channel)] : undefined;
+      const reading = endpoint.state?.reading;
+      const validReading = reading && (typeof reading.value === 'boolean' || typeof reading.value === 'number' && Number.isFinite(reading.value));
+      const reportedAt = typeof reading?.reportedAt === 'string' ? new Date(reading.reportedAt) : null;
+      return <li key={endpoint.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3"><div><p className="font-semibold">{endpoint.name || 'Registered endpoint'}</p><p className="text-sm text-slate-600">{endpoint.endpoint_type === 'RELAY' ? typeof state === 'boolean' ? `Last reported ${state ? 'On' : 'Off'}` : 'State unknown' : validReading ? (typeof reading.value === 'boolean' ? reading.value ? 'Active' : 'Inactive' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(reading.value)) + (typeof reading.unit === 'string' && reading.unit ? ' ' + reading.unit : '') : 'No reading yet'}</p>{reportedAt && Number.isFinite(reportedAt.valueOf()) && reportedAt.valueOf() <= Date.now() + 5000 && <time className="text-xs text-slate-500" dateTime={reportedAt.toISOString()}>{reportedAt.toLocaleString()}</time>}</div>{control && canControl && <div className="flex gap-2">{[true, false].map(target => <button key={String(target)} type="button" aria-label={endpoint.name + (target ? ' on' : ' off')} disabled={!available || !!pending || state === target} className="min-h-11 rounded-xl border border-slate-300 px-4 text-sm font-semibold disabled:opacity-50" onClick={() => { if (canSend(control.channel) && !active.current) setConfirm({ channel: control.channel, name: endpoint.name, target }); }}>{target ? 'On' : 'Off'}</button>)}</div>}</li>;
+    })}</ul>
+    {confirm && canControl && <div className="rounded-xl bg-slate-100 p-3"><p className="text-sm">Request {confirm.name} {confirm.target ? 'on' : 'off'}?</p><div className="mt-2 flex gap-2"><button type="button" className="min-h-11 px-3 font-semibold" onClick={() => setConfirm(null)}>Cancel</button><button type="button" disabled={!available || !!pending || !getRelayControl(device.model_code, confirm.channel, endpoints)} className="min-h-11 rounded-xl bg-sky-700 px-3 font-semibold text-white disabled:opacity-50" onClick={() => void send(confirm.channel, confirm.target)}>Confirm</button></div></div>}
+    {pending && <p role="status" className="text-sm text-slate-700">Requested {pending.target ? 'ON' : 'OFF'} on channel {pending.channel}. Waiting for a fresh device report.</p>}
+    {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
+  </section>;
 }

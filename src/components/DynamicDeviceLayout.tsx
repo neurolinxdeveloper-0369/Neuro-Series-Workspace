@@ -1,5 +1,7 @@
 import { ApplianceIcon } from './ApplianceIcon';
 import { SwitchCommandState } from '../../server/src/utils/switch-command-state';
+import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels } from '../../server/src/config/device-models';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
 import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
 import { useState, useRef, useEffect } from 'react';
@@ -46,68 +48,7 @@ export interface ResolvedDeviceMeta {
 }
 
 // Model lookup table based on official hardware catalog
-export const MODEL_REGISTRY: Record<string, {
-  name: string;
-  category: string;
-  layoutType: ResolvedDeviceMeta['layoutType'];
-  switchCount?: number;
-  isThreePhase?: boolean;
-  hasSwitch?: boolean;
-}> = {
-  // Gate Controller
-  'GATE': { name: 'Smart Gate Controller', category: 'Smart Switches', layoutType: 'gate_controller', switchCount: 1 },
-
-  // Touch Panels & Switches
-  'TP4': { name: '4 Gang Touch Panel', category: 'Smart Switches', layoutType: 'touch_panel', switchCount: 4 },
-  'TP6': { name: '6 Gang Touch Panel', category: 'Smart Switches', layoutType: 'touch_panel', switchCount: 6 },
-  'TP8': { name: '8 Gang Touch Panel', category: 'Smart Switches', layoutType: 'touch_panel', switchCount: 8 },
-  'TP12': { name: '12 Gang Touch Panel', category: 'Smart Switches', layoutType: 'touch_panel', switchCount: 12 },
-  'SN': { name: 'Socket Node', category: 'Touch switches', layoutType: 'touch_panel', switchCount: 1 },
-  'PN': { name: 'Plain Node', category: 'Touch switches', layoutType: 'touch_panel', switchCount: 2 },
-
-  // Energy Meters
-  'EM1': { name: 'Single Phase Energy Meter', category: 'Energy Meters', layoutType: 'energy_meter', isThreePhase: false, hasSwitch: false },
-  'EMS1': { name: '1 Switch Single Phase Energy Meter', category: 'Energy Meters', layoutType: 'energy_meter', isThreePhase: false, hasSwitch: true },
-  'EM3': { name: 'Three Phase Energy Meter', category: 'Energy Meters', layoutType: 'energy_meter', isThreePhase: true, hasSwitch: false },
-  'EMS3': { name: 'Three Phase Energy Meter with 1 Switch', category: 'Energy Meters', layoutType: 'energy_meter', isThreePhase: true, hasSwitch: true },
-
-  // Water Tank
-  'TNK': { name: 'Smart Tank Control (Basic)', category: 'Smart Water Tank', layoutType: 'water_tank' },
-  'TNKP': { name: 'Smart Tank Control Pro', category: 'Smart Water Tank', layoutType: 'water_tank' },
-
-  // IR Blasters
-  'IR1': { name: 'Smart IR Blaster', category: 'IR Blasters', layoutType: 'ir_blaster' },
-  'IRP': { name: 'IR Blaster Plus', category: 'IR Blasters', layoutType: 'ir_blaster' },
-
-  // Sensors
-  'SHUB': { name: 'Sensor Hub (Temperature & Humidity)', category: 'Sensors', layoutType: 'sensor' },
-  'MSEN': { name: 'Motion Sensor', category: 'Sensors', layoutType: 'sensor' },
-
-  // Industry & Agriculture
-  'MTR': { name: 'Motor Controller', category: 'Industry & Agriculture', layoutType: 'motor_agri' },
-  'AQUA': { name: 'Aqua Smart Controller', category: 'Industry & Agriculture', layoutType: 'motor_agri' },
-
-  // Heavy Duty Plugs
-  'HP16': { name: 'Smart Heavy Plug (16A)', category: 'Heavy Duty Plugs', layoutType: 'heavy_plug' },
-  'HA1': { name: 'Hi Amp 1 Load (30A)', category: 'Heavy Duty Plugs', layoutType: 'heavy_plug' },
-
-  // Curtains
-  'CRT': { name: 'Curtain Driver', category: 'Curtains', layoutType: 'curtain' },
-  'CRTT': { name: 'Touch Curtain Driver', category: 'Curtains', layoutType: 'curtain' },
-
-  // Lighting
-  'LTCL': { name: 'Ceiling Lights', category: 'Lighting', layoutType: 'lighting' },
-  'LTRGB': { name: 'RGB Lights', category: 'Lighting', layoutType: 'lighting' },
-  'LTC3': { name: 'Tri-color Theme Lights', category: 'Lighting', layoutType: 'lighting' },
-
-  // Hubs / Connectivity
-  'HUB': { name: 'Smart Hub Gateway', category: 'Hubs / Connectivity', layoutType: 'hub' },
-  'SHA': { name: 'Smart Home Adapter', category: 'Hubs / Connectivity', layoutType: 'hub' },
-
-  // Others
-  'CONS': { name: 'Home Console', category: 'Others', layoutType: 'console' },
-  'CUST': { name: 'Custom IoT Controller', category: 'Others', layoutType: 'console' },
-};
+export const MODEL_REGISTRY = DEVICE_MODELS;
 
 /**
  * SSID Layout Resolver
@@ -115,7 +56,7 @@ export const MODEL_REGISTRY: Record<string, {
  * extracts the model notation, and resolves the layout configuration.
  */
 export function resolveDeviceFromSsid(rawInput: string): ResolvedDeviceMeta {
-  let clean = (rawInput || '').trim();
+  let clean = typeof rawInput === 'string' ? rawInput.trim() : '';
 
   // Handle standard Wi-Fi QR code format: WIFI:S:NEURO-TP8-BC88;T:WPA;P:password;;
   if (clean.toUpperCase().startsWith('WIFI:')) {
@@ -127,9 +68,10 @@ export function resolveDeviceFromSsid(rawInput: string): ResolvedDeviceMeta {
   if (clean.startsWith('{') && clean.endsWith('}')) {
     try {
       const parsed = JSON.parse(clean);
-      if (parsed.ssid) clean = parsed.ssid;
-      else if (parsed.modelCode) clean = `NEURO-${parsed.modelCode}-${parsed.mac4 || 'BC88'}`;
-      else if (parsed.device_id) clean = parsed.device_id;
+      if (typeof parsed?.ssid === 'string') clean = parsed.ssid.trim();
+      else if (typeof parsed?.modelCode === 'string') clean = `NEURO-${parsed.modelCode}-${typeof parsed.mac4 === 'string' ? parsed.mac4 : ''}`;
+      else if (typeof parsed?.device_id === 'string') clean = parsed.device_id.trim();
+      else clean = '';
     } catch {
       // ignore
     }
@@ -138,15 +80,15 @@ export function resolveDeviceFromSsid(rawInput: string): ResolvedDeviceMeta {
   // Handle URL format: https://neurolinx.in/device?ssid=NEURO-TP8-BC88 or ?device_id=NEURO-TP8-BC88
   if (clean.includes('ssid=')) {
     const match = clean.match(/ssid=([^&]+)/i);
-    if (match) clean = decodeURIComponent(match[1]);
+    if (match) { try { clean = decodeURIComponent(match[1]); } catch { clean = ''; } }
   } else if (clean.includes('device_id=')) {
     const match = clean.match(/device_id=([^&]+)/i);
-    if (match) clean = decodeURIComponent(match[1]);
+    if (match) { try { clean = decodeURIComponent(match[1]); } catch { clean = ''; } }
   }
 
   // Pattern 1: NEURO-[MODEL]-[MAC4] or NEURO_[MODEL]_[MAC4] (with or without BLE)
-  let modelCode = 'TP8';
-  let mac4 = 'BC88';
+  let modelCode = '';
+  let mac4 = '';
 
   const neuroMatch = clean.match(/NEURO[-_](?:BLE[-_])?([A-Za-z0-9]+)[-_]([A-Fa-f0-9]{4})/i);
   if (neuroMatch) {
@@ -160,16 +102,12 @@ export function resolveDeviceFromSsid(rawInput: string): ResolvedDeviceMeta {
       mac4 = shortMatch[2].toUpperCase();
     } else {
       // Pattern 3: direct model match in text
-      for (const code of Object.keys(MODEL_REGISTRY)) {
-        if (clean.toUpperCase().includes(code)) {
-          modelCode = code;
-          break;
-        }
-      }
+      if (getDeviceModel(clean)) modelCode = clean.trim().toUpperCase();
     }
   }
 
-  const registered = MODEL_REGISTRY[modelCode];
+  const registered = getDeviceModel(modelCode);
+  if (!registered) return { modelCode: modelCode || 'UNKNOWN', mac4, name: 'Unsupported device', category: 'Others', layoutType: 'console', switchCount: 0 };
 
   return {
     modelCode,
@@ -196,6 +134,9 @@ interface TouchPanelProps {
   switchConfigs?: Array<{ index: number; name: string; iconPath?: string }>;
   isOnline?: boolean;
   lastSeenAt?: string;
+  switchReportedAt?: Record<string, string>;
+  canControl?: boolean;
+  allowedChannels?: readonly number[];
 }
 
 export interface SwitchItemConfig {
@@ -210,14 +151,19 @@ export const TouchPanelLayout = ({
   modelCode, 
   deviceName: _deviceName,
   lastSeenAt,
+  switchReportedAt,
   deviceId, 
   configDeviceId,
   initialSwitches,
   switchConfigs,
-  isOnline = true
+  isOnline = true,
+  canControl = true,
+  allowedChannels = []
 }: TouchPanelProps) => {
   const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
   const cacheAccount = authStorage.getUser()?.id;
+  const access = useRef({ isOnline, canControl, allowedChannels, deviceId, lastSeenAt });
+  access.current = { isOnline, canControl, allowedChannels, deviceId, lastSeenAt };
   // Initialize default switch names strictly as "Switch 1", "Switch 2", "Switch 3"...
   const [switches, setSwitches] = useState<SwitchItemConfig[]>(() => {
     // 1. Check switchConfigs prop from server (PostgreSQL)
@@ -285,7 +231,7 @@ export const TouchPanelLayout = ({
     const initial = Object.fromEntries(switches.map((sw, index) => [String(index + 1), initialSwitches?.[String(index + 1)] ?? sw.state]));
     const controller = new SwitchCommandState(initial, {
       send: async (channel, target) => {
-        if (!deviceId) throw new Error('Device unavailable');
+        if (!deviceId || getDeviceModel(modelCode)?.layoutType !== 'touch_panel' || !authStorage.isCurrentSession(sessionIdentity) || access.current.deviceId !== deviceId || !isDeviceOnline({ is_online: access.current.isOnline, last_seen_at: access.current.lastSeenAt }) || !access.current.canControl || !access.current.allowedChannels.includes(channel) || navigator.onLine === false) throw new Error('Device control unavailable');
         const result = await deviceApi.controlSwitch(deviceId, channel, target ? 'on' : 'off');
         if (!result.success) throw new Error('Command rejected');
       },
@@ -303,15 +249,16 @@ export const TouchPanelLayout = ({
   }, [deviceId, switchCount]);
 
   useEffect(() => {
-    const stamp = lastSeenAt ? Date.parse(lastSeenAt) : NaN;
     for (const [channel, state] of Object.entries(initialSwitches ?? {})) {
+      const stamp = Date.parse(switchReportedAt?.[channel] || '');
+      if (!Number.isFinite(stamp) || stamp > Date.now() + 5000) continue;
       if (typeof state === 'boolean') commandState.current?.observe(Number(channel), state, Number.isFinite(stamp) ? stamp : undefined);
     }
-  }, [initialSwitches, lastSeenAt]);
+  }, [initialSwitches, switchReportedAt]);
 
   useEffect(() => {
-    if (!isOnline) commandState.current?.cancel('Device is offline. Reconnect it before trying again.');
-  }, [isOnline]);
+    if (!isOnline || !canControl) commandState.current?.cancel('Device controls are unavailable. Check its connection and your access.');
+  }, [isOnline, canControl]);
 
   useEffect(() => {
     if (!deviceId) return;
@@ -323,14 +270,16 @@ export const TouchPanelLayout = ({
           return config ? { ...sw, name: config.name || sw.name, iconPath: config.iconPath ?? sw.iconPath } : sw;
         }));
       }
-      const stamp = state.last_seen_at ? Date.parse(state.last_seen_at) : NaN;
       const switches = state.switches || state.payload || (typeof state.state === 'object' ? state.state : null);
       if (switches && typeof switches === 'object') {
         for (const [channel, value] of Object.entries(switches)) {
+          const stamp = Date.parse(state.switch_reported_at?.[channel] || '');
+          if (!Number.isFinite(stamp) || stamp > Date.now() + 5000 || Date.now() - stamp > 12000) continue;
           if (typeof value === 'boolean') commandState.current?.observe(Number(channel), value, Number.isFinite(stamp) ? stamp : undefined);
         }
       } else if (state.channel !== undefined && typeof state.state === 'boolean') {
-        commandState.current?.observe(Number(state.channel), state.state, Number.isFinite(stamp) ? stamp : undefined);
+        const stamp = Date.parse(state.switch_reported_at?.[String(state.channel)] || '');
+        if (Number.isFinite(stamp) && stamp <= Date.now() + 5000 && Date.now() - stamp <= 12000) commandState.current?.observe(Number(state.channel), state.state, stamp);
       }
     });
   }, [deviceId]);
@@ -363,7 +312,7 @@ export const TouchPanelLayout = ({
   };
 
   const requestSwitch = (index: number, target?: boolean) => {
-    if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    if (!authStorage.isCurrentSession(sessionIdentity) || getDeviceModel(modelCode)?.layoutType !== 'touch_panel' || !access.current.canControl || !Number.isInteger(index) || index < 0 || index >= switchCount || !access.current.allowedChannels.includes(index + 1)) return;
     const channel = index + 1;
     if (!isOnline || !navigator.onLine) {
       setSwitchErrors(previous => ({ ...previous, [channel]: !navigator.onLine ? 'No internet connection. Reconnect and try again.' : 'Device is offline. Reconnect it before trying again.' }));
@@ -378,10 +327,10 @@ export const TouchPanelLayout = ({
 
   // Long-press start
   const handleTouchStart = (index: number) => {
-    if (!isOnline) return;
+    if (!isOnline || !canControl || !allowedChannels.includes(index + 1)) return;
     isLongPressRef.current = false;
     pressTimerRef.current = setTimeout(() => {
-      if (!authStorage.isCurrentSession(sessionIdentity)) return;
+      if (!authStorage.isCurrentSession(sessionIdentity) || !access.current.canControl || !access.current.isOnline) return;
       isLongPressRef.current = true;
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try { navigator.vibrate(50); } catch {}
@@ -399,7 +348,7 @@ export const TouchPanelLayout = ({
   };
 
   const handleClick = (index: number) => {
-    if (!isOnline) return;
+    if (!isOnline || !canControl) return;
     if (isLongPressRef.current) {
       isLongPressRef.current = false;
       return;
@@ -409,6 +358,7 @@ export const TouchPanelLayout = ({
 
   // Open customization modal
   const openCustomizeModal = (index: number) => {
+    if (!canControl || !allowedChannels.includes(index + 1)) return;
     const sw = switches[index];
     if (!sw) return;
     setEditingIndex(index);
@@ -417,6 +367,8 @@ export const TouchPanelLayout = ({
     setIconSearch('');
     setConflictNotice(null);
   };
+
+  useEffect(() => { if (!canControl) setEditingIndex(null); }, [canControl]);
 
   // Smart naming conflict resolver
   // If "Light" exists on Switch 1, auto-names next to "Light 2", or "Switch 2 - Light"
@@ -460,7 +412,7 @@ export const TouchPanelLayout = ({
   };
 
   const handleSaveCustomization = async () => {
-    if (editingIndex === null || !authStorage.isCurrentSession(sessionIdentity)) return;
+    if (editingIndex === null || !authStorage.isCurrentSession(sessionIdentity) || !access.current.canControl) return;
     const finalName = draftName.trim() || `Switch ${editingIndex + 1}`;
     
     const updated = switches.map((sw, idx) => {
@@ -655,10 +607,10 @@ export const TouchPanelLayout = ({
           </div>
 
           <SwitchDisplayConfigEditor
-            key={`${configDeviceId || deviceId}:${editingIndex + 1}`}
+            key={`${sessionIdentity}:${configDeviceId || deviceId}`}
             deviceId={configDeviceId || deviceId}
-            channel={editingIndex + 1}
             online={isOnline}
+            canControl={canControl}
           />
 
           {/* Switch Name Input Field */}
@@ -857,7 +809,7 @@ export const TouchPanelLayout = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={!isOnline}
+            disabled={!isOnline || !canControl || !allowedChannels.length}
             onClick={allOff}
             className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all ${
               isOnline
@@ -889,7 +841,7 @@ export const TouchPanelLayout = ({
 
               return (
                 <div key={idx} className="flex flex-col items-center gap-1.5 flex-1 max-w-[88px] sm:max-w-[100px]">
-                  <div
+                  <button type="button" disabled={!isOnline || !canControl || !allowedChannels.includes(idx + 1)} aria-label={`Request ${sw.name || `Switch ${idx + 1}`} ${isOn ? 'off' : 'on'}`}
                     onTouchStart={() => handleTouchStart(idx)}
                     onTouchEnd={handleTouchEnd}
                     onTouchCancel={handleTouchEnd}
@@ -898,17 +850,17 @@ export const TouchPanelLayout = ({
                     onMouseLeave={handleTouchEnd}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      if (isOnline) openCustomizeModal(idx);
+                      if (isOnline && canControl) openCustomizeModal(idx);
                     }}
                     onClick={() => handleClick(idx)}
                     className={`group relative rounded-full aspect-square w-[80px] h-[80px] sm:w-24 sm:h-24 flex items-center justify-center select-none transition-all duration-300 ease-out ${
-                      !isOnline
+                      !isOnline || !canControl || !allowedChannels.includes(idx + 1)
                         ? 'cursor-not-allowed pointer-events-none bg-[#7babc0] border-2 border-slate-300'
                         : isOn
                           ? 'cursor-pointer active:scale-95 bg-[#168db7] border-2 border-white ring-4 ring-sky-400 shadow-md shadow-sky-200'
                           : 'cursor-pointer active:scale-95 bg-gradient-to-br from-[#baddec] to-[#8bbbd0] hover:to-[#7eafc4] border-2 border-[#c9e4f0] shadow-sm'
                     }`}
-                    title={!isOnline ? 'Device is offline - switch disabled' : `${sw.name || `Switch ${idx + 1}`} • Tap to toggle, Long-press to edit`}
+                    title={!canControl ? 'View-only access' : !allowedChannels.includes(idx + 1) ? 'Switch endpoint is unavailable' : !isOnline ? 'Device is offline - switch disabled' : `${sw.name || `Switch ${idx + 1}`} • Tap to request a change, Long-press to edit`}
                   >
                     {/* Luminous Inner Glow Aura when ON */}
                     {isOn && isOnline && (
@@ -919,7 +871,7 @@ export const TouchPanelLayout = ({
                     <div className="relative z-10 w-[88%] h-[88%] flex items-center justify-center">
                       {renderApplianceIcon(sw, idx, isOn && isOnline)}
                     </div>
-                  </div>
+                  </button>
 
                   {/* Switch name below the circular button */}
                   <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center truncate max-w-[85px] px-0.5 select-none leading-tight">
@@ -937,12 +889,13 @@ export const TouchPanelLayout = ({
       <div className="mt-6 mb-4 rounded-2xl border border-sky-100/70 bg-white/45 px-3 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 font-sans">
         <span className="flex items-center gap-1.5 text-slate-600">
           <Info className="w-3.5 h-3.5 text-[#0284c7]" />
-          <span>Tap circle to toggle &bull; Long-press to customize</span>
+          <span>Tap circle to request a change &bull; Long-press to customize</span>
         </span>
         <span className="whitespace-nowrap font-mono font-bold text-[#0284c7]">
           {switches.filter(s => s.state).length} / {switchCount} ON
         </span>
       </div>
+      <p className="mt-2 text-center text-[10px] leading-relaxed text-slate-500">Shown states may include pending requests. Each change waits up to 3 seconds for a fresh device report.</p>
     </div>
   );
 };
@@ -959,6 +912,9 @@ interface EnergyMeterProps {
   isOnline?: boolean;
   device?: any;
   initialSwitches?: Record<string, boolean>;
+  canControl?: boolean;
+  relayAllowed?: boolean;
+  canResetEnergy?: boolean;
 }
 
 export const EnergyMeterLayout = ({ 
@@ -969,8 +925,20 @@ export const EnergyMeterLayout = ({
   deviceId,
   isOnline = true,
   device,
-  initialSwitches
+  initialSwitches,
+  canControl = true,
+  relayAllowed = false,
+  canResetEnergy = false
 }: EnergyMeterProps) => {
+  const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
+  const mounted = useRef(true);
+  const access = useRef({ deviceId, isOnline, canControl, relayAllowed, canResetEnergy });
+  access.current = { deviceId, isOnline, canControl, relayAllowed, canResetEnergy };
+  const isCurrent = () => mounted.current && authStorage.isCurrentSession(sessionIdentity) && access.current.deviceId === deviceId;
+  const resetBusy = useRef(false);
+  const relayRequest = useRef<{ target: boolean; at: number; baseline: number } | null>(null);
+  const [requestedRelay, setRequestedRelay] = useState<boolean | null>(null);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; relayRequest.current = null; }; }, []);
   // Missing telemetry remains unknown until the meter reports it.
   const [voltage, setVoltage] = useState<number>(Number(device?.voltage ?? Number.NaN));
   const [current, setCurrent] = useState<number>(Number(device?.current ?? Number.NaN));
@@ -998,6 +966,7 @@ export const EnergyMeterLayout = ({
   const [showResetModal, setShowResetModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isControllingRelay, setIsControllingRelay] = useState(false);
+  useEffect(() => { if (!canControl || !isOnline || !canResetEnergy) setShowResetModal(false); }, [canControl, isOnline, canResetEnergy]);
 
   // Sync state when device prop updates
   useEffect(() => {
@@ -1011,8 +980,8 @@ export const EnergyMeterLayout = ({
     if (device.frequency !== undefined) setFrequency(Number(device.frequency ?? Number.NaN));
     if (device.energy_kwh !== undefined) setEnergyKwh(Number(device.energy_kwh ?? Number.NaN));
     if (device.energy_wh !== undefined) setEnergyWh(Number(device.energy_wh ?? Number.NaN));
-    if (device.relay !== undefined) setRelayOn(Boolean(device.relay));
-    else if (device.switches?.['1'] !== undefined) setRelayOn(Boolean(device.switches['1']));
+    if (typeof device.relay === 'boolean') setRelayOn(device.relay);
+    else if (typeof device.switches?.['1'] === 'boolean') setRelayOn(device.switches['1']);
     if (device.rssi !== undefined) setRssi(Number(device.rssi ?? Number.NaN));
     if (device.trip_reason !== undefined) setTripReason(String(device.trip_reason));
     if (device.alerts) setAlerts(device.alerts);
@@ -1020,44 +989,60 @@ export const EnergyMeterLayout = ({
 
   const reading = (value: number, digits: number) => Number.isFinite(value) ? value.toFixed(digits) : '?';
 
-  // Relay toggle handler (Capacitive single-switch provisional control)
-  const handleToggleRelay = async () => {
-    if (!isOnline || !deviceId || isControllingRelay) return;
-    const next = !relayOn;
-    setIsControllingRelay(true);
-    setRelayOn(next); // optimistic update
+  useEffect(() => {
+    const request = relayRequest.current;
+    if (!request) return;
+    if (!isOnline || !canControl || !relayAllowed) { relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); return; }
+    const stamp = Date.parse(device?.switch_reported_at?.['1'] || '');
+    const reported = typeof device?.relay === 'boolean' ? device.relay : device?.switches?.['1'] ?? initialSwitches?.['1'];
+    if (reported === request.target && Number.isFinite(stamp) && stamp > request.baseline && stamp >= request.at && stamp <= Date.now() + 5000 && Date.now() - stamp <= 12000) {
+      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage('A matching relay state was reported by the device.'); return;
+    }
+    const timer = setTimeout(() => {
+      if (!isCurrent() || relayRequest.current !== request) return;
+      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage('Relay command not confirmed within 3 seconds. Check the meter before trying again.');
+    }, Math.max(0, request.at + 3000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [requestedRelay, device, initialSwitches, isOnline, canControl, relayAllowed]);
 
+  // Keep the reported physical state separate from a requested target.
+  const handleToggleRelay = async () => {
+    if (!isCurrent() || !getDeviceModel(modelCode)?.hasSwitch || !hasRelayReading || !access.current.isOnline || !access.current.canControl || !access.current.relayAllowed || !deviceId || relayRequest.current || navigator.onLine === false) return;
+    const next = !relayOn;
+    const request = { target: next, at: Date.now(), baseline: Date.parse(device?.switch_reported_at?.['1'] || '') || -Infinity };
+    relayRequest.current = request; setRequestedRelay(next); setToastMessage(null);
+    setIsControllingRelay(true);
     try {
-      await deviceApi.controlSwitch(deviceId, 1, next ? 'on' : 'off');
-    } catch (err) {
-      console.error('Failed to toggle relay switch:', err);
-      setRelayOn(!next); // revert
-      setToastMessage('Failed to switch relay state. Please check connection.');
-      setTimeout(() => setToastMessage(null), 3000);
-    } finally {
-      setIsControllingRelay(false);
+      const result = await deviceApi.controlSwitch(deviceId, 1, next ? 'on' : 'off');
+      if (!isCurrent() || relayRequest.current !== request) return;
+      if (!result.success) throw new Error('Not accepted');
+      setToastMessage('Broker accepted the relay command. Waiting for a fresh device report.');
+    } catch {
+      if (!isCurrent() || relayRequest.current !== request) return;
+      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false);
+      setToastMessage('Relay delivery could not be confirmed. Check the meter before trying again.');
     }
   };
 
   // Dedicated Hardware Reset Command via MQTT topic devices/${deviceId}/reset_energy
   const handleConfirmReset = async () => {
-    if (!isOnline || !deviceId || isResetting) return;
+    if (!isCurrent() || !getDeviceModel(modelCode)?.energyReset || !access.current.isOnline || !access.current.canControl || !access.current.canResetEnergy || !deviceId || resetBusy.current || navigator.onLine === false) return;
+    resetBusy.current = true;
     setIsResetting(true);
     try {
-      await deviceApi.resetEnergy(deviceId);
+      const result = await deviceApi.resetEnergy(deviceId);
+      if (!isCurrent()) return;
+      if (!result.success) throw new Error('Not accepted');
       setShowResetModal(false);
-      setToastMessage('Reset requested. Waiting for the next meter reading.');
-      setTimeout(() => setToastMessage(null), 3500);
-    } catch (err) {
-      console.error('Failed to reset energy:', err);
-      setToastMessage('Failed to send reset command to hardware.');
-      setTimeout(() => setToastMessage(null), 3000);
+      setToastMessage('Energy reset requested. Waiting for the next meter reading.');
+    } catch {
+      if (isCurrent()) setToastMessage('Reset delivery could not be confirmed. Check the meter reading before trying again.');
     } finally {
-      setIsResetting(false);
+      resetBusy.current = false; if (isCurrent()) setIsResetting(false);
     }
   };
 
-  const hasRelayReading = device?.relay != null || initialSwitches?.['1'] != null;
+  const hasRelayReading = typeof device?.relay === 'boolean' || typeof device?.switches?.['1'] === 'boolean' || typeof initialSwitches?.['1'] === 'boolean';
   const hasAnyAlert = Boolean(
     tripReason ||
     alerts.over_current ||
@@ -1154,7 +1139,7 @@ export const EnergyMeterLayout = ({
             <button
               type="button"
               onClick={() => setShowResetModal(true)}
-              disabled={!isOnline || isResetting}
+              disabled={!isOnline || !canControl || !canResetEnergy || isResetting}
               className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 border border-sky-500/30 hover:border-sky-500/50 shadow-sm transition-all cursor-pointer group disabled:opacity-50"
             >
               <RotateCcw className={`w-3.5 h-3.5 text-sky-700 group-hover:rotate-[-45deg] transition-transform ${isResetting ? 'animate-spin' : ''}`} />
@@ -1185,11 +1170,11 @@ export const EnergyMeterLayout = ({
                       ? 'bg-emerald-500/20 text-emerald-700 border border-emerald-500/40'
                       : 'bg-rose-500/20 text-rose-700 border border-rose-500/40'
                   }`}>
-                    {!hasRelayReading ? 'Unknown' : relayOn ? 'ACTIVE LOAD' : 'CUT OFF'}
+                    {!hasRelayReading ? 'Unknown' : relayOn ? 'REPORTED ON' : 'REPORTED OFF'}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-600 mt-0.5">
-                  Provisional capacitive load control with hardware protection
+                  {requestedRelay !== null ? `Requested ${requestedRelay ? 'ON' : 'OFF'} · awaiting a fresh report` : 'Last reported relay state'}
                 </div>
               </div>
             </div>
@@ -1198,7 +1183,7 @@ export const EnergyMeterLayout = ({
             <button
               type="button"
               onClick={handleToggleRelay}
-              disabled={!isOnline || !hasRelayReading || isControllingRelay}
+              disabled={!isOnline || !canControl || !relayAllowed || !hasRelayReading || isControllingRelay}
               className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-sm disabled:opacity-50 ${
                 relayOn
                   ? 'bg-emerald-700 text-white hover:bg-emerald-800 shadow-[0_0_15px_rgba(16,185,129,0.35)]'
@@ -1399,7 +1384,7 @@ export const EnergyMeterLayout = ({
                 devices/{deviceId || 'EMS1'}/reset_energy
               </div>
               <p className="text-[11px] text-slate-600 mt-1">
-                Both the hardware non-volatile registers and database counters will restart from <strong>0.0000 kWh</strong>.
+                This requests a hardware counter reset. Existing readings stay visible until the meter reports a new value.
               </p>
             </div>
 
@@ -1445,6 +1430,9 @@ interface GateControllerProps {
   deviceId?: string;
   initialSwitches?: Record<string, boolean>;
   isOnline?: boolean;
+  lastSeenAt?: string;
+  switchReportedAt?: Record<string, string>;
+  canControl?: boolean;
 }
 
 export const GateControllerLayout = ({
@@ -1452,129 +1440,81 @@ export const GateControllerLayout = ({
   deviceName = 'Gate Controller',
   deviceId,
   initialSwitches,
-  isOnline = true
+  isOnline = true,
+  lastSeenAt,
+  switchReportedAt,
+  canControl = false
 }: GateControllerProps) => {
   const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
   const cacheAccount = authStorage.getUser()?.id;
   const mounted = useRef(true);
-  const isCurrent = () => mounted.current && authStorage.isCurrentSession(sessionIdentity);
-  const [isOn, setIsOn] = useState<boolean>(() => Boolean(initialSwitches?.['1']));
-  const [isTriggering, setIsTriggering] = useState<boolean>(false);
+  const live = useRef({ deviceId, isOnline, canControl, lastSeenAt, modelCode });
+  live.current = { deviceId, isOnline, canControl, lastSeenAt, modelCode };
+  const isCurrent = () => mounted.current && authStorage.isCurrentSession(sessionIdentity) && live.current.deviceId === deviceId;
+  const initialStamp = Date.parse(switchReportedAt?.['1'] || '');
+  const [isOn, setIsOn] = useState<boolean | undefined>(() => typeof initialSwitches?.['1'] === 'boolean' && Number.isFinite(initialStamp) && initialStamp <= Date.now() + 5000 ? initialSwitches['1'] : undefined);
+  const [isTriggering, setIsTriggering] = useState(false);
   const [pulseError, setPulseError] = useState('');
   const [pulseUnconfirmed, setPulseUnconfirmed] = useState(false);
-  const [triggerMode, setTriggerMode] = useState<'pulse' | 'toggle'>('pulse');
   const [triggerCount, setTriggerCount] = useState<number>(() => {
-    try {
-      const stored = localStorage.getItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`));
-      return stored ? parseInt(stored, 10) || 0 : 0;
-    } catch {
-      return 0;
-    }
+    try { const stored = localStorage.getItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`)); return stored ? parseInt(stored, 10) || 0 : 0; } catch { return 0; }
   });
   const [lastActionTime, setLastActionTime] = useState<string | null>(null);
-  const pulseTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-
-  // Sync state if initialSwitches from server changes
-  useEffect(() => {
-    if (initialSwitches && initialSwitches['1'] !== undefined) {
-      setIsOn(Boolean(initialSwitches['1']));
-      setPulseUnconfirmed(false);
+  const pulseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const request = useRef<{ at: number; baseline: number; sawOn: boolean } | null>(null);
+  const lastReport = useRef(Number.isFinite(initialStamp) ? initialStamp : -Infinity);
+  const acceptReport = (value: unknown, stamp: number) => {
+    if (!isCurrent() || typeof value !== 'boolean' || !Number.isFinite(stamp) || stamp <= lastReport.current || stamp > Date.now() + 5000 || Date.now() - stamp > 12000) return;
+    lastReport.current = stamp; setIsOn(value);
+    const pending = request.current;
+    if (!pending || stamp <= pending.baseline || stamp < pending.at) return;
+    if (value) pending.sawOn = true;
+    if (!value && pending.sawOn) {
+      request.current = null; setIsTriggering(false); setPulseUnconfirmed(false); setPulseError('');
+      if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
     }
-  }, [initialSwitches]);
-
-  // Clean up pulse timer on unmount
+  };
+  useEffect(() => { acceptReport(initialSwitches?.['1'], Date.parse(switchReportedAt?.['1'] || '')); }, [initialSwitches, switchReportedAt]);
   useEffect(() => {
     mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (pulseTimeoutRef.current) {
-        clearTimeout(pulseTimeoutRef.current);
-      }
-    };
+    return () => { mounted.current = false; request.current = null; if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current); };
   }, []);
-
-  // Real-time synchronization when physical hardware publishes telemetry over MQTT/WebSocket
+  useEffect(() => {
+    if (isOnline && canControl) return;
+    request.current = null; setIsTriggering(false);
+    if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
+  }, [isOnline, canControl]);
   useEffect(() => {
     if (!deviceId) return;
-    const unsubscribe = realtimeSocket.subscribe((incomingDeviceId, incomingState) => {
-      if (incomingDeviceId === deviceId && incomingState) {
-        const switchMap = incomingState.switches || incomingState.payload || (typeof incomingState.state === 'object' ? incomingState.state : null);
-        if (switchMap && switchMap['1'] !== undefined) {
-          setIsOn(Boolean(switchMap['1']));
-          setPulseUnconfirmed(false);
-        } else if (incomingState.channel === 1 && incomingState.state !== undefined) {
-          setIsOn(Boolean(incomingState.state));
-          setPulseUnconfirmed(false);
-        }
-      }
+    return realtimeSocket.subscribe((incomingDeviceId, state) => {
+      if (incomingDeviceId !== deviceId || !state || !isCurrent()) return;
+      const values = state.switches || state.payload || (typeof state.state === 'object' ? state.state : null);
+      const value = values?.['1'] ?? (state.channel === 1 ? state.state : undefined);
+      acceptReport(value, Date.parse(state.switch_reported_at?.['1'] || ''));
     });
-    return unsubscribe;
   }, [deviceId]);
-
-  const recordTrigger = () => {
-    if (!isCurrent()) return;
-    const nextCount = triggerCount + 1;
-    setTriggerCount(nextCount);
-    const nowStr = formatIstTime(new Date(), true);
-    setLastActionTime(nowStr);
-    try {
-      localStorage.setItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`), String(nextCount));
-    } catch {}
-  };
-
   const handleTrigger = async () => {
-    if (!isCurrent()) return;
-    if (!isOnline) {
-      console.warn('Gate trigger ignored: device is offline.');
-      return;
-    }
-    if (isTriggering) return; // Prevent double trigger while pulse active
-    setPulseError('');
-
-    recordTrigger();
-
-    if (triggerMode === 'pulse') {
-      setIsTriggering(true);
-      setPulseUnconfirmed(!!deviceId);
-      if (!deviceId) setIsOn(true);
-
-      if (deviceId) {
-        try {
-          await deviceApi.pulseGate(deviceId);
-        } catch (err) {
-          if (!isCurrent()) return;
-          setPulseError('Gate delivery was not confirmed. Check the gate before trying again.');
-          console.error('Could not confirm gate pulse:', err);
-        } finally {
-          if (isCurrent()) {
-            setIsTriggering(false);
-          }
-        }
-      } else {
-        // Catalog preview only. Real pulses complete on the server after sign-out.
-        pulseTimeoutRef.current = setTimeout(() => {
-          if (!isCurrent()) return;
-          setIsTriggering(false);
-          setIsOn(false);
-        }, 1500);
-      }
-    } else {
-      // Manual Toggle Mode (Hold ON or Hold OFF)
-      const targetState = !isOn;
-      setIsOn(targetState);
-      if (deviceId) {
-        try {
-          await deviceApi.controlSwitch(deviceId, 1, targetState ? 'on' : 'off');
-        } catch (err) {
-          if (!isCurrent()) return;
-          console.error('Failed to toggle gate switch:', err);
-          setIsOn(!targetState); // Revert on failure
-        }
-      }
+    const latest = live.current;
+    if (!isCurrent() || !latest.canControl || !getDeviceModel(latest.modelCode)?.gatePulse || !deviceId || request.current || navigator.onLine === false || !isDeviceOnline({ is_online: latest.isOnline, last_seen_at: latest.lastSeenAt })) return;
+    const pending = { at: Date.now(), baseline: lastReport.current, sawOn: false };
+    request.current = pending; setIsTriggering(true); setPulseUnconfirmed(true); setPulseError('');
+    pulseTimeoutRef.current = setTimeout(() => {
+      if (!isCurrent() || request.current !== pending) return;
+      request.current = null; setIsTriggering(false); setPulseError('The gate pulse was not confirmed by fresh device reports. Check the gate before trying again.');
+    }, 3000);
+    try {
+      const result = await deviceApi.pulseGate(deviceId);
+      if (!isCurrent() || request.current !== pending) return;
+      if (!result.success || result.delivery !== 'broker_accepted' || result.hardwareConfirmed !== false) throw new Error('Not accepted');
+      setTriggerCount(previous => { const next = previous + 1; try { localStorage.setItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`), String(next)); } catch {} return next; });
+      setLastActionTime(formatIstTime(new Date(), true));
+    } catch {
+      if (!isCurrent() || request.current !== pending) return;
+      request.current = null; setIsTriggering(false); setPulseError('Gate delivery could not be confirmed. Check the gate before trying again.');
+      if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
     }
   };
-
-  const isActive = isTriggering || isOn;
+  const isActive = isOn === true;
 
   return (
     <div className="w-full flex flex-col items-center gap-3.5 select-none font-sans">
@@ -1614,7 +1554,7 @@ export const GateControllerLayout = ({
                 {deviceName || 'Motorized Barrier'}
               </span>
               <p className="text-[10px] text-slate-600 font-mono">
-                Relay 1 • GPIO 13
+                Gate trigger • Channel 1
               </p>
             </div>
           </div>
@@ -1626,7 +1566,7 @@ export const GateControllerLayout = ({
               : 'bg-slate-50 text-slate-600 border-slate-200'
           }`}>
             <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-400 animate-ping' : 'bg-slate-400'}`} />
-            {pulseError ? 'UNCONFIRMED' : isTriggering ? 'PULSE REQUESTED' : pulseUnconfirmed ? 'AWAITING DEVICE' : (isOn ? 'ENERGIZED' : 'STANDBY')}
+            {pulseError ? 'UNCONFIRMED' : isTriggering ? 'PULSE REQUESTED' : pulseUnconfirmed ? 'AWAITING DEVICE' : (isOn === undefined ? 'STATE UNKNOWN' : isOn ? 'REPORTED ON' : 'REPORTED OFF')}
           </span>
         </div>
 
@@ -1650,7 +1590,7 @@ export const GateControllerLayout = ({
               <div
                 className={`w-full h-full rounded-md border flex items-center justify-around px-2 transition-all duration-700 ${
                   isActive
-                    ? 'translate-x-10 opacity-75 border-emerald-400/70 bg-emerald-50 shadow-sm'
+                    ? 'translate-x-0 opacity-95 border-emerald-400/70 bg-emerald-50 shadow-sm'
                     : 'translate-x-0 opacity-95 border-sky-500/30 bg-slate-50'
                 }`}
               >
@@ -1669,7 +1609,7 @@ export const GateControllerLayout = ({
               <div className={`absolute bottom-1 left-1/2 -translate-x-1/2 flex items-center gap-1.5 transition-opacity ${isActive ? 'opacity-100' : 'opacity-40'}`}>
                 <RotateCw className={`w-3.5 h-3.5 text-emerald-700 ${isActive ? 'animate-spin' : ''}`} />
                 <span className="text-[9px] font-mono font-bold uppercase tracking-wider text-emerald-700">
-                  {!isOnline || pulseError ? 'STATE UNKNOWN' : pulseUnconfirmed ? 'AWAITING DEVICE STATE' : isActive ? 'SIGNAL ACTIVE' : 'MOTOR READY'}
+                  {!isOnline || isOn === undefined ? 'STATE UNKNOWN' : pulseUnconfirmed ? 'AWAITING DEVICE REPORTS' : isActive ? 'REPORTED RELAY ON' : 'REPORTED RELAY OFF'}
                 </span>
               </div>
             </div>
@@ -1699,7 +1639,7 @@ export const GateControllerLayout = ({
           <button
             type="button"
             onClick={handleTrigger}
-            disabled={!isOnline || isTriggering}
+            disabled={!isOnline || !canControl || isTriggering || isOn === true}
             className={`w-36 h-36 sm:w-40 sm:h-40 rounded-full flex flex-col items-center justify-center transition-all duration-200 cursor-pointer select-none active:scale-95 shadow-xl relative border-4 ${
               isActive
                 ? 'bg-gradient-to-br from-emerald-500 via-teal-500 to-emerald-600 text-white border-emerald-300 shadow-emerald-500/30 scale-105 ring-6 ring-emerald-400/20'
@@ -1718,60 +1658,34 @@ export const GateControllerLayout = ({
             <span className={`text-xs sm:text-sm font-black tracking-wider uppercase font-mono ${
               isActive ? 'text-white drop-shadow-sm' : 'text-slate-800'
             }`}>
-              {isTriggering ? 'TRIGGERING...' : (isOn && triggerMode === 'toggle' ? 'TURN OFF' : 'TRIGGER GATE')}
+              {isTriggering ? 'REQUESTING...' : 'REQUEST GATE PULSE'}
             </span>
 
             {/* Subtitle */}
             <span className={`text-[10px] font-semibold mt-0.5 ${
               isActive ? 'text-emerald-100' : 'text-slate-500'
             }`}>
-              {isTriggering
-                ? 'Pulse signal (1.5s)'
-                : (triggerMode === 'pulse' ? 'Tap to Open / Close' : (isOn ? 'Relay is ON' : 'Tap to toggle'))}
+              {isTriggering ? 'Awaiting device reports' : 'Server-managed 1.5s pulse'}
             </span>
           </button>
         </div>
 
-        {/* Trigger Mode Selector Pill */}
-        <div className="flex items-center gap-1 p-1 rounded-full bg-slate-100/90 border border-slate-200/80 shadow-xs">
-          <button
-            type="button"
-            onClick={() => setTriggerMode('pulse')}
-            className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-              triggerMode === 'pulse'
-                ? 'bg-white text-[#0284c7] shadow-xs'
-                : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            ⚡ Auto-Pulse (1.5s)
-          </button>
-          <button
-            type="button"
-            onClick={() => setTriggerMode('toggle')}
-            className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-              triggerMode === 'toggle'
-                ? 'bg-white text-[#0284c7] shadow-xs'
-                : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            🔄 Manual Toggle
-          </button>
-        </div>
+        <p className="text-center text-xs text-slate-600">Pulse requests do not confirm gate movement. Gate position is not reported.</p>
       </div>
 
       {/* 3. Gate Telemetry & Statistics Cards */}
       <div className="w-full grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
         <div className="bg-white/90 backdrop-blur-sm rounded-2xl p-2.5 px-3 border border-sky-100 shadow-xs flex flex-col justify-between">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Channel</span>
-          <span className="text-xs sm:text-sm font-extrabold text-slate-800 mt-0.5">1 (GPIO 13)</span>
+          <span className="text-xs sm:text-sm font-extrabold text-slate-800 mt-0.5">1</span>
         </div>
 
         <div className="bg-white/90 backdrop-blur-sm rounded-2xl p-2.5 px-3 border border-sky-100 shadow-xs flex flex-col justify-between">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Motor State</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Last Relay Report</span>
           <span className={`text-xs sm:text-sm font-extrabold mt-0.5 ${
             isActive ? 'text-emerald-600' : 'text-slate-800'
           }`}>
-            {isTriggering ? 'Triggering' : (isOn ? 'Energized' : 'Standby')}
+            {isOn === undefined ? 'Unknown' : isOn ? 'Reported ON' : 'Reported OFF'}
           </span>
         </div>
 
@@ -1783,8 +1697,8 @@ export const GateControllerLayout = ({
         </div>
 
         <div className="bg-white/90 backdrop-blur-sm rounded-2xl p-2.5 px-3 border border-sky-100 shadow-xs flex flex-col justify-between">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Total Triggers</span>
-          <span className="text-xs sm:text-sm font-extrabold text-[#0284c7] mt-0.5 font-mono">{triggerCount} Cycles</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Accepted Requests</span>
+          <span className="text-xs sm:text-sm font-extrabold text-[#0284c7] mt-0.5 font-mono">{triggerCount} Requests</span>
         </div>
       </div>
     </div>
@@ -1813,56 +1727,22 @@ export const DynamicDeviceLayout = ({
   isOnline = true,
   device
 }: DynamicDeviceLayoutProps) => {
-  const registered = MODEL_REGISTRY[modelCode] || MODEL_REGISTRY['TP8'];
-  const endpointSwitchCount = Array.isArray(device?.endpoints)
-    ? device.endpoints.reduce((highest: number, endpoint: { endpoint_type?: unknown; endpoint_index?: unknown } | null) => {
-      const index = endpoint?.endpoint_index;
-      return endpoint?.endpoint_type === 'RELAY' && typeof index === 'number' && Number.isInteger(index) && index >= 1 && index <= 12
-        ? Math.max(highest, index) : highest;
-    }, 0)
-    : 0;
-  const touchSwitchCount = endpointSwitchCount || registered.switchCount || 8;
+  const registered = getDeviceModel(modelCode);
+  const normalizedModel = typeof modelCode === 'string' ? modelCode.trim().toUpperCase() : 'UNKNOWN';
+  const online = !!device && isOnline && isDeviceOnline(device);
+  const canControl = !!device && device.can_control !== false;
+  const channels = getControllableRelayChannels(modelCode, device?.endpoints).map(item => item.channel);
+  const registeredGate = registered?.gatePulse === true && Array.isArray(device?.endpoints) && device.endpoints.filter((endpoint: { endpoint_type?: string; endpoint_index?: number }) => endpoint?.endpoint_type === 'RELAY' && endpoint.endpoint_index === 1).length === 1;
+  if (!registered) return <section className="rounded-3xl bg-white p-5 text-slate-700"><h2 className="font-bold">Unsupported device model</h2><p className="mt-2 text-sm">Controls are unavailable for this registered model.</p>{device && <DeviceEndpointControls key={device.id} device={device} online={false} />}</section>;
 
-  switch (registered?.layoutType) {
+  switch (registered.layoutType) {
     case 'gate_controller':
-      return (
-        <GateControllerLayout
-          modelCode={modelCode}
-          deviceName={deviceName}
-          deviceId={deviceId}
-          initialSwitches={initialSwitches}
-          isOnline={isOnline}
-        />
-      );
+      return <GateControllerLayout key={`${device?.id || deviceId}:${normalizedModel}`} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} isOnline={online} canControl={canControl && registeredGate} />;
     case 'touch_panel':
-      return (
-        <TouchPanelLayout
-          key={`${deviceId || modelCode}:${touchSwitchCount}`}
-          configDeviceId={device?.id || deviceId}
-          lastSeenAt={device?.last_seen_at}
-          switchCount={touchSwitchCount}
-          modelCode={modelCode}
-          deviceName={deviceName}
-          deviceId={deviceId}
-          initialSwitches={initialSwitches}
-          switchConfigs={switchConfigs}
-          isOnline={isOnline}
-        />
-      );
+      return <TouchPanelLayout key={`${device?.id || deviceId}:${normalizedModel}`} configDeviceId={device?.id || deviceId} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} switchCount={registered.switchCount || 0} allowedChannels={channels} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} switchConfigs={switchConfigs} isOnline={online} />;
     case 'energy_meter':
-      return (
-        <EnergyMeterLayout
-          isThreePhase={registered.isThreePhase}
-          hasSwitch={registered.hasSwitch}
-          modelCode={modelCode}
-          deviceName={deviceName}
-          deviceId={deviceId}
-          isOnline={isOnline}
-          device={device}
-          initialSwitches={initialSwitches}
-        />
-      );
+      return <EnergyMeterLayout key={`${device?.id || deviceId}:${normalizedModel}`} isThreePhase={registered.isThreePhase} hasSwitch={registered.hasSwitch} relayAllowed={channels.includes(1)} canResetEnergy={registered.energyReset} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} isOnline={online} device={device} initialSwitches={initialSwitches} />;
     default:
-      return device ? <DeviceEndpointControls key={deviceId} device={device} online={isOnline} /> : null;
+      return device ? <DeviceEndpointControls key={device.id || deviceId} device={device} online={online} /> : null;
   }
 };

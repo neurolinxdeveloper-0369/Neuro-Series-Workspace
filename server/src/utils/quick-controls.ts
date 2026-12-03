@@ -1,3 +1,5 @@
+import { getControllableRelayChannels } from '../config/device-models.js';
+
 interface ControlDevice {
   id: string;
   device_id: string;
@@ -11,9 +13,6 @@ interface ControlDevice {
 
 export function getOffTargets(devices: ControlDevice[], roomId: string | null) {
   return devices.filter(device => (roomId === null || device.room_id === roomId) && device.can_control !== false)
-    .flatMap(device => [...new Set((device.endpoints ?? [])
-      .filter(endpoint => endpoint.endpoint_type === 'RELAY')
-      .map(endpoint => ['EMS1', 'EMS3'].includes(device.model_code) ? 1 : endpoint.endpoint_index)
-      .filter(channel => Number.isInteger(channel) && channel > 0))]
-      .map(channel => ({ deviceId: device.device_id, deviceName: device.custom_name, channel, online: device.is_online === true })));
+    .flatMap(device => getControllableRelayChannels(device.model_code, device.endpoints)
+      .map(control => ({ deviceId: device.device_id, deviceName: device.custom_name, channel: control.channel, online: device.is_online === true })));
 }

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
+import { getControllableRelayChannels } from '../server/src/config/device-models.ts';
+import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 
 const sources = new Map(await Promise.all(['AiAssistantModal', 'HistoryPanel'].map(async name => {
   const source = await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8');
@@ -11,6 +13,8 @@ const sources = new Map(await Promise.all(['AiAssistantModal', 'HistoryPanel'].m
 })));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const controlledDevice = (model_code = 'PN', extra = {}) => ({ id: 'record', device_id: 'panel', model_code, can_control: true, is_online: true, last_seen_at: new Date().toISOString(), endpoints: [{ endpoint_index: 1, endpoint_type: 'RELAY' }], ...extra });
+const receipt = { success: true, delivery: 'broker_accepted', hardwareConfirmed: false };
 const scene = (id, name, type = 'scene') => ({ id, name, type, isActive: true, actions: [], roomId: 'all', icon: 'sun' });
 const action = (index, delivery, extra = {}) => ({ index, deviceId: 'panel-' + index, device: 'Panel ' + index, channel: index + 1, switchName: 'Light', target: 'on', sent: delivery === 'broker_accepted', delivery, hardwareConfirmed: false, ...extra });
 const result = actions => ({ success: actions.every(row => row.sent), runId: 'run-a', requestId: 'request-a', outcome: 'partial', executedActions: actions.filter(row => row.sent).length, failedActions: actions.filter(row => !row.sent).length, results: actions, hardwareConfirmed: false, historySaved: true });
@@ -29,7 +33,7 @@ function fixture(name, props, exportName = name) {
   };
   const icons = Object.fromEntries(['X', 'Send', 'Sparkles', 'RotateCcw', 'Mic', 'MicOff', 'CheckCircle2', 'ArrowRight', 'Cpu', 'ExternalLink'].map(key => [key, key]));
   const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', Modal: 'Modal',
-    getAssetUrl: value => value,
+    getAssetUrl: value => value, getControllableRelayChannels, isDeviceOnline,
     authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity },
     aiApi: { getStatus: async () => ({ ollama: { available: false } }), chat: async () => { backendCalls++; throw new Error('Scene intents must not call a provider'); } },
     console: { warn() {} }, Date, setTimeout: () => 1, clearTimeout() {}, window: {},
@@ -44,6 +48,45 @@ function fixture(name, props, exportName = name) {
     logout() { identity = 'session-b'; }, close() { hooks.forEach(hook => hook?.cleanup?.()); },
   };
 }
+
+test('device assistant awaits the broker receipt without provider fallback, duplicate sends or physical success claims', async () => {
+  const pending = deferred(); const commands = [];
+  const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, devices: [controlledDevice()], onToggleSwitch: (...args) => { commands.push(args); return pending.promise; } });
+  const send = f.send('turn on light'); const work = send(); await send();
+  assert.deepEqual(commands, [['panel', 0, true]]); assert.equal(f.backendCalls, 0);
+  pending.resolve(receipt); await work; f.render();
+  assert.match(f.text(), /1 command\(s\) accepted by the broker/); assert.match(f.text(), /state is confirmed only by telemetry/);
+  assert.doesNotMatch(f.text(), /Done!|Light Turned ON|All Off executed|have switched/); f.close();
+});
+
+test('assistant excludes stale, read-only, unsupported and unregistered controls and maps meter switch1', async () => {
+  const commands = [];
+  const devices = [controlledDevice('IR1'), controlledDevice('GATE'), controlledDevice('MTR'), controlledDevice('PN', { can_control: false }), controlledDevice('PN', { last_seen_at: new Date(Date.now() - 30000).toISOString() }), controlledDevice('EMS3', { device_id: 'meter', endpoints: [{ endpoint_index: 4, endpoint_type: 'RELAY' }] })];
+  const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices, onToggleSwitch: async (...args) => { commands.push(args); return receipt; } });
+  await f.send('turn off all switches')(); f.render();
+  assert.deepEqual(commands, [['meter', 0, false]]); assert.equal(f.backendCalls, 0); f.close();
+});
+
+test('assistant retains uncertain delivery without resend and requires an exact device before ambiguous ON', async () => {
+  const commands = [];
+  const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices: [controlledDevice()], onToggleSwitch: async (...args) => { commands.push(args); throw new Error('response lost'); } });
+  await f.send('turn on light')(); f.render(); assert.equal(commands.length, 1); assert.equal(f.backendCalls, 0);
+  assert.match(f.text(), /1 delivery unconfirmed/); assert.match(f.text(), /before retrying/); f.close();
+  const ambiguous = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices: [controlledDevice(), controlledDevice('PN', { device_id: 'other' })], onToggleSwitch: async (...args) => { commands.push(args); return receipt; } });
+  await ambiguous.send('turn on light')(); ambiguous.render(); assert.match(ambiguous.text(), /Choose the exact device/); assert.equal(commands.length, 1); ambiguous.close();
+});
+
+test('assistant stops queued controls after access loss or session change and ignores late receipts', async () => {
+  for (const exit of ['access', 'logout']) {
+    const pending = deferred(); const commands = [];
+    const devices = Array.from({ length: 5 }, (_, index) => controlledDevice('PN', { device_id: 'panel-' + index }));
+    const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices, onToggleSwitch: (...args) => { commands.push(args); return pending.promise; } });
+    const work = f.send('turn off all')(); assert.equal(commands.length, 4);
+    if (exit === 'logout') f.logout(); else { f.props.devices = devices.map(device => ({ ...device, can_control: false })); f.render(); }
+    const before = f.changes; pending.resolve(receipt); await work; await settle(); f.render();
+    assert.equal(commands.length, 4); if (exit === 'logout') assert.equal(f.changes, before); f.close();
+  }
+});
 
 test('named scene intent bypasses providers, waits for each delivery outcome and suppresses synchronous repeat taps', async () => {
   const pending = deferred(), runs = [];

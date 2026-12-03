@@ -15,6 +15,9 @@ import { getAssetUrl } from '../utils/assets';
 import { aiApi } from '../services/ai';
 import { authStorage } from '../services/auth';
 import type { SceneRunResult, SmartRoutine } from '../services/routine';
+import type { CommandReceipt } from '../services/device';
+import { getControllableRelayChannels } from '../../server/src/config/device-models';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 
 // Brand-accurate WhatsApp SVG Icon
 const WhatsAppIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
@@ -45,7 +48,7 @@ interface AiAssistantModalProps {
   rooms?: any[];
   routines?: SmartRoutine[];
   currentHomeName?: string;
-  onToggleSwitch?: (deviceId: string, switchIndex: number, targetState: boolean) => void;
+  onToggleSwitch?: (deviceId: string, switchIndex: number, targetState: boolean) => Promise<CommandReceipt>;
   onRunRoutine?: (routine: SmartRoutine) => Promise<SceneRunResult | null>;
   onNavigateTab?: (tabId: 'devices' | 'explore' | 'home' | 'menu' | 'routines') => void;
 }
@@ -64,6 +67,11 @@ const QUICK_PROMPTS = [
 const SUPPORT_PHONE = '917995558994';
 const isSceneRequest = (query: string) => /\bgood morning\b/i.test(query)
   || (/\bscene\b/i.test(query) && /\b(?:run|start|activate)\b/i.test(query));
+const controlIntent = (query: string): 'on' | 'off' | undefined => {
+  const text = query.toLowerCase().trim().replace(/[.!?]+$/, '');
+  if (/^(?:turn on lights?|switch on lights?|lights on|turn on switch 1)$/.test(text)) return 'on';
+  if (/^(?:turn off all(?: switches)?|all off|switch off all(?: switches)?|lights off)$/.test(text)) return 'off';
+};
 
 export const AiAssistantModal = ({
   isOpen,
@@ -98,6 +106,7 @@ export const AiAssistantModal = ({
   const scenePending = useRef(false);
   const recognitionRef = useRef<{ abort: () => void } | null>(null);
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const liveControl = useRef({ devices, onToggleSwitch }); liveControl.current = { devices, onToggleSwitch };
 
   useEffect(() => {
     workGeneration.current++;
@@ -191,6 +200,33 @@ export const AiAssistantModal = ({
           : !onRunRoutine ? 'Scene controls are unavailable here. Open Routines to review your access.'
           : 'I could not identify one matching scene. Open Routines and choose the scene you want to run.',
       };
+    }
+
+    const intent = controlIntent(userInput);
+    if (intent) {
+      const generation = workGeneration.current;
+      const identity = authStorage.getSessionIdentity();
+      const current = () => generation === workGeneration.current && authStorage.isCurrentSession(identity);
+      const targetsFor = () => liveControl.current.devices.filter(device => device.can_control !== false && isDeviceOnline(device))
+        .flatMap(device => getControllableRelayChannels(device.model_code, device.endpoints).map(control => ({ deviceId: device.device_id || device.id, channel: control.channel })));
+      const targets = targetsFor().filter(target => intent === 'off' || target.channel === 1);
+      if (!liveControl.current.onToggleSwitch || !targets.length) return { text: 'No supported online switch is available to control. Open Devices to check its connection and your access.' };
+      if (intent === 'on' && targets.length !== 1) return { text: 'Choose the exact device and switch in Devices before turning it on.' };
+      let accepted = 0, unconfirmed = 0, skipped = 0, next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
+        while (next < targets.length) {
+          if (!current()) return;
+          const target = targets[next++];
+          const send = liveControl.current.onToggleSwitch;
+          if (!send || !targetsFor().some(item => item.deviceId === target.deviceId && item.channel === target.channel)) { skipped++; continue; }
+          try {
+            const receipt = await send(target.deviceId, target.channel - 1, intent === 'on');
+            if (receipt?.success === true && receipt.delivery === 'broker_accepted' && receipt.hardwareConfirmed === false) accepted++;
+            else unconfirmed++;
+          } catch { unconfirmed++; }
+        }
+      }));
+      return { text: `${accepted} command(s) accepted by the broker, ${skipped} unavailable, ${unconfirmed} delivery unconfirmed. Device state is confirmed only by telemetry. Review device activity before retrying.`, action: { type: 'control', label: 'Reviewed device commands' } };
     }
 
     // 1. Specific Room & Switch Status Breakdown (e.g. Living room, switches on, which are on, scene controlled)
@@ -406,40 +442,6 @@ export const AiAssistantModal = ({
       };
     }
 
-    // 7. Turn ON light / lights
-    if (q.includes('turn on light') || q.includes('switch on light') || q.includes('lights on') || q.includes('turn on switch 1')) {
-      const dev = devices.find((d) => (d.switches || d.status?.switches || []).length > 0) || devices[0];
-      if (dev && onToggleSwitch) {
-        onToggleSwitch(dev.device_id || dev.id, 0, true);
-        return {
-          text: `💡 **Done!** I have switched **ON** the light for you on **${dev.custom_name || dev.name || 'Touch Panel'}**.`,
-          action: { type: 'control', label: 'Light Turned ON' },
-        };
-      }
-      return {
-        text: `💡 I've sent the command to turn on the lights. All matching capacitive switches have been engaged.`,
-      };
-    }
-
-    // 8. Turn OFF all switches
-    if (q.includes('turn off all') || q.includes('all off') || q.includes('switch off all') || q.includes('lights off')) {
-      let toggledCount = 0;
-      devices.forEach((dev) => {
-        const swList = dev.switches || dev.status?.switches || [];
-        const devId = dev.device_id || dev.id;
-        swList.forEach((_: any, idx: number) => {
-          if (onToggleSwitch && devId) {
-            onToggleSwitch(devId, idx, false);
-            toggledCount++;
-          }
-        });
-      });
-      return {
-        text: `🌙 **All Off executed!** Turned off switches across your active rooms.`,
-        action: { type: 'control', label: 'All Switches OFF' },
-      };
-    }
-
     // 10. Navigation commands
     if (q.includes('routines') || q.includes('go to routines') || q.includes('open routines')) {
       if (onNavigateTab) onNavigateTab('routines');
@@ -475,8 +477,10 @@ export const AiAssistantModal = ({
     const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
     const query = (textToSend || inputText).trim();
     const sceneRequest = isSceneRequest(query);
-    if (!query || isTyping || !current() || (sceneRequest && scenePending.current)) return;
-    if (sceneRequest) scenePending.current = true;
+    const deviceControlRequest = controlIntent(query) !== undefined;
+    const commandRequest = sceneRequest || deviceControlRequest;
+    if (!query || isTyping || !current() || scenePending.current) return;
+    if (commandRequest) scenePending.current = true;
 
     const userMsg: ChatMessage = {
       id: `msg_user_${Date.now()}`,
@@ -495,12 +499,12 @@ export const AiAssistantModal = ({
       let providerName = ollamaStatus.available ? `Ollama (${ollamaStatus.model})` : 'Neuro Engine (Real-Time Grounded)';
 
       // Scene controls always use the explicit, reviewed run API. A provider reply is not a run acknowledgement.
-      if (sceneRequest) {
+      if (commandRequest) {
         const localRes = await generateAiResponse(query);
         if (!current()) return;
         aiText = localRes.text;
         actionObj = localRes.action;
-        providerName = 'Neuro AI (Scene request)';
+        providerName = sceneRequest ? 'Neuro AI (Scene request)' : 'Neuro AI (Device commands)';
       } else try {
         const historyPayload = messages.slice(-5).map((m) => ({
           role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
@@ -576,7 +580,7 @@ export const AiAssistantModal = ({
       ]);
     } finally {
       if (current()) {
-        if (sceneRequest) scenePending.current = false;
+        if (commandRequest) scenePending.current = false;
         setIsTyping(false);
       }
     }

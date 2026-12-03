@@ -21,6 +21,7 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
   const current = () => mounted.current && authStorage.isCurrentSession(identity.current);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const targets = getOffTargets(devices, roomId);
+  const liveTargets = useRef(targets); liveTargets.current = targets;
   const scenes = routines.filter(scene => canRunScenes && scene.type === 'scene' && scene.isActive !== false &&
     (roomId === null || scene.roomId === roomId) && scene.actions.length > 0 && scene.actions.every(action =>
       devices.some(device => (device.device_id === action.deviceId || device.id === action.deviceId) &&
@@ -28,17 +29,20 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
   const currentScenes = useRef(scenes); currentScenes.current = scenes;
 
   const allOff = async () => {
-    if (operationInFlight.current || globalRunning.current !== null || !current() || !targets.length) return;
+    if (operationInFlight.current || globalRunning.current !== null || !current() || !liveTargets.current.length) return;
+    const requestedTargets = [...liveTargets.current];
     operationInFlight.current = true;
     setBusy('all-off'); setMessage('Sending off commands…');
     let sent = 0;
     const failures = new Set<string>();
     // Keep a bounded number of requests in flight; never queue offline commands.
     let next = 0;
-    try { await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
-      while (next < targets.length) {
+    try { await Promise.all(Array.from({ length: Math.min(4, requestedTargets.length) }, async () => {
+      while (next < requestedTargets.length) {
         if (!current()) return;
-        const target = targets[next++];
+        const requested = requestedTargets[next++];
+        const target = liveTargets.current.find(item => item.deviceId === requested.deviceId && item.channel === requested.channel);
+        if (!target) { failures.add(requested.deviceName + ' (access or registration changed)'); continue; }
         if (!target.online) { failures.add(target.deviceName + ' (offline)'); continue; }
         try {
           const result = await deviceApi.controlSwitch(target.deviceId, target.channel, 'off');
@@ -48,7 +52,7 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
         } catch { failures.add(target.deviceName); }
       }
     }));
-    if (current()) setMessage(`${sent} off command${sent === 1 ? '' : 's'} sent. ${sent ? 'Device confirmation updates the controls.' : ''}${failures.size ? ' Could not switch off: ' + [...failures].join(', ') + '.' : ''}`);
+    if (current()) setMessage(`${sent} off command${sent === 1 ? '' : 's'} accepted by the broker. Physical device state is not confirmed.${failures.size ? ' Unavailable or unconfirmed: ' + [...failures].join(', ') + '. Check device activity before retrying.' : ''}`);
     } finally { operationInFlight.current = false; if (current()) setBusy(null); }
   };
 

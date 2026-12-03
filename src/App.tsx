@@ -2431,7 +2431,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   <div className={selectedDeviceForControl.can_control === false ? 'pointer-events-none' : ''}>
                 <DynamicDeviceLayout
                   key={selectedDeviceForControl.id}
-                  modelCode={selectedDeviceForControl.model_code || 'TP8'}
+                  modelCode={selectedDeviceForControl.model_code || ''}
                   deviceName={selectedDeviceForControl.custom_name}
                   deviceId={selectedDeviceForControl.device_id || selectedDeviceForControl.id}
                   initialSwitches={selectedDeviceForControl.switches}
@@ -2466,9 +2466,10 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         routines={routines}
         currentHomeName={activeHome?.name || 'Neurolinx'}
         onToggleSwitch={(deviceId, switchIndex, targetState) => {
+          if (!inCurrentHome(homeCheckpoint) || !canManageLocation || biometricLock.locked) return Promise.reject(new Error('Device control unavailable'));
           const channel = switchIndex + 1;
           const target = targetState ? 'on' : 'off';
-          deviceApi.controlSwitch(deviceId, channel, target).catch(() => {});
+          return deviceApi.controlSwitch(deviceId, channel, target);
         }}
         onRunRoutine={handleRunRoutine}
         onNavigateTab={(tabId) => {

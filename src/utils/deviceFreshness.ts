@@ -5,6 +5,8 @@ export interface FreshnessDevice {
   model_code?: string;
   is_online?: boolean;
   last_seen_at?: string | null;
+  switches_reported_at?: string | null;
+  switch_reported_at?: Record<string, string>;
 }
 
 const lifetime = 12000;
@@ -84,12 +86,14 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
   for (const field of ['custom_name', 'room_id', 'icon']) if (owns(incoming, field)) next[field] = incoming[field];
   const configs = incoming.switchConfigs ?? incoming.switch_configs;
   if (Array.isArray(configs)) next.switch_configs = configs;
-  const display = record(incoming.switchDisplayConfig);
-  if (display && Number.isInteger(display.channel) && Array.isArray(next.endpoints) && record(display.config)) {
-    next.endpoints = next.endpoints.map(endpoint => {
+  const display = record(incoming.displayConfig);
+  if (incoming.displayConfigScope === 'device' && display && typeof display.color_on === 'string' && /^#[0-9a-f]{6}$/i.test(display.color_on)
+    && typeof display.color_off === 'string' && /^#[0-9a-f]{6}$/i.test(display.color_off) && Number.isInteger(display.brightness) && Number(display.brightness) >= 0 && Number(display.brightness) <= 100) {
+    const config = { color_on: display.color_on, color_off: display.color_off, brightness: display.brightness };
+    next.display_config = config;
+    if (Array.isArray(next.endpoints)) next.endpoints = next.endpoints.map(endpoint => {
       const item = record(endpoint);
-      if (!item || item.endpoint_index !== display.channel) return endpoint;
-      return { ...item, display_config: { ...record(item.display_config), ...record(display.config) } };
+      return item ? { ...item, display_config: { ...config } } : endpoint;
     });
   }
   const heartbeat = typeof incoming.is_online === 'boolean' || owns(incoming, 'switches') || owns(incoming, 'readings')
@@ -97,9 +101,25 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
   if (seen !== undefined && heartbeat) {
     next.last_seen_at = incoming.last_seen_at;
     next.is_online = typeof incoming.is_online === 'boolean' ? incoming.is_online : device.is_online;
-    for (const field of meterFields) if (owns(incoming, field)) next[field] = incoming[field];
+    for (const field of meterFields) if (field !== 'relay' && owns(incoming, field)) next[field] = incoming[field];
     for (const field of ['rssi', 'uptime_sec']) if (typeof incoming[field] === 'number' && Number.isFinite(incoming[field])) next[field] = incoming[field];
-    if (record(incoming.switches)) next.switches = { ...switchValues(next.switches), ...switchValues(incoming.switches) };
+    const switches = switchValues(next.switches), reported = { ...record(next.switch_reported_at) };
+    const incomingReports = record(incoming.switch_reported_at);
+    const values = switchValues(incoming.switches);
+    if (typeof incoming.relay === 'boolean' && !owns(values, '1')) values['1'] = incoming.relay;
+    for (const [channel, state] of Object.entries(values)) {
+      const stamp = timestamp(incomingReports?.[channel], now), previous = timestamp(reported[channel], now);
+      if (stamp !== undefined && (previous === undefined || stamp >= previous)) {
+        switches[channel] = state; reported[channel] = incomingReports![channel];
+        if (channel === '1' && typeof incoming.relay === 'boolean') next.relay = incoming.relay;
+      } else if (stamp === undefined && previous === undefined) {
+        // Legacy values stay last-known readings; they cannot acknowledge a command.
+        switches[channel] = state;
+        if (channel === '1' && typeof incoming.relay === 'boolean') next.relay = incoming.relay;
+      }
+    }
+    if (Object.keys(values).length) { next.switches = switches; next.switch_reported_at = reported; }
+    if (Object.keys(values).length && timestamp(incoming.switches_reported_at, now) !== undefined) next.switches_reported_at = incoming.switches_reported_at;
     next.endpoints = mergeReadings(next.endpoints, incoming.readings, String(incoming.last_seen_at), now);
   } else if (incoming.is_online === false) next.is_online = false;
   next.is_online = isDeviceOnline(next as FreshnessDevice, now);
@@ -114,9 +134,20 @@ export function mergeDeviceSnapshot<T extends FreshnessDevice>(snapshot: T, prev
   const preserve = oldTime !== undefined && (freshTime === undefined || oldTime > freshTime);
   const next: Record<string, unknown> = { ...fresh };
   if (preserve) {
-    for (const field of [...meterFields, 'rssi', 'uptime_sec', 'last_seen_at', 'is_online']) if (owns(old, field)) next[field] = old[field];
-    next.switches = { ...switchValues(fresh.switches), ...switchValues(old.switches) };
+    for (const field of [...meterFields, 'rssi', 'uptime_sec', 'last_seen_at', 'is_online']) if (field !== 'relay' && owns(old, field)) next[field] = old[field];
   }
+  const switches = switchValues(fresh.switches), reported = { ...record(fresh.switch_reported_at) };
+  const oldReports = record(old.switch_reported_at);
+  for (const [channel, state] of Object.entries(switchValues(old.switches))) {
+    const oldStamp = timestamp(oldReports?.[channel], now), freshStamp = timestamp(reported[channel], now);
+    if (oldStamp !== undefined && (freshStamp === undefined || oldStamp > freshStamp) || oldStamp === undefined && freshStamp === undefined && preserve) {
+      switches[channel] = state;
+      if (oldStamp !== undefined) reported[channel] = oldReports![channel];
+    }
+  }
+  if (owns(fresh, 'switches') || owns(old, 'switches')) { next.switches = switches; next.switch_reported_at = reported; }
+  const oldRelayStamp = timestamp(oldReports?.['1'], now), freshRelayStamp = timestamp(record(fresh.switch_reported_at)?.['1'], now);
+  if ((oldRelayStamp !== undefined && (freshRelayStamp === undefined || oldRelayStamp > freshRelayStamp) || oldRelayStamp === undefined && freshRelayStamp === undefined && preserve) && owns(old, 'relay')) next.relay = old.relay;
   next.endpoints = mergeEndpointSnapshots(fresh.endpoints, old.endpoints, preserve, now);
   next.is_online = isDeviceOnline(next as FreshnessDevice, now);
   return next as T;

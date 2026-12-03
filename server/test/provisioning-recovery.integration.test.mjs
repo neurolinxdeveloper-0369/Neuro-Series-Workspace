@@ -18,7 +18,7 @@ test('provisioning retries retain one registration and require fresh connectivit
   await authService.ensureTablesExist(); await homeService.ensureTableExists(); await deviceService.ensureTablesExist();
   await initializeNotifications(); await initializeHistory();
   let sends = 0;
-  for (const name of ['sendSwitchCommand', 'sendOtaCommand', 'sendSwitchDisplayConfig', 'createGatePulsePublisher']) context.mock.method(emqxService, name, () => { sends++; throw new Error('No hardware/provider calls in provisioning tests'); });
+  for (const name of ['sendSwitchCommand', 'sendOtaCommand', 'sendSwitchDisplayConfig', 'sendDeviceDisplayConfig', 'createGatePulsePublisher']) context.mock.method(emqxService, name, () => { sends++; throw new Error('No hardware/provider calls in provisioning tests'); });
   const app = express(); app.use(express.json()); app.use('/devices', deviceRouter);
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port, suffix = randomBytes(6).toString('hex'), users = [];
