@@ -45,6 +45,9 @@ jobs:
           NODE_ENV: production
           VITE_BASE_PATH: /neuro-series/
 
+      - name: Test Frontend Authentication
+        run: npm test
+
       - name: Install Server Dependencies
         run: npm --prefix server ci
 

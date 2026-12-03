@@ -53,6 +53,7 @@ import { ExploreCardSlider } from './components/ExploreCardSlider';
 import { QuickDevicesCard } from './components/QuickDevicesCard';
 import { MenuTabContent } from './components/MenuTabContent';
 import { SignInScreen } from './components/SignInScreen';
+import { hasGoogleSignInError, hasPendingGoogleNativeSignIn } from './utils/googleSignIn';
 import { SettingsScreen } from './components/SettingsScreen';
 import { SetupHomeScreen } from './components/SetupHomeScreen';
 import { JoinHomeDialog } from './components/JoinHomeDialog';
@@ -103,7 +104,7 @@ export function App() {
   // Sign In & User Authentication State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => authStorage.getUser());
   const [isSignedIn, setIsSignedIn] = useState<boolean>(() => authStorage.isAuthenticated());
-  const [isSignInOpen, setIsSignInOpen] = useState(false);
+  const [isSignInOpen, setIsSignInOpen] = useState(() => hasGoogleSignInError() || hasPendingGoogleNativeSignIn());
   const accountId = isSignedIn ? currentUser?.id : undefined;
   const biometricLock = useBiometricLock(accountId);
   const notifications = useNotifications(biometricLock.locked ? undefined : accountId);

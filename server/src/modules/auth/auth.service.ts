@@ -2,35 +2,115 @@ import { randomInt } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import nodemailer from 'nodemailer';
+import type { PoolClient } from 'pg';
 import { db } from '../../config/database.js';
 import { ENV } from '../../config/env.js';
 import { openwaService } from './openwa.service.js';
+import { AuthError, authUnavailable, boundedRetryAfter, normalizeEmail, normalizeFullName, normalizeOtp, normalizePhone } from './auth-errors.js';
 
-const googleClient = new OAuth2Client(ENV.GOOGLE_WEB_CLIENT_ID);
+function googleClientFor(signal: AbortSignal) {
+  const client = new OAuth2Client({ clientId: ENV.GOOGLE_WEB_CLIENT_ID });
+  const transport = client.transporter;
+  const request = transport.request.bind(transport);
+  // Google methods supply RETRY_CONFIG per request, overriding transporter defaults.
+  // Apply this sign-in's cancellation and no-retry policy after those options.
+  transport.request = <T>(options: Parameters<typeof transport.request>[0]) => request<T>({
+    ...options, signal, timeout: 10000, retry: false, retryConfig: { retry: 0 },
+  });
+  return client;
+}
+
+function googleFailure(error: unknown, signal: AbortSignal, message: string): AuthError {
+  if (error instanceof AuthError) return error;
+  const issue = error as { response?: { status?: number; headers?: Record<string, string> }; code?: string; name?: string } | null;
+  if (issue?.response?.status === 429) return new AuthError('Google sign-in is busy. Please try again shortly.', 429, boundedRetryAfter(issue.response.headers?.['retry-after'] ?? null));
+  if (signal.aborted || issue?.name === 'AbortError' || issue?.name === 'TimeoutError' || (issue?.response?.status ?? 0) >= 500 ||
+    ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(issue?.code ?? '')) return new AuthError('Google sign-in is temporarily unavailable. Please try again.', 503);
+  return new AuthError(message);
+}
+
+function googleEmailIdentity(value: unknown, verified: unknown, hostedDomain: unknown) {
+  const provided = value === undefined || value === null ? null : normalizeEmail(value);
+  const email = verified === true ? provided : null;
+  const authoritative = email !== null && (email.endsWith('@gmail.com') || typeof hostedDomain === 'string' && hostedDomain.trim().length > 0);
+  return { email, needsEmailVerification: email !== null && !authoritative };
+}
+type OtpTable = 'email_otps' | 'phone_otps';
+type OtpColumn = 'email' | 'phone_number';
+
+async function authTransaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await db.connect().catch(error => { throw authUnavailable(error); });
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout='3s'");
+    const result = await operation(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw authUnavailable(error);
+  } finally { client.release(); }
+}
+
+function emailHtml(otp: string) { return `
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 28px; background-color: #f8fafc; border-radius: 20px; border: 1px solid #e2e8f0;">
+              <div style="text-align: center; margin-bottom: 24px;">
+                <h1 style="color: #0284c7; font-size: 26px; font-weight: 800; margin: 0; letter-spacing: -0.5px;">Neuro Series</h1>
+                <p style="color: #64748b; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.5px; margin-top: 4px;">Smart Home Automation</p>
+              </div>
+              <div style="background-color: #ffffff; padding: 32px 24px; border-radius: 16px; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05); text-align: center; border: 1px solid #f1f5f9;">
+                <h2 style="color: #0f172a; font-size: 18px; font-weight: 700; margin: 0 0 8px;">Sign in verification</h2>
+                <p style="color: #475569; font-size: 14px; margin: 0 0 24px; line-height: 1.5;">Enter the following 6-digit verification code to sign in to your Neuro Series account:</p>
+                <div style="display: inline-block; font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #0284c7; background: #f0f9ff; padding: 14px 28px; border-radius: 12px; border: 2px dashed #38bdf8;">
+                  ${otp}
+                </div>
+                <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; margin-bottom: 0;">This code is valid for 10 minutes. Do not share this code with anyone.</p>
+              </div>
+              <p style="text-align: center; color: #94a3b8; font-size: 11px; margin-top: 20px;">&copy; 2026 Neuro Series. All rights reserved.</p>
+            </div>
+          `; }
 
 export class AuthService {
-  private async storeOtp(table: 'email_otps' | 'phone_otps', column: 'email' | 'phone_number', identity: string, otp: string, minutes: number) {
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
+  private async storeOtp(table: OtpTable, column: OtpColumn, identity: string, otp: string, minutes: number): Promise<string> {
+    return authTransaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table + ':' + identity]);
-      const recent = await client.query(
-        `SELECT 1 FROM ${table} WHERE ${column} = $1 AND created_at > NOW() - INTERVAL '60 seconds' LIMIT 1`,
-        [identity]
-      );
-      if (recent.rowCount) throw new Error('Wait 60 seconds before requesting another code.');
-      await client.query(`UPDATE ${table} SET verified = TRUE WHERE ${column} = $1 AND verified = FALSE`, [identity]);
-      await client.query(
-        `INSERT INTO ${table} (${column}, otp, expires_at) VALUES ($1, $2, NOW() + $3 * INTERVAL '1 minute')`,
-        [identity, otp, minutes]
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+      const recent = await client.query(`SELECT LEAST(3600,GREATEST(1,CEIL(EXTRACT(EPOCH FROM
+          (GREATEST(created_at+INTERVAL '60 seconds',COALESCE(retry_after,created_at))-clock_timestamp())))))::int AS retry
+        FROM ${table} WHERE ${column}=$1 AND GREATEST(created_at+INTERVAL '60 seconds',COALESCE(retry_after,created_at))>clock_timestamp()
+        ORDER BY GREATEST(created_at+INTERVAL '60 seconds',COALESCE(retry_after,created_at)) DESC LIMIT 1`, [identity]);
+      if (recent.rowCount) throw new AuthError('Please wait before requesting another code.', 429, recent.rows[0].retry);
+      const row = await client.query(`INSERT INTO ${table}(${column},otp,expires_at,delivered,created_at)
+        VALUES($1,$2,clock_timestamp()+$3*INTERVAL '1 minute',false,clock_timestamp()) RETURNING id`, [identity, otp, minutes]);
+      return row.rows[0].id;
+    });
+  }
+
+  private async activateOtp(table: OtpTable, column: OtpColumn, identity: string, id: string, minutes: number) {
+    await authTransaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table + ':' + identity]);
+      const pending = await client.query(`SELECT id,created_at FROM ${table} WHERE id=$1 AND ${column}=$2 AND delivered=false AND verified=false FOR UPDATE`, [id, identity]);
+      if (!pending.rowCount) throw new AuthError('Code delivery could not be confirmed. Request another code when the timer ends.', 503);
+      const newer = await client.query(`SELECT 1 FROM ${table} WHERE ${column}=$1 AND delivered=true AND created_at>$2 LIMIT 1`, [identity, pending.rows[0].created_at]);
+      if (newer.rowCount) throw new AuthError('A newer code was sent. Use the latest code.', 503);
+      await client.query(`UPDATE ${table} SET verified=true WHERE ${column}=$1 AND id<>$2 AND verified=false AND delivered=true`, [identity, id]);
+      await client.query(`UPDATE ${table} SET delivered=true,expires_at=clock_timestamp()+$2*INTERVAL '1 minute' WHERE id=$1`, [id, minutes]);
+    });
+  }
+
+  private async failOtp(table: OtpTable, id: string, failure: unknown): Promise<never> {
+    const error = authUnavailable(failure, 'Code delivery could not be confirmed. Try again later.');
+    const retry = error.status === 429 ? Math.max(60, boundedRetryAfter(String(error.retryAfterSeconds || 60))) : null;
+    await db.query(`UPDATE ${table} SET verified=true,retry_after=CASE WHEN $2::int IS NULL THEN NULL ELSE clock_timestamp()+$2*INTERVAL '1 second' END
+      WHERE id=$1 AND delivered=false`, [id, retry]).catch(error => { throw authUnavailable(error); });
+    throw new AuthError(error.message, error.status, retry ?? error.retryAfterSeconds);
+  }
+
+  private async profileSession(client: PoolClient, userId: string) {
+    const profile = await client.query('SELECT * FROM users WHERE id=$1', [userId]);
+    const user = profile.rows[0];
+    if (!user) throw new AuthError('Sign-in is temporarily unavailable. Please try again.', 503);
+    const token = this.generateToken(user.id, user.email, user.phone_number);
+    return { user, token };
   }
 
   // Ensure users, auth_identities, email_otps, and phone_otps tables exist
@@ -80,14 +160,19 @@ export class AuthService {
         );
 
         CREATE INDEX IF NOT EXISTS idx_phone_otps_phone ON phone_otps(phone_number);
+        ALTER TABLE email_otps ADD COLUMN IF NOT EXISTS delivered BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE email_otps ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ;
+        ALTER TABLE phone_otps ADD COLUMN IF NOT EXISTS delivered BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE phone_otps ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ;
       `);
+      const { initializeGoogleNativeHandoffs } = await import('./google-native.service.js');
+      await initializeGoogleNativeHandoffs();
       console.log('✅ Users, Auth Identities, Email OTP, and Phone OTP tables verified in PostgreSQL');
     } catch (err) {
       console.error('❌ Failed to ensure auth tables exist:', err);
       throw err;
     }
   }
-
   // Sign JWT token for user
   public generateToken(userId: string, email?: string, phoneNumber?: string): string {
     return jwt.sign(
@@ -96,321 +181,96 @@ export class AuthService {
       { expiresIn: '30d', audience: 'neuro-series-verified-session' }
     );
   }
-
-  // Send 6-digit OTP to Email
-  public async sendEmailOtp(rawEmail: string) {
-    const email = rawEmail.trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      throw new Error('Please enter a valid email address');
-    }
-
-    // Generate 6-digit OTP
+  public async sendEmailOtp(rawEmail: unknown) {
+    const email = normalizeEmail(rawEmail);
     const otp = randomInt(100000, 1000000).toString();
-
-    // Invalidate existing unused OTPs
-    await this.storeOtp('email_otps', 'email', email, otp, 10);
-
-
-    // Send email via nodemailer if SMTP configured
-    let emailSent = false;
-    const cleanPass = ENV.SMTP_PASS.trim().replace(/\s+/g, '');
-    if (ENV.SMTP_USER && cleanPass) {
-      try {
-        const isGmail = ENV.SMTP_HOST.includes('gmail.com');
-        const transporter = nodemailer.createTransport(
-          isGmail
-            ? {
-                service: 'gmail',
-                auth: {
-                  user: ENV.SMTP_USER,
-                  pass: cleanPass,
-                },
-              }
-            : {
-                host: ENV.SMTP_HOST,
-                port: ENV.SMTP_PORT,
-                secure: ENV.SMTP_PORT === 465,
-                auth: {
-                  user: ENV.SMTP_USER,
-                  pass: cleanPass,
-                },
-                tls: {
-                  rejectUnauthorized: false,
-                },
-              }
-        );
-
-        await transporter.sendMail({
-          from: ENV.SMTP_FROM,
-          to: email,
-          subject: `${otp} is your Neuro Series verification code`,
-          html: `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 28px; background-color: #f8fafc; border-radius: 20px; border: 1px solid #e2e8f0;">
-              <div style="text-align: center; margin-bottom: 24px;">
-                <h1 style="color: #0284c7; font-size: 26px; font-weight: 800; margin: 0; letter-spacing: -0.5px;">Neuro Series</h1>
-                <p style="color: #64748b; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.5px; margin-top: 4px;">Smart Home Automation</p>
-              </div>
-              <div style="background-color: #ffffff; padding: 32px 24px; border-radius: 16px; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05); text-align: center; border: 1px solid #f1f5f9;">
-                <h2 style="color: #0f172a; font-size: 18px; font-weight: 700; margin: 0 0 8px;">Sign in verification</h2>
-                <p style="color: #475569; font-size: 14px; margin: 0 0 24px; line-height: 1.5;">Enter the following 6-digit verification code to sign in to your Neuro Series account:</p>
-                <div style="display: inline-block; font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #0284c7; background: #f0f9ff; padding: 14px 28px; border-radius: 12px; border: 2px dashed #38bdf8;">
-                  ${otp}
-                </div>
-                <p style="color: #94a3b8; font-size: 12px; margin-top: 24px; margin-bottom: 0;">This code is valid for 10 minutes. Do not share this code with anyone.</p>
-              </div>
-              <p style="text-align: center; color: #94a3b8; font-size: 11px; margin-top: 20px;">&copy; 2026 Neuro Series. All rights reserved.</p>
-            </div>
-          `,
-        });
-        emailSent = true;
-        console.log(`📧 [EMAIL SENT] Verification code successfully sent to ${email} via ${ENV.SMTP_USER}`);
-      } catch {
-        console.error('Email OTP delivery failed');
-      }
-    }
-    if (!emailSent) {
-      await db.query('DELETE FROM email_otps WHERE email = $1 AND otp = $2', [email, otp]);
-      throw new Error('Email delivery unavailable. Try again later.');
-    }
-
-    return {
-      success: true,
-      message: 'Verification code sent to your email',
-      email,
-    };
-  }
-
-  // Verify 6-digit OTP and Sign In / Register User
-  public async verifyEmailOtp(rawEmail: string, rawOtp: string, fullName?: string) {
-    const email = rawEmail.trim().toLowerCase();
-    const otp = rawOtp.trim();
-
-    if (!email || !otp) {
-      throw new Error('Email and verification code are required');
-    }
-
-    const client = await db.connect();
+    const id = await this.storeOtp('email_otps', 'email', email, otp, 10);
+    let transport: ReturnType<typeof nodemailer.createTransport> | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await client.query('BEGIN');
-
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['email_otps:' + email]);
-      // Verify OTP in email_otps table
-      const otpRes = await client.query(
-        `SELECT id, attempts, expires_at 
-         FROM email_otps 
-         WHERE email = $1 AND otp = $2 AND verified = FALSE AND expires_at > NOW() AND attempts < 5 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-        [email, otp]
-      );
-
-      if (otpRes.rows.length === 0) {
-        await client.query(
-          `UPDATE email_otps SET attempts = attempts + 1 WHERE email = $1 AND verified = FALSE AND expires_at > NOW() AND attempts < 5`,
-          [email]
-        );
-        await client.query('COMMIT');
-        throw new Error('Invalid or expired verification code');
+      const pass = ENV.SMTP_PASS.trim().replace(/\s+/g, '');
+      if (!ENV.SMTP_USER || !pass) throw new AuthError('Email delivery is unavailable. Try again later.', 503);
+      transport = nodemailer.createTransport({
+        ...(ENV.SMTP_HOST.includes('gmail.com') ? { service: 'gmail' } : {host: ENV.SMTP_HOST, port: ENV.SMTP_PORT, secure: ENV.SMTP_PORT === 465}),
+        auth: { user: ENV.SMTP_USER, pass },
+        connectionTimeout: 4000, greetingTimeout: 4000, socketTimeout: 8000,
+      });
+      const info = await Promise.race([
+        transport.sendMail({ from: ENV.SMTP_FROM, to: email, subject: `${otp} is your Neuro Series verification code`, html: emailHtml(otp) }),
+        new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new AuthError('Email delivery could not be confirmed. Try again later.', 503)), 10000); }),
+      ]);
+      if (!Array.isArray(info.accepted) || !info.accepted.some((address: string | { address: string }) => (typeof address === 'string' ? address : address.address)?.toLowerCase() === email) || info.rejected?.length) {
+        throw new AuthError('Email delivery could not be confirmed. Try again later.', 503);
       }
-
-      // Mark OTP as verified
-      await client.query(
-        `UPDATE email_otps SET verified = TRUE WHERE id = $1`,
-        [otpRes.rows[0].id]
-      );
-
-      // Check if user exists by email
-      const existingUser = await client.query(
-        `SELECT id, full_name, email, phone_number, avatar_url FROM users WHERE email = $1`,
-        [email]
-      );
-
-      let userId: string;
-
-      if (existingUser.rows.length > 0) {
-        userId = existingUser.rows[0].id;
-        await client.query(
-          `INSERT INTO auth_identities (user_id, provider, provider_key, last_login)
-           VALUES ($1, 'email', $2, NOW())
-           ON CONFLICT (provider, provider_key) DO UPDATE SET last_login = NOW()`,
-          [userId, email]
-        );
-      } else {
-        const defaultName = fullName?.trim() || email.split('@')[0] || 'Neuro Series User';
-        const newUserRes = await client.query(
-          `INSERT INTO users (full_name, email)
-           VALUES ($1, $2)
-           ON CONFLICT (email) DO UPDATE SET updated_at = NOW()
-           RETURNING id, full_name, email, phone_number, avatar_url`,
-          [defaultName, email]
-        );
-        userId = newUserRes.rows[0].id;
-
-        await client.query(
-          `INSERT INTO auth_identities (user_id, provider, provider_key, last_login)
-           VALUES ($1, 'email', $2, NOW())
-           ON CONFLICT (provider, provider_key) DO UPDATE SET last_login = NOW()`,
-          [userId, email]
-        );
-      }
-
-      await client.query('COMMIT');
-
-      const userProfile = await db.query('SELECT * FROM users WHERE id = $1', [userId]);
-      const user = userProfile.rows[0];
-      const token = this.generateToken(user.id, user.email, user.phone_number);
-
-      console.log(`✅ [EMAIL OTP VERIFIED] User ${user.email} (${user.id}) signed in successfully`);
-      return { user, token };
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
+    } catch (error) { await this.failOtp('email_otps', id, error); }
+    finally { if (timeout) clearTimeout(timeout); transport?.close(); }
+    await this.activateOtp('email_otps', 'email', email, id, 10);
+    return { success: true, message: 'Verification code sent to your email', email, resendAfterSeconds: 60, expiresInSeconds: 600 };
   }
 
-  // Send 6-digit OTP to WhatsApp via OpenWA Gateway (5-minute expiry)
-  public async sendWhatsAppOtp(rawPhone: string) {
-    const cleanPhone = openwaService.cleanPhoneNumber(rawPhone);
-    if (!cleanPhone || cleanPhone.length < 10) {
-      throw new Error('Please enter a valid phone number (at least 10 digits)');
-    }
-
-    // Generate 6-digit OTP
+  public async sendWhatsAppOtp(rawPhone: unknown) {
+    const phone = normalizePhone(rawPhone);
     const otp = randomInt(100000, 1000000).toString();
-    await this.storeOtp('phone_otps', 'phone_number', cleanPhone, otp, 5);
-
-    // Dispatch via OpenWA WhatsApp Gateway
+    const id = await this.storeOtp('phone_otps', 'phone_number', phone, otp, 5);
     let messageId: string | undefined;
     try {
-      const sendRes = await openwaService.sendOtp(cleanPhone, otp, 5);
-      messageId = sendRes.messageId;
-    } catch {
-      await db.query('DELETE FROM phone_otps WHERE phone_number = $1 AND otp = $2', [cleanPhone, otp]);
-      throw new Error('WhatsApp delivery unavailable. Try again later.');
-    }
-
-    return {
-      success: true,
-      message: 'Verification code sent to your WhatsApp',
-      phoneNumber: cleanPhone,
-      messageId,
-    };
+      const sent = await openwaService.sendOtp(phone, otp, 5);
+      if (sent.success !== true) throw new AuthError('WhatsApp delivery could not be confirmed. Try again later.', 503);
+      messageId = sent.messageId;
+    } catch (error) { return this.failOtp('phone_otps', id, error); }
+    await this.activateOtp('phone_otps', 'phone_number', phone, id, 5);
+    return { success: true, message: 'Verification code sent to your WhatsApp', phoneNumber: phone, messageId, resendAfterSeconds: 60, expiresInSeconds: 300 };
   }
 
-  // Verify 6-digit WhatsApp OTP and Sign In / Register User
-  public async verifyWhatsAppOtp(rawPhone: string, rawOtp: string, fullName?: string) {
-    const cleanPhone = openwaService.cleanPhoneNumber(rawPhone);
-    const otp = rawOtp.trim();
-
-    if (!cleanPhone || !otp) {
-      throw new Error('Phone number and verification code are required');
-    }
-
-    let isMatch = false;
-
-    // Check DB first
-    try {
-      const client = await db.connect();
-      try {
-        await client.query('BEGIN');
-
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['phone_otps:' + cleanPhone]);
-        const otpRes = await client.query(
-          `SELECT id, attempts, expires_at 
-           FROM phone_otps 
-           WHERE phone_number = $1 AND otp = $2 AND verified = FALSE AND expires_at > NOW() AND attempts < 5 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-          [cleanPhone, otp]
-        );
-
-        if (otpRes.rows.length > 0) {
-          isMatch = true;
-          await client.query(`UPDATE phone_otps SET verified = TRUE WHERE id = $1`, [otpRes.rows[0].id]);
-        } else {
-          await client.query(
-            `UPDATE phone_otps SET attempts = attempts + 1 WHERE phone_number = $1 AND verified = FALSE AND expires_at > NOW() AND attempts < 5`,
-            [cleanPhone]
-          );
-        }
-
-        if (isMatch) {
-          // Find or create user
-          const existingUser = await client.query(
-            `SELECT id, full_name, email, phone_number, avatar_url FROM users WHERE phone_number = $1`,
-            [cleanPhone]
-          );
-
-          let userId: string;
-
-          if (existingUser.rows.length > 0) {
-            userId = existingUser.rows[0].id;
-            await client.query(
-              `INSERT INTO auth_identities (user_id, provider, provider_key, last_login)
-               VALUES ($1, 'whatsapp', $2, NOW())
-               ON CONFLICT (provider, provider_key) DO UPDATE SET last_login = NOW()`,
-              [userId, cleanPhone]
-            );
-          } else {
-            const defaultName = fullName?.trim() || `User ${cleanPhone.slice(-4)}`;
-            const newUserRes = await client.query(
-              `INSERT INTO users (full_name, phone_number)
-               VALUES ($1, $2)
-               ON CONFLICT (phone_number) DO UPDATE SET updated_at = NOW()
-               RETURNING id, full_name, email, phone_number, avatar_url`,
-              [defaultName, cleanPhone]
-            );
-            userId = newUserRes.rows[0].id;
-
-            await client.query(
-              `INSERT INTO auth_identities (user_id, provider, provider_key, last_login)
-               VALUES ($1, 'whatsapp', $2, NOW())
-               ON CONFLICT (provider, provider_key) DO UPDATE SET last_login = NOW()`,
-              [userId, cleanPhone]
-            );
-          }
-
-          await client.query('COMMIT');
-
-          const userProfile = await db.query('SELECT * FROM users WHERE id = $1', [userId]);
-          const user = userProfile.rows[0];
-          const token = this.generateToken(user.id, user.email, user.phone_number);
-
-          // Clear from in-memory cache
-
-          console.log(`✅ [WHATSAPP OTP VERIFIED] User ${cleanPhone} (${user.id}) signed in successfully`);
-          return { user, token };
-        }
-
-        await client.query('COMMIT');
-      } catch (dbErr) {
-        await client.query('ROLLBACK');
-        throw dbErr;
-      } finally {
-        client.release();
+  private async verifyOtp(table: OtpTable, column: OtpColumn, provider: 'email' | 'whatsapp', identity: string, otp: string, name?: string) {
+    const session = await authTransaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table + ':' + identity]);
+      const match = await client.query(`SELECT id FROM ${table} WHERE ${column}=$1 AND otp=$2 AND delivered=true AND verified=false
+        AND expires_at>clock_timestamp() AND attempts<5 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [identity, otp]);
+      if (!match.rowCount) {
+        await client.query(`UPDATE ${table} SET attempts=attempts+1 WHERE ${column}=$1 AND delivered=true AND verified=false AND expires_at>clock_timestamp() AND attempts<5`, [identity]);
+        return null;
       }
-    } catch (dbErr) {
-      console.error('Database error during WhatsApp OTP verification:', dbErr);
-      throw new Error('Invalid or expired verification code');
-    }
+      await client.query(`UPDATE ${table} SET verified=true WHERE id=$1`, [match.rows[0].id]);
+      const defaultName = name || (provider === 'email' ? identity.split('@')[0] : `User ${identity.slice(-4)}`) || 'Neuro Series User';
+      const user = await client.query(`INSERT INTO users(full_name,${column}) VALUES($1,$2) ON CONFLICT(${column}) DO UPDATE SET updated_at=clock_timestamp() RETURNING id`, [defaultName, identity]);
+      const userId = user.rows[0].id;
+      await client.query(`INSERT INTO auth_identities(user_id,provider,provider_key,last_login) VALUES($1,$2,$3,clock_timestamp())
+        ON CONFLICT(provider,provider_key) DO UPDATE SET last_login=clock_timestamp()`, [userId, provider, identity]);
+      return this.profileSession(client, userId);
+    });
+    if (!session) throw new AuthError('Invalid or expired verification code');
+    return session;
+  }
 
-    if (!isMatch) {
-      throw new Error('Invalid or expired verification code');
-    }
+  public async verifyEmailOtp(rawEmail: unknown, rawOtp: unknown, fullName?: unknown) {
+    return this.verifyOtp('email_otps', 'email', 'email', normalizeEmail(rawEmail), normalizeOtp(rawOtp), normalizeFullName(fullName));
+  }
+
+  public async verifyWhatsAppOtp(rawPhone: unknown, rawOtp: unknown, fullName?: unknown) {
+    return this.verifyOtp('phone_otps', 'phone_number', 'whatsapp', normalizePhone(rawPhone), normalizeOtp(rawOtp), normalizeFullName(fullName));
   }
 
   // Google OAuth Login / Registration
   public async handleGoogleAuth(params: { idToken?: string; accessToken?: string }) {
     const { idToken, accessToken } = params;
+    if (idToken !== undefined && (typeof idToken !== 'string' || !idToken.trim() || idToken.length > 16384) ||
+      accessToken !== undefined && (typeof accessToken !== 'string' || !accessToken.trim() || accessToken.length > 16384) || !idToken && !accessToken) {
+      throw new AuthError('A valid Google sign-in token is required.');
+    }
+    const googleSignal = AbortSignal.timeout(10000);
+    const googleClient = googleClientFor(googleSignal);
     const validAudiences = [
       ENV.GOOGLE_WEB_CLIENT_ID,
       ENV.GOOGLE_ANDROID_CLIENT_ID,
       ENV.GOOGLE_IOS_CLIENT_ID,
     ].filter(Boolean);
 
-    if (!validAudiences.length) throw new Error('Google sign-in is unavailable.');
+    if (!validAudiences.length) throw new AuthError('Google sign-in is unavailable. Try another sign-in method.', 503);
 
     let googleSub: string;
     let email: string | null = null;
+    let needsEmailVerification = false;
     let fullName = 'Neuro Series User';
     let avatarUrl: string | null = null;
 
@@ -425,11 +285,13 @@ export class AuthService {
           throw new Error('Invalid Google token payload');
         }
         googleSub = payload.sub;
-        email = payload.email_verified === true ? payload.email?.trim().toLowerCase() || null : null;
+        const identity = googleEmailIdentity(payload.email, payload.email_verified, payload.hd);
+        email = identity.email;
+        needsEmailVerification = identity.needsEmailVerification;
         fullName = payload.name || 'Neuro Series User';
         avatarUrl = payload.picture || null;
       } catch (err: unknown) {
-        throw new Error('Google ID token verification failed');
+        throw googleFailure(err, googleSignal, 'Google ID token verification failed');
       }
     } else if (accessToken) {
       try {
@@ -437,14 +299,17 @@ export class AuthService {
         if (!validAudiences.includes(tokenInfo.aud)) throw new Error('Invalid Google token audience');
         const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${accessToken}` },
+          signal: googleSignal,
         });
         if (!userInfoRes.ok) {
-          throw new Error(`Google userinfo returned status ${userInfoRes.status}`);
+          if (userInfoRes.status === 429) throw new AuthError('Google sign-in is busy. Please try again shortly.', 429, boundedRetryAfter(userInfoRes.headers.get('Retry-After')));
+          throw new AuthError('Google access token verification failed', userInfoRes.status >= 500 ? 503 : 400);
         }
         const info = await userInfoRes.json() as {
           sub: string;
           email?: string;
           email_verified?: boolean;
+          hd?: string;
           name?: string;
           picture?: string;
         };
@@ -452,20 +317,27 @@ export class AuthService {
           throw new Error('Failed to retrieve user info from Google');
         }
         googleSub = info.sub;
-        email = info.email_verified === true ? info.email?.trim().toLowerCase() || null : null;
+        const identity = googleEmailIdentity(info.email, info.email_verified, info.hd);
+        email = identity.email;
+        needsEmailVerification = identity.needsEmailVerification;
         fullName = info.name || 'Neuro Series User';
         avatarUrl = info.picture || null;
       } catch (err: unknown) {
-        throw new Error('Google access token verification failed');
+        throw googleFailure(err, googleSignal, 'Google access token verification failed');
       }
     } else {
       throw new Error('Either idToken or accessToken is required for Google Sign-In');
     }
 
+    if (typeof googleSub !== 'string' || !googleSub || googleSub.length > 255) throw new AuthError('Google token identity is invalid.');
+    fullName = normalizeFullName(fullName) || 'Neuro Series User';
+
     // Check if auth identity exists
-    const client = await db.connect();
+    const client = await db.connect().catch(error => { throw authUnavailable(error); });
     try {
       await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout='3s'");
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['google:' + googleSub]);
 
       const existingIdentity = await client.query(
         'SELECT user_id FROM auth_identities WHERE provider = $1 AND provider_key = $2',
@@ -482,6 +354,9 @@ export class AuthService {
           ['google', googleSub]
         );
       } else {
+        // A previously linked Google sub is authoritative for its own binding.
+        // A new sub cannot claim a third-party mailbox merely from email_verified.
+        if (needsEmailVerification) throw new AuthError('Please sign in with an email verification code for this address.', 409);
         // Create new user in users table
         const newUserRes = await client.query(
           `INSERT INTO users (full_name, email, avatar_url)
@@ -501,17 +376,12 @@ export class AuthService {
         );
       }
 
+      const session = await this.profileSession(client, userId);
       await client.query('COMMIT');
-
-      // Fetch complete user profile
-      const userProfile = await db.query('SELECT * FROM users WHERE id = $1', [userId]);
-      const user = userProfile.rows[0];
-      const token = this.generateToken(user.id, user.email, user.phone_number);
-
-      return { user, token };
+      return session;
     } catch (error) {
       await client.query('ROLLBACK');
-      throw error;
+      throw authUnavailable(error);
     } finally {
       client.release();
     }

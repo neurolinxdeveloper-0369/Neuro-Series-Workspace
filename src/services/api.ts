@@ -46,6 +46,25 @@ export class ApiSecurityError extends Error {
   }
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly retryAfterSeconds?: number;
+  constructor(message: string, status: number, retryAfterSeconds?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+function parseRetryAfterSeconds(bodyValue: unknown, header: string | null): number | undefined {
+  if (typeof bodyValue === 'number' && Number.isFinite(bodyValue) && bodyValue > 0) return Math.min(3600, Math.ceil(bodyValue));
+  const value = header?.trim();
+  const seconds = value && /^\d+$/.test(value) ? Number(value)
+    : value ? Math.ceil((Date.parse(value) - Date.now()) / 1000) : undefined;
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? Math.min(3600, Math.ceil(seconds)) : undefined;
+}
+
 /**
  * Validates target URL against strict production security standards.
  * Rejects insecure HTTP and localhost calls when in production (except AP 192.168.4.1).
@@ -107,7 +126,8 @@ export async function secureApiCall<T>(endpoint: string, options: ApiRequestOpti
         : response.status === 404 || response.status >= 500
           ? 'The service is unavailable. Try again shortly.'
           : 'The request could not be completed.';
-      throw new Error(`API Error [${response.status}]: ${detail}`);
+      const retryAfterSeconds = parseRetryAfterSeconds(body?.retryAfterSeconds, response.headers.get('Retry-After'));
+      throw new ApiError(`API Error [${response.status}]: ${detail}`, response.status, retryAfterSeconds);
     }
 
     const contentType = response.headers.get('content-type') || '';
@@ -115,6 +135,13 @@ export async function secureApiCall<T>(endpoint: string, options: ApiRequestOpti
       return (await response.json()) as T;
     }
     return (await response.text()) as unknown as T;
+  } catch (error) {
+    if (error instanceof ApiError || error instanceof ApiSecurityError) throw error;
+    if (controller.signal.aborted || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
+      throw new Error('The request timed out. Check your connection and try again.');
+    }
+    if (error instanceof TypeError) throw new Error('Could not connect. Check your internet connection and try again.');
+    throw error;
   } finally {
     clearTimeout(timeoutId);
   }

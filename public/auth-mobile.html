@@ -30,16 +30,8 @@
   </style>
 </head>
 <body>
-  <div class="spinner"></div>
-  <div>Connecting to Google...</div>
-  <script>
-    const CLIENT_ID = '600716895881-bjunr7bllqd3ccgmnmfmub46cfu0q8ug.apps.googleusercontent.com';
-    const redirectUri = encodeURIComponent('https://neurolinx.in/neuro-series/');
-    const googleAuthUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + CLIENT_ID + 
-      '&redirect_uri=' + redirectUri + 
-      '&response_type=token&scope=' + encodeURIComponent('openid profile email') + 
-      '&prompt=select_account';
-    window.location.replace(googleAuthUrl);
-  </script>
+  <h1>Start sign-in from Neuro Touch</h1>
+  <p>This older sign-in page is no longer used. Update the app, then select Continue with Google.</p>
+  <a href="https://neurolinx.in/neuro-series/">Open Neuro Touch on the web</a>
 </body>
 </html>

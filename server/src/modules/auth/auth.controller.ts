@@ -1,105 +1,48 @@
 import { Router, type Response } from 'express';
 import { authService } from './auth.service.js';
+import { AuthError, authUnavailable } from './auth-errors.js';
 import { authenticateToken, type AuthenticatedRequest } from './auth.middleware.js';
+import { googleNativeRouter } from './google-native.controller.js';
 
 export const authRouter = Router();
+authRouter.use('/google/native', googleNativeRouter);
 
-// POST /api/auth/google
+const failure = (res: Response, error: unknown) => {
+  const issue: AuthError = authUnavailable(error);
+  if (issue.retryAfterSeconds) res.setHeader('Retry-After', String(issue.retryAfterSeconds));
+  return res.status(issue.status).json({success:false,error:issue.message,...(issue.retryAfterSeconds ? {retryAfterSeconds:issue.retryAfterSeconds} : {})});
+};
+
 authRouter.post('/google', async (req, res) => {
-  try {
-    const { idToken, accessToken } = req.body;
-    if (!idToken && !accessToken) {
-      return res.status(400).json({ success: false, error: 'idToken or accessToken is required' });
-    }
-
-    const result = await authService.handleGoogleAuth({ idToken, accessToken });
-    return res.json({ success: true, ...result });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Google authentication failed';
-    return res.status(400).json({ success: false, error: message });
-  }
+  try { return res.json({success:true,...await authService.handleGoogleAuth({idToken:req.body?.idToken,accessToken:req.body?.accessToken})}); }
+  catch (error) { return failure(res,error); }
 });
 
-// POST /api/auth/send-otp
-authRouter.post('/send-otp', async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, error: 'Email address is required' });
-    }
-
-    const result = await authService.sendEmailOtp(email);
-    return res.json(result);
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to send OTP';
-    return res.status(400).json({ success: false, error: message });
-  }
+authRouter.post('/send-otp', async (req,res) => {
+  try { return res.json(await authService.sendEmailOtp(req.body?.email)); }
+  catch (error) { return failure(res,error); }
 });
 
-// POST /api/auth/verify-otp
-authRouter.post('/verify-otp', async (req, res) => {
-  try {
-    const { email, otp, fullName } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ success: false, error: 'Email and verification code are required' });
-    }
-
-    const result = await authService.verifyEmailOtp(email, otp, fullName);
-    return res.json({ success: true, ...result });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'OTP verification failed';
-    return res.status(400).json({ success: false, error: message });
-  }
+authRouter.post('/verify-otp', async (req,res) => {
+  try { return res.json({success:true,...await authService.verifyEmailOtp(req.body?.email,req.body?.otp,req.body?.fullName)}); }
+  catch (error) { return failure(res,error); }
 });
 
-// POST /api/auth/whatsapp/send-otp and /api/auth/send-whatsapp-otp
-authRouter.post(['/whatsapp/send-otp', '/send-whatsapp-otp', '/whatsapp-otp'], async (req, res) => {
-  try {
-    const phoneNumber = req.body.phoneNumber || req.body.phone;
-    if (!phoneNumber) {
-      return res.status(400).json({ success: false, error: 'Phone number is required' });
-    }
-
-    const result = await authService.sendWhatsAppOtp(phoneNumber);
-    return res.json(result);
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to send WhatsApp OTP';
-    return res.status(400).json({ success: false, error: message });
-  }
+authRouter.post(['/whatsapp/send-otp','/send-whatsapp-otp','/whatsapp-otp'], async (req,res) => {
+  try { return res.json(await authService.sendWhatsAppOtp(req.body?.phoneNumber ?? req.body?.phone)); }
+  catch (error) { return failure(res,error); }
 });
 
-// POST /api/auth/whatsapp/verify-otp and /api/auth/verify-whatsapp-otp
-authRouter.post(['/whatsapp/verify-otp', '/verify-whatsapp-otp', '/phone'], async (req, res) => {
-  try {
-    const phoneNumber = req.body.phoneNumber || req.body.phone;
-    const { otp, fullName } = req.body;
-    if (!phoneNumber || !otp) {
-      return res.status(400).json({ success: false, error: 'Phone number and verification code are required' });
-    }
-
-    const result = await authService.verifyWhatsAppOtp(phoneNumber, otp, fullName);
-    return res.json({ success: true, ...result });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'WhatsApp OTP verification failed';
-    return res.status(400).json({ success: false, error: message });
-  }
+authRouter.post(['/whatsapp/verify-otp','/verify-whatsapp-otp','/phone'], async (req,res) => {
+  try { return res.json({success:true,...await authService.verifyWhatsAppOtp(req.body?.phoneNumber ?? req.body?.phone,req.body?.otp,req.body?.fullName)}); }
+  catch (error) { return failure(res,error); }
 });
 
-// GET /api/auth/me (Protected)
-authRouter.get('/me', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+authRouter.get('/me', authenticateToken, async (req:AuthenticatedRequest,res:Response) => {
   try {
-    if (!req.user?.id) {
-      return res.status(401).json({ success: false, error: 'Unauthorized' });
-    }
-
+    if (!req.user?.id) return res.status(401).json({success:false,error:'Unauthorized'});
     const user = await authService.getUserById(req.user.id);
-    if (!user) {
-      return res.status(404).json({ success: false, error: 'User not found' });
-    }
-
-    return res.json({ success: true, user });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch user';
-    return res.status(500).json({ success: false, error: message });
-  }
+    if (!user) return res.status(404).json({success:false,error:'User not found'});
+    return res.json({success:true,user});
+  } catch (error) { return failure(res,error); }
 });
