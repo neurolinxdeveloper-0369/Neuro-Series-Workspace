@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import type { ProvisionDeviceDTO } from './device.types.js';
 import { getDeviceModel } from '../../config/device-models.js';
 
-type ProvisioningCode = 'INVALID_PROVISIONING_INPUT' | 'LOCATION_NOT_FOUND' | 'ROOM_NOT_FOUND' | 'DEVICE_REGISTRATION_CONFLICT' | 'DEVICE_MODEL_CONFLICT' | 'PROVISIONING_BUSY' | 'PROVISIONING_UNAVAILABLE';
+type ProvisioningCode = 'INVALID_PROVISIONING_INPUT' | 'LOCATION_NOT_FOUND' | 'ROOM_NOT_FOUND' | 'DEVICE_REGISTRATION_CONFLICT' | 'DEVICE_MODEL_CONFLICT' | 'DEVICE_ENDPOINT_CONFLICT' | 'PROVISIONING_BUSY' | 'PROVISIONING_UNAVAILABLE';
 export class ProvisioningError extends Error {
   constructor(message: string, public status: number, public code: ProvisioningCode) { super(message); }
 }

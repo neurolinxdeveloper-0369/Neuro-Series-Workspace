@@ -16,6 +16,7 @@ export const otaApi = {
     const token = sessionStorage.getItem(OTA_TOKEN) || '';
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method: options.method || (body === undefined ? 'GET' : 'POST'),
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000),

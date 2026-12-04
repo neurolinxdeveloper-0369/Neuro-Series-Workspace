@@ -6,7 +6,7 @@ import { isDeviceOnline } from '../utils/deviceFreshness';
 
 type Pending = { channel: number; target: boolean; requestedAt: number; baseline: number; expiresAt: number; sequence: number };
 
-export function DeviceEndpointControls({ device, online }: { device: Device; online: boolean }) {
+export function DeviceEndpointControls({ device, online, readOnlyReason }: { device: Device; online: boolean; readOnlyReason?: string }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [confirm, setConfirm] = useState<{ channel: number; name: string; target: boolean } | null>(null);
   const [message, setMessage] = useState('');
@@ -18,9 +18,9 @@ export function DeviceEndpointControls({ device, online }: { device: Device; onl
   const endpoints = Array.isArray(device.endpoints) ? device.endpoints.filter(endpoint => endpoint && typeof endpoint.id === 'string') : [];
   const controls = getControllableRelayChannels(device.model_code, endpoints);
   const available = online && isDeviceOnline(device);
-  const canControl = device.can_control !== false;
+  const canControl = device.can_control !== false && !readOnlyReason;
   const current = () => mounted.current && authStorage.isCurrentSession(session) && latest.current.device.id === device.id;
-  const canSend = (channel: number) => current() && latest.current.online && isDeviceOnline(latest.current.device) && latest.current.device.can_control !== false && navigator.onLine !== false && !!getRelayControl(latest.current.device.model_code, channel, latest.current.device.endpoints);
+  const canSend = (channel: number) => current() && !readOnlyReason && latest.current.online && isDeviceOnline(latest.current.device) && latest.current.device.can_control !== false && navigator.onLine !== false && !!getRelayControl(latest.current.device.model_code, channel, latest.current.device.endpoints);
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; active.current = null; }; }, []);
   useEffect(() => {
@@ -63,7 +63,7 @@ export function DeviceEndpointControls({ device, online }: { device: Device; onl
   }
 
   return <section className="space-y-4 rounded-3xl bg-white p-4 text-slate-900 shadow-sm sm:p-6">
-    <div><h2 className="text-lg font-bold">Controls and readings</h2><p className="mt-1 text-sm text-slate-600">{available ? 'Values update when the device reports them.' : 'Device offline. Any readings shown are the last reported values.'}</p>{!canControl && <p className="mt-2 text-sm text-slate-600">View-only access. Device controls are unavailable.</p>}{!controls.length && endpoints.some(endpoint => endpoint.endpoint_type === 'RELAY') && <p className="mt-2 text-sm text-slate-600">This model has no supported switch command for its registered endpoints.</p>}</div>
+    <div><h2 className="text-lg font-bold">Controls and readings</h2><p className="mt-1 text-sm text-slate-600">{available ? 'Values update when the device reports them.' : 'Device offline. Any readings shown are the last reported values.'}</p>{readOnlyReason ? <p className="mt-2 text-sm text-slate-600">{readOnlyReason}</p> : !canControl && <p className="mt-2 text-sm text-slate-600">View-only access. Device controls are unavailable.</p>}{!controls.length && endpoints.some(endpoint => endpoint.endpoint_type === 'RELAY') && <p className="mt-2 text-sm text-slate-600">This model has no supported switch command for its registered endpoints.</p>}</div>
     {!endpoints.length && <p className="text-sm text-slate-600">No controls or sensors have been registered for this device.</p>}
     <ul className="divide-y divide-slate-200">{endpoints.map(endpoint => {
       const control = controls.find(item => item.endpointIndex === endpoint.endpoint_index);

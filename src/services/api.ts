@@ -1,39 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 import { sessionStore } from './sessionStore';
+import { resolveClientConnections, resolveApiEndpoint } from '../utils/connectionEnvironment';
 
 /**
  * Strict Production API Client
- * - Enforces HTTPS and blocks accidental localhost calls in production
- * - Automatically routes to https://neurolinx.in/neuro-series/api on native mobile (APK/IPA)
- * - Enforces strict security headers and bearer token authentication
+ * - Shares one validated HTTP/WebSocket/environment profile
+ * - Limits authenticated requests to that API origin and path without redirects
  * - Handles error normalization and request timeouts
  */
 
-const getApiBaseUrl = (): string => {
-  const envUrl = import.meta.env.VITE_API_BASE_URL;
-  if (envUrl && !envUrl.startsWith('/')) {
-    return envUrl.replace(/\/+$/, '');
-  }
-
-  // When running inside Capacitor native mobile container (Android/iOS)
-  if (typeof window !== 'undefined') {
-    const isNative = Capacitor.isNativePlatform() || 
-      window.location.protocol === 'capacitor:' || 
-      (window.location.hostname === 'localhost' && !import.meta.env.DEV);
-    if (isNative) {
-      return 'https://neurolinx.in/neuro-series/api';
-    }
-  }
-
-  if (import.meta.env.DEV) {
-    return 'http://localhost:3056/api';
-  }
-
-  const basePath = (import.meta.env.BASE_URL || '/neuro-series/').replace(/\/+$/, '');
-  return `${basePath}/api`;
-};
-
-export const API_BASE_URL = getApiBaseUrl();
+export const CLIENT_CONNECTIONS = resolveClientConnections(import.meta.env,
+  Capacitor.isNativePlatform() || (typeof window !== 'undefined' && window.location.protocol === 'capacitor:'),
+  typeof window !== 'undefined' ? window.location : undefined);
+export const API_BASE_URL = CLIENT_CONNECTIONS.apiBaseUrl;
+export const WEBSOCKET_URL = CLIENT_CONNECTIONS.socketUrl;
 
 export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
@@ -75,29 +55,11 @@ function parseRetryAfterSeconds(bodyValue: unknown, header: string | null): numb
 }
 
 /**
- * Validates target URL against strict production security standards.
- * Rejects insecure HTTP and localhost calls when in production (except AP 192.168.4.1).
+ * Cloud API requests never use the separate, unauthenticated device setup transport.
  */
 export const validateEndpointSecurity = (url: string): string => {
-  const isProduction = import.meta.env.PROD;
-  
-  // Resolve relative endpoints to the API base URL
-  const fullUrl = (url.startsWith('http://') || url.startsWith('https://'))
-    ? url 
-    : `${API_BASE_URL}${url.startsWith('/') ? '' : '/'}${url}`;
-
-  if (isProduction) {
-    // Only block localhost if not on native platform or explicitly calling local server
-    if (!Capacitor.isNativePlatform() && (fullUrl.includes('localhost:') || fullUrl.includes('127.0.0.1:'))) {
-      throw new ApiSecurityError(`[Security Blocked] Insecure localhost API calls are forbidden in production: ${fullUrl}`);
-    }
-    if (fullUrl.startsWith('http://') && !fullUrl.includes('192.168.4.1')) {
-      // Force HTTPS upgrade in production for external links
-      return fullUrl.replace('http://', 'https://');
-    }
-  }
-
-  return fullUrl;
+  try { return resolveApiEndpoint(url, API_BASE_URL); }
+  catch { throw new ApiSecurityError('API requests must stay within the configured API.'); }
 };
 
 /**
@@ -127,6 +89,7 @@ export async function secureApiCall<T>(endpoint: string, options: ApiRequestOpti
   try {
     const response = await fetch(targetUrl, {
       ...options,
+      redirect: 'error',
       headers: secureHeaders,
       signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
     });

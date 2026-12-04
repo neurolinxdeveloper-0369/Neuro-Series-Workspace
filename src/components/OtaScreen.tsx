@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API_BASE_URL } from '../services/api';
+import { API_BASE_URL, WEBSOCKET_URL } from '../services/api';
 import { OTA_TOKEN, otaApi } from '../services/ota';
 import { OtaDatabasePanel } from './OtaDatabasePanel';
 import './OtaScreen.css';
@@ -60,9 +60,7 @@ export default function OtaScreen() {
     if (!token) return;
     let stopped = false; let socket: WebSocket | undefined; let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = () => {
-      const address = new URL(API_BASE_URL, location.href);
-      const path = address.pathname.replace(/\/api\/?$/, '/ws');
-      socket = new WebSocket(`${address.protocol === 'https:' ? 'wss:' : 'ws:'}//${address.host}${path}`);
+      socket = new WebSocket(WEBSOCKET_URL);
       socket.onopen = () => socket?.send(JSON.stringify({ type: 'OTA_AUTH', token }));
       socket.onmessage = event => {
         try {
@@ -95,7 +93,7 @@ export default function OtaScreen() {
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
       const params = new URLSearchParams({ filename: file.name, model, version: version.trim() });
-      const response = await fetch(`${API_BASE_URL}/ota/firmware?${params}`, { method: 'POST', body: file, signal: controller.signal,
+      const response = await fetch(`${API_BASE_URL}/ota/firmware?${params}`, { method: 'POST', redirect: 'error', body: file, signal: controller.signal,
         headers: { 'Content-Type': 'application/octet-stream', Authorization: `Bearer ${sessionStorage.getItem(OTA_TOKEN) || ''}` } });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Firmware upload failed.');

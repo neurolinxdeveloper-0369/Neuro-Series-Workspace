@@ -7,15 +7,10 @@ const config: CapacitorConfig = {
   bundledWebRuntime: false,
   server: {
     androidScheme: 'https',
-    cleartext: true,
-    allowNavigation: [
-      'neurolinx.in',
-      '*.neurolinx.in',
-      'accounts.google.com',
-      '*.google.com',
-      '*.googleapis.com',
-      '192.168.4.1'
-    ]
+    // Pairing HTTP uses a native, AP-bound request; remote pages do not gain
+    // access to the app's native JavaScript bridges through in-app navigation.
+    cleartext: false,
+    allowNavigation: []
   },
   plugins: {
     SplashScreen: {

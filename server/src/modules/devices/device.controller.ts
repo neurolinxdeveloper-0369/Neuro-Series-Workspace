@@ -61,6 +61,8 @@ deviceRouter.get('/home/:homeId/pairing-config', (_req, res) => {
   }
   res.setHeader('Cache-Control', 'no-store');
   return res.json({
+    environment: ENV.APP_ENV,
+    apiBaseUrl: ENV.API_PUBLIC_BASE_URL,
     mqttHost: ENV.MQTT_PUBLIC_HOST,
     mqttPort: ENV.MQTT_PUBLIC_PORT,
     mqttUsername: ENV.MQTT_DEVICE_USERNAME,

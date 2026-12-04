@@ -94,10 +94,16 @@ test('requests from a prior same-account login reject even when its bearer is re
 
 test('only current-token401 or explicitly invalid-session403 ends a session; role403,503 and offline errors do not', async () => {
   for (const [status, code, cleared] of [[401, undefined, true], [403, 'INVALID_SESSION', true], [403, 'FORBIDDEN', false], [503, 'SESSION_UNAVAILABLE', false]]) {
-    const f = createSessionFixture({ fetch: async () => jsonResponse({ error: 'Mock rejection.', code }, status) });
+    const f = createSessionFixture({ fakeTimers: true, fetch: async () => jsonResponse({ error: 'Mock rejection.', code }, status) });
     f.authStorage.setSession(f.jwt('account-a'), profile('account-a')); const identity = f.authStorage.getSessionIdentity();
-    await assert.rejects(f.client.secureApiCall('/homes'), error => error instanceof f.client.ApiError && error.status === status);
+    const invitation = JSON.stringify({ code: 'b'.repeat(32), time: f.now() });
+    f.sessionStorage.setItem('neuro_pending_home_invitation', invitation);
+    f.realtimeSocket.subscribe(() => {}); const socket = f.sockets[0]; socket.open(); socket.receive({ type: 'CONNECTION_ACK' });
+    await assert.rejects(f.client.secureApiCall('/homes'), error => error instanceof f.client.ApiError && error.status === status && error.code === code);
     assert.equal(f.authStorage.getToken() === null, cleared, String(status) + code);
+    assert.equal(f.authStorage.getUser() === null, cleared);
+    assert.equal(socket.readyState === 3, cleared, 'only an ended session closes its socket');
+    assert.equal(f.sessionStorage.getItem('neuro_pending_home_invitation'), invitation);
     if (!cleared) assert.equal(f.authStorage.getSessionIdentity(), identity);
   }
   const offline = createSessionFixture({ fetch: async () => { throw new TypeError('Failed to fetch'); } });
@@ -189,6 +195,52 @@ test('storage failure cannot resurrect a locally cleared session on focus', () =
   const f = createSessionFixture({ fakeTimers: true }); f.authStorage.setSession(f.jwt('account-a'), profile('account-a'));
   f.localStorage.removeItem = () => { throw new Error('Storage blocked'); };
   f.authStorage.clearSession(); f.sessionStore.refreshFromStorage(); assert.equal(f.authStorage.getToken(), null);
+});
+
+test('an old tab ending its session cannot erase a newer login already written by another tab', async () => {
+  for (const [cause, newAccount] of ['unauthorized', 'expiry', 'logout'].flatMap(cause => ['account-a', 'account-b'].map(account => [cause, account]))) {
+    const requests = [];
+    const f = createSessionFixture({ fakeTimers: true, fetch: async (url, options) => {
+      requests.push({ url, authorization: options.headers.get('Authorization') });
+      return cause === 'logout' ? jsonResponse({ success: true }) : jsonResponse({ error: 'Session ended.', code: 'INVALID_SESSION' }, 401);
+    } });
+    const oldToken = f.jwt('account-a', 5, 'old-tab');
+    f.authStorage.setSession(oldToken, profile('account-a'));
+    f.realtimeSocket.subscribe(() => {}); const oldSocket = f.sockets[0]; oldSocket.open();
+    const invitation = JSON.stringify({ code: 'a'.repeat(32), time: f.now() });
+    f.sessionStorage.setItem('neuro_pending_home_invitation', invitation);
+    // Shared localStorage changes before this tab receives the storage event.
+    const newerToken = f.jwt(newAccount, 3600, 'new-tab');
+    f.localStorage.setItem('neuro_auth_token', newerToken);
+    f.localStorage.setItem('neuro_auth_user', JSON.stringify(profile(newAccount)));
+    if (cause === 'unauthorized') await assert.rejects(f.client.secureApiCall('/homes'), error => error instanceof f.client.ApiError && error.status === 401);
+    else if (cause === 'expiry') { f.setNow(f.now() + 6000); f.sessionStore.expireIfNeeded(); }
+    else assert.equal(await f.authApi.logout(), true);
+    assert.equal(f.sessionStore.getSnapshot().token, null, cause + ': old local access ends immediately');
+    assert.equal(oldSocket.readyState, 3, cause + ': old socket is closed');
+    assert.equal(f.localStorage.getItem('neuro_auth_token'), newerToken, cause + ': newer persisted token survives');
+    assert.equal(JSON.parse(f.localStorage.getItem('neuro_auth_user')).id, profile(newAccount).id);
+    assert.equal(f.sessionStorage.getItem('neuro_pending_home_invitation'), invitation, cause + ': pending invitation survives sign-in transition');
+    if (requests.length) assert.equal(requests[0].authorization, 'Bearer ' + oldToken);
+    f.sessionStore.refreshFromStorage();
+    assert.equal(f.authStorage.getUser().id, profile(newAccount).id, cause + ': storage sync can adopt the newer login');
+    assert.equal(f.authStorage.getToken(), newerToken);
+  }
+});
+
+test('a queued old socket-open callback cannot disconnect or authenticate the replacement session socket', () => {
+  const f = createSessionFixture({ fakeTimers: true });
+  f.authStorage.setSession(f.jwt('account-a'), profile('account-a'));
+  f.realtimeSocket.subscribe(() => {}); const first = f.sockets[0]; const lateOpen = first.onopen;
+  const token = f.jwt('account-b'); f.authStorage.setSession(token, profile('account-b'));
+  let frames = 0; f.realtimeSocket.subscribe(() => { frames++; }); const second = f.sockets[1];
+  lateOpen();
+  assert.equal(second.readyState, 0, 'obsolete onopen must leave the replacement connection intact');
+  assert.deepEqual(first.sent, []);
+  second.open(); assert.equal(second.sent[0].token, token);
+  second.receive({ type: 'CONNECTION_ACK' }); assert.equal(f.realtimeSocket.isReady(), true);
+  second.receive({ type: 'DEVICE_STATE_CHANGED', deviceId: 'new-panel', state: { relay: true } });
+  assert.equal(frames, 1);
 });
 
 test('sockets bind frames, authentication and permanent rejection to one session identity', () => {

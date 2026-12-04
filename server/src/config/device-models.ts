@@ -14,6 +14,8 @@ export interface DeviceModel {
   switchCount?: number;
   isThreePhase?: boolean;
   hasSwitch?: boolean;
+  /** Conflicting legacy definitions require a complete catalog-consistent registration. */
+  requiresExactEndpointProfile?: boolean;
 }
 const relay = (name: string): ModelEndpoint => ({ name, type: 'RELAY' });
 const sensor = (name: string): ModelEndpoint => ({ name, type: 'SENSOR' });
@@ -27,8 +29,8 @@ function panel(count: number) {
 }
 export const DEVICE_MODELS: Readonly<Record<string, DeviceModel>> = {
   TP4: panel(4), TP6: panel(6), TP8: panel(8), TP12: panel(12),
-  SN: model('Socket Node', 'Touch switches', 'touch_panel', [relay('Socket'), relay('Switch')], { switchCount: 2, relayControls: direct(2), supportsDisplayConfig: true }),
-  PN: model('Plain Node', 'Touch switches', 'touch_panel', [relay('Switch 1')], { switchCount: 1, relayControls: direct(1), supportsDisplayConfig: true }),
+  SN: model('Socket Node', 'Touch switches', 'touch_panel', [relay('Socket'), relay('Switch')], { switchCount: 2, relayControls: direct(2), supportsDisplayConfig: true, requiresExactEndpointProfile: true }),
+  PN: model('Plain Node', 'Touch switches', 'touch_panel', [relay('Switch 1')], { switchCount: 1, relayControls: direct(1), supportsDisplayConfig: true, requiresExactEndpointProfile: true }),
   EM1: model('Single Phase Energy Meter', 'Energy Meters', 'energy_meter', [sensor('Power Meter')], { isThreePhase: false, hasSwitch: false, energyReset: true }),
   EMS1: model('1 Switch Single Phase Energy Meter', 'Energy Meters', 'energy_meter', [sensor('Power Meter'), relay('Switch 1')], { isThreePhase: false, hasSwitch: true, energyReset: true, relayControls: [{ channel: 1, endpointIndex: 2 }] }),
   EM3: model('Three Phase Energy Meter', 'Energy Meters', 'energy_meter', [...phases], { isThreePhase: true, hasSwitch: false, energyReset: true }),
@@ -59,9 +61,21 @@ export const DEVICE_MODELS: Readonly<Record<string, DeviceModel>> = {
 export function getDeviceModel(code: unknown): DeviceModel | undefined {
   return typeof code === 'string' && Object.hasOwn(DEVICE_MODELS, code.trim().toUpperCase()) ? DEVICE_MODELS[code.trim().toUpperCase()] : undefined;
 }
+/** Catalog consistency only: database rows are not proof of physical firmware capabilities. */
+export function registeredEndpointProfile(code: unknown, endpoints: unknown) {
+  const model = getDeviceModel(code);
+  const rows = Array.isArray(endpoints) ? endpoints : [];
+  const expectedCount = model?.endpoints.length ?? 0;
+  const registeredCount = rows.length;
+  const consistent = !!model && registeredCount === expectedCount && model.endpoints.every((expected, index) =>
+    rows.filter(row => row && row.endpoint_index === index + 1 && row.endpoint_type === expected.type).length === 1);
+  return { consistent, expectedCount, registeredCount };
+}
 export function getControllableRelayChannels(code: unknown, endpoints: unknown): RelayControl[] {
   if (!Array.isArray(endpoints)) return [];
-  return (getDeviceModel(code)?.relayControls ?? []).filter(control => endpoints.filter(endpoint => endpoint && endpoint.endpoint_type === 'RELAY' && endpoint.endpoint_index === control.endpointIndex).length === 1).map(control => ({ ...control }));
+  const model = getDeviceModel(code);
+  if (model?.requiresExactEndpointProfile && !registeredEndpointProfile(code, endpoints).consistent) return [];
+  return (model?.relayControls ?? []).filter(control => endpoints.filter(endpoint => endpoint && endpoint.endpoint_type === 'RELAY' && endpoint.endpoint_index === control.endpointIndex).length === 1).map(control => ({ ...control }));
 }
 export function getRelayControl(code: unknown, channel: number, endpoints: unknown): RelayControl | undefined {
   return Number.isInteger(channel) ? getControllableRelayChannels(code, endpoints).find(control => control.channel === channel) : undefined;

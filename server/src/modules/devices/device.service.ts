@@ -7,7 +7,7 @@ import { db } from '../../config/database.js';
 import { GatePulseController, GatePulseError } from './gate-pulse.js';
 import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.service.js';
 import { ProvisioningError, provisioningFailure, validateProvisioningInput } from './provisioning.policy.js';
-import { getDeviceModel, getRelayControl, getControllableRelayChannels } from '../../config/device-models.js';
+import { getDeviceModel, getRelayControl, getControllableRelayChannels, registeredEndpointProfile } from '../../config/device-models.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 
 export class SwitchDisplayConfigError extends Error {
@@ -302,6 +302,10 @@ class DeviceService {
       const existing = (await client.query('SELECT id,home_id,room_id,model_code FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
       if (existing && existing.home_id !== targetHomeId) throw new ProvisioningError('This device is already registered to another location. Remove its existing registration before moving it.', 409, 'DEVICE_REGISTRATION_CONFLICT');
       if (existing && existing.model_code !== modelCode) throw new ProvisioningError('The selected model does not match this device registration. Choose the original model before retrying.', 409, 'DEVICE_MODEL_CONFLICT');
+      if (existing) {
+        const storedEndpoints = (await client.query('SELECT endpoint_index,endpoint_type FROM device_endpoints WHERE device_id=$1 ORDER BY endpoint_index FOR UPDATE', [deviceId])).rows;
+        if (!registeredEndpointProfile(modelCode, storedEndpoints).consistent) throw new ProvisioningError('The registered endpoints differ from the catalog. Review the device model and hardware before retrying; existing endpoints were not changed.', 409, 'DEVICE_ENDPOINT_CONFLICT');
+      }
 
       // Verify a supplied room belongs to the selected location.
       let targetRoomId = dto.roomId ?? existing?.room_id ?? null;
@@ -364,7 +368,7 @@ class DeviceService {
       // 2. Insert Child Endpoints
       const endpointConfigs = this.getEndpointsForModel(modelCode);
 
-      for (let i = 0; i < endpointConfigs.length; i++) {
+      for (let i = 0; !existing && i < endpointConfigs.length; i++) {
         const ep = endpointConfigs[i];
         const epQuery = `
           INSERT INTO device_endpoints (

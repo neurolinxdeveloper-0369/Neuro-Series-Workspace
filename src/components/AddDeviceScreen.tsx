@@ -2129,7 +2129,7 @@ export const AddDeviceScreen = ({
                   <Router className="w-4 h-4 text-[#0284c7]" />
                   <div>
                     <span className="text-xs font-bold text-slate-800 block">MQTT Broker Sync</span>
-                    <span className="text-[11px] font-mono text-slate-500">api.neurolinx.in:1887 &bull; auto-synced</span>
+                    <span className="text-[11px] text-slate-500">Device connection settings are supplied securely during setup.</span>
                   </div>
                 </div>
                 <span className="text-[10px] font-bold text-[#0284c7] bg-white px-2 py-0.5 rounded-full border border-sky-100 shadow-xs">

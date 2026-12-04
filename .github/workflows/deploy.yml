@@ -46,6 +46,7 @@ jobs:
       - name: "Build Frontend Application"
         run: |
           npm run build
+          node --experimental-strip-types scripts/verify-client-environment.mjs dist/client-environment.json production
           node -e "const info=require('./dist/build-info.json'); const assert=require('node:assert/strict'); assert.equal(info.revision,process.env.BUILD_REVISION); assert.equal(info.service,'Neuro Series Smart Workspace Web');"
         env:
           NODE_ENV: production
@@ -62,6 +63,17 @@ jobs:
         run: npm --prefix server test
         env:
           NEURO_TEST_DATABASE_URL: postgresql://postgres:ci-postgres@localhost:5432/postgres
+
+      - name: Verify isolated staging build (no deployment)
+        run: |
+          npm run build
+          node --experimental-strip-types scripts/verify-client-environment.mjs dist/client-environment.json staging
+        env:
+          VITE_APP_ENV: staging
+          VITE_API_BASE_URL: https://staging.example.invalid/neuro-series/api
+          VITE_MQTT_PUBLIC_HOST: mqtt.staging.example.invalid
+          VITE_MQTT_PUBLIC_PORT: '1887'
+          BUILD_REVISION: ${{ github.sha }}
 
   docker-publish:
     name: Build & Push Docker Images

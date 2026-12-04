@@ -1,6 +1,6 @@
 import { authStorage } from './auth';
 import { sessionStore } from './sessionStore';
-import { Capacitor } from '@capacitor/core';
+import { WEBSOCKET_URL } from './api';
 
 type DeviceUpdateHandler = (deviceId: string, state: any) => void;
 
@@ -33,23 +33,7 @@ class RealtimeSocketClient {
   }
 
   private getSocketUrl(): string {
-    const isNative = Capacitor.isNativePlatform() || 
-      (typeof window !== 'undefined' && window.location.protocol === 'capacitor:');
-
-    if (isNative) {
-      return 'wss://neurolinx.in/neuro-series/ws';
-    }
-
-    if (typeof window !== 'undefined') {
-      const loc = window.location;
-      if (loc.hostname === 'localhost' || loc.hostname === '127.0.0.1') {
-        return 'ws://localhost:3056/ws';
-      }
-      const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${proto}//${loc.host}/neuro-series/ws`;
-    }
-
-    return 'wss://neurolinx.in/neuro-series/ws';
+    return WEBSOCKET_URL;
   }
 
   public connect() {
@@ -67,7 +51,10 @@ class RealtimeSocketClient {
       this.ws = new WebSocket(url);
 
       const socket = this.ws;
-      socket.onopen = () => { if (current()) socket.send(JSON.stringify({ type: 'AUTH', token })); else this.disconnect(); };
+      socket.onopen = () => {
+        if (this.ws !== socket) return;
+        if (current()) socket.send(JSON.stringify({ type: 'AUTH', token })); else this.disconnect();
+      };
 
       this.ws.onmessage = (event) => {
         if (this.ws !== socket || !current()) return;

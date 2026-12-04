@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
-import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl } from '../server/src/config/device-models.ts';
+import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile } from '../server/src/config/device-models.ts';
 
 const source = stripTypeScriptTypes(await readFile(new URL('../src/services/device.ts', import.meta.url), 'utf8')).replace(/^import [^\n]*\r?\n/gm, '').replace(/^export /gm, '');
 const config = { color_on: '#33B5E5', color_off: '#FFFFFF', brightness: 100 };
@@ -16,7 +16,7 @@ function fixture() {
 }
 const json = value => JSON.parse(JSON.stringify(value));
 
-test('catalog fixes retrofit counts and separates meter endpoint indexes from firmware channels', () => {
+test('catalog declares retrofit counts and separates meter endpoint indexes from firmware channels', () => {
   assert.equal(getDeviceModel('sn').switchCount, 2); assert.equal(getDeviceModel('PN').switchCount, 1);
   for (const [code, endpointIndex] of [['EMS1', 2], ['EMS3', 4]]) {
     const endpoints = DEVICE_MODELS[code].endpoints.map((endpoint, i) => ({ endpoint_index: i + 1, endpoint_type: endpoint.type }));
@@ -38,6 +38,20 @@ test('each switch requires the expected unique registered RELAY endpoint', () =>
   assert.deepEqual(getControllableRelayChannels('TP4', rows), [{ channel: 1, endpointIndex: 1 }]);
   assert.deepEqual(getControllableRelayChannels('TP8', null), []);
   for (const channel of [0, 1.5, NaN, 13, '1']) assert.equal(getRelayControl('TP4', channel, rows), undefined);
+});
+
+test('SN and PN require complete catalog-consistent endpoint profiles rather than inferred partial counts', () => {
+  const rows = count => Array.from({ length: count }, (_, index) => ({ endpoint_index: index + 1, endpoint_type: 'RELAY' }));
+  assert.equal(registeredEndpointProfile('SN', rows(2)).consistent, true);
+  assert.equal(registeredEndpointProfile('PN', rows(1)).consistent, true);
+  assert.deepEqual(getControllableRelayChannels('SN', rows(2)), [{ channel: 1, endpointIndex: 1 }, { channel: 2, endpointIndex: 2 }]);
+  assert.deepEqual(getControllableRelayChannels('PN', rows(1)), [{ channel: 1, endpointIndex: 1 }]);
+  for (const [code, endpoints] of [['SN',rows(1)],['SN',rows(3)],['PN',rows(2)],['PN',[]],['SN',[...rows(1),{ endpoint_index: 2, endpoint_type: 'SENSOR' }]],['SN',[...rows(1),...rows(1)]]]) {
+    assert.equal(registeredEndpointProfile(code,endpoints).consistent,false);
+    assert.deepEqual(getControllableRelayChannels(code,endpoints),[]);
+    assert.equal(getRelayControl(code,1,endpoints),undefined);
+  }
+  assert.equal(registeredEndpointProfile('UNKNOWN',[]).consistent,false);
 });
 
 test('device-wide appearance loads by immutable or hardware identifier and sends exact partial fields without switch', async () => {

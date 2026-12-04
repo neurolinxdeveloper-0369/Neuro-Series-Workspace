@@ -1,6 +1,7 @@
-import { api } from './api';
+import { api, CLIENT_CONNECTIONS } from './api';
 import { Capacitor } from '@capacitor/core';
 import { ProvisioningFailure } from './provisioningFlow';
+import { pairingMatchesEnvironment } from '../utils/connectionEnvironment';
 
 export interface DeviceDisplayConfig {
   color_on: string;
@@ -177,6 +178,8 @@ export interface PairingConfig {
   mqttPort: number;
   mqttUsername: string;
   mqttPassword: string;
+  environment?: string;
+  apiBaseUrl?: string;
 }
 
 export const deviceApi = {
@@ -184,6 +187,7 @@ export const deviceApi = {
     const path = `/devices/home/${encodeURIComponent(homeId)}/pairing-config`;
     const config = await api.get<PairingConfig>(path);
     if (!config || typeof config.mqttHost !== 'string' || !config.mqttHost.trim() || !Number.isInteger(config.mqttPort) || config.mqttPort < 1 || config.mqttPort > 65535 || typeof config.mqttUsername !== 'string' || !config.mqttUsername || typeof config.mqttPassword !== 'string' || !config.mqttPassword) throw new ProvisioningFailure('setup-not-configured', 'stop');
+    if (!pairingMatchesEnvironment(config, CLIENT_CONNECTIONS)) throw new ProvisioningFailure('setup-not-configured', 'stop');
     return config;
   },
 

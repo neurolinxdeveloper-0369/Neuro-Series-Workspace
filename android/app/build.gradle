@@ -14,8 +14,8 @@ android {
         applicationId "in.neurolinx.neuroseries"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 4
-        versionName "1.0.3"
+        versionCode 5
+        versionName "1.0.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -73,4 +73,46 @@ try {
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
+
+// Check the selected release resources/manifest and merged assets, rather than
+// assuming source XML wins over a future flavor or build-type overlay.
+tasks.register('verifyReleaseTransportPolicy') {
+    dependsOn 'processReleaseManifest', 'packageReleaseResources', 'mergeReleaseAssets'
+    doLast {
+        def parseXml = { File source ->
+            if (!source.isFile()) throw new GradleException("Required merged transport policy is missing: ${source.name}")
+            def factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            factory.setNamespaceAware(true)
+            factory.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+            factory.newDocumentBuilder().parse(source)
+        }
+        def mergedManifest = parseXml(layout.buildDirectory.file('intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml').get().asFile)
+        def application = mergedManifest.getElementsByTagName('application').item(0)
+        def ns = 'http://schemas.android.com/apk/res/android'
+        if (application.getAttributeNS(ns, 'usesCleartextTraffic') != 'false' || application.getAttributeNS(ns, 'debuggable') == 'true'
+            || application.getAttributeNS(ns, 'networkSecurityConfig') != '@xml/network_security_config') throw new GradleException('Merged release manifest permits an unsafe transport policy')
+        def network = parseXml(layout.buildDirectory.file('intermediates/packaged_res/release/packageReleaseResources/xml/network_security_config.xml').get().asFile)
+        def bases = network.getElementsByTagName('base-config')
+        def domains = network.getElementsByTagName('domain')
+        def certificates = network.getElementsByTagName('certificates')
+        if (bases.length != 1 || bases.item(0).getAttribute('cleartextTrafficPermitted') != 'false'
+            || certificates.length != 1 || certificates.item(0).getAttribute('src') != 'system'
+            || network.getElementsByTagName('debug-overrides').length != 0 || domains.length != 1
+            || domains.item(0).textContent.trim() != '192.168.4.1' || domains.item(0).getAttribute('includeSubdomains') != 'false'
+            || domains.item(0).parentNode.getAttribute('cleartextTrafficPermitted') != 'true') throw new GradleException('Merged release network policy must permit only the exact setup access point and system CAs')
+        def assets = layout.buildDirectory.dir('intermediates/assets/release/mergeReleaseAssets').get().asFile
+        def capacitor = new groovy.json.JsonSlurper().parse(new File(assets, 'capacitor.config.json'))
+        if (capacitor.server?.cleartext != false || capacitor.server?.url || capacitor.server?.allowNavigation != []) throw new GradleException('Packaged Capacitor network policy is not restricted')
+        def clientFile = new File(assets, 'public/client-environment.json')
+        if (!clientFile.isFile()) throw new GradleException('Packaged client environment is missing; build web assets and sync Capacitor first')
+        def client = new groovy.json.JsonSlurper().parse(clientFile)
+        if (client.version != 1 || !(client.environment in ['production', 'staging']) || !(client.apiBaseUrl instanceof String) || !(client.socketUrl instanceof String)) throw new GradleException('Release assets require a production or staging client environment')
+        def api = new URI(client.apiBaseUrl)
+        def expectedSocket = 'wss://' + api.rawAuthority + api.rawPath.replaceFirst('/api$', '/ws')
+        if (api.scheme != 'https' || !api.host || api.host.endsWith('.') || api.host != api.host.toLowerCase(java.util.Locale.ROOT) || api.userInfo || api.query || api.fragment || !api.rawPath.matches('(?:/[A-Za-z0-9_-]+)*/api') || client.socketUrl != expectedSocket
+            || (client.environment == 'production' && client.apiBaseUrl != 'https://neurolinx.in/neuro-series/api')
+            || (client.environment == 'staging' && api.host in ['neurolinx.in', 'www.neurolinx.in', 'api.neurolinx.in', 'localhost', '127.0.0.1', '10.0.2.2', '[::1]'])) throw new GradleException('Packaged release HTTP and WebSocket environments disagree')
+        logger.lifecycle('Merged release transport policy verified: exact setup HTTP exception, system CAs and coherent packaged environment.')
+    }
 }

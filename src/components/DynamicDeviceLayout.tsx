@@ -1,6 +1,6 @@
 import { ApplianceIcon } from './ApplianceIcon';
 import { SwitchCommandState } from '../../server/src/utils/switch-command-state';
-import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels } from '../../server/src/config/device-models';
+import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, registeredEndpointProfile } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
 import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
@@ -47,7 +47,7 @@ export interface ResolvedDeviceMeta {
   hasSwitch?: boolean;
 }
 
-// Model lookup table based on official hardware catalog
+// Shared catalog metadata; this does not verify a device's physical firmware.
 export const MODEL_REGISTRY = DEVICE_MODELS;
 
 /**
@@ -1734,6 +1734,11 @@ export const DynamicDeviceLayout = ({
   const channels = getControllableRelayChannels(modelCode, device?.endpoints).map(item => item.channel);
   const registeredGate = registered?.gatePulse === true && Array.isArray(device?.endpoints) && device.endpoints.filter((endpoint: { endpoint_type?: string; endpoint_index?: number }) => endpoint?.endpoint_type === 'RELAY' && endpoint.endpoint_index === 1).length === 1;
   if (!registered) return <section className="rounded-3xl bg-white p-5 text-slate-700"><h2 className="font-bold">Unsupported device model</h2><p className="mt-2 text-sm">Controls are unavailable for this registered model.</p>{device && <DeviceEndpointControls key={device.id} device={device} online={false} />}</section>;
+  const profile = registeredEndpointProfile(modelCode, device?.endpoints);
+  if (registered.requiresExactEndpointProfile && !profile.consistent) return <section className="space-y-4 rounded-3xl bg-white p-5 text-slate-700">
+    <div><h2 className="font-bold">Registered endpoints need review</h2><p className="mt-2 text-sm">{normalizedModel} has {profile.registeredCount} registered endpoint(s); the current catalog expects {profile.expectedCount}. Switch and LED commands are unavailable because these profiles differ. No endpoints have been added or removed. Confirm the hardware definition before changing its registration.</p></div>
+    {device && <DeviceEndpointControls key={device.id} device={device} online={online} readOnlyReason="Registration differs from the catalog. These are the stored endpoint rows; controls are unavailable." />}
+  </section>;
 
   switch (registered.layoutType) {
     case 'gate_controller':

@@ -1,5 +1,7 @@
 import dotenv from 'dotenv';
+import { serverConnectionEnvironment } from './connection-environment.js';
 dotenv.config();
+const connectionEnvironment = serverConnectionEnvironment(process.env);
 
 const jwtSecret = process.env.JWT_SECRET;
 if (!jwtSecret || Buffer.byteLength(jwtSecret) < 32) {
@@ -8,6 +10,8 @@ if (!jwtSecret || Buffer.byteLength(jwtSecret) < 32) {
 
 export const ENV = {
   NODE_ENV: process.env.NODE_ENV || 'development',
+  APP_ENV: connectionEnvironment.environment,
+  API_PUBLIC_BASE_URL: connectionEnvironment.apiBaseUrl,
   PORT: parseInt(process.env.PORT || '3056', 10),
   DATABASE_URL: process.env.DATABASE_URL || 'postgresql://localhost:5439/neurolinx_smart_workspace',
   JWT_SECRET: jwtSecret,
@@ -19,9 +23,9 @@ export const ENV = {
   GOOGLE_IOS_CLIENT_ID: process.env.GOOGLE_IOS_CLIENT_ID || '',
 
   // EMQX MQTT Broker Configuration
-  MQTT_BROKER_URL: process.env.MQTT_BROKER_URL || 'mqtt://127.0.0.1:1887',
-  MQTT_PUBLIC_HOST: process.env.MQTT_PUBLIC_HOST || 'api.neurolinx.in',
-  MQTT_PUBLIC_PORT: parseInt(process.env.MQTT_PUBLIC_PORT || '1887', 10),
+  MQTT_BROKER_URL: connectionEnvironment.brokerUrl,
+  MQTT_PUBLIC_HOST: connectionEnvironment.mqttHost,
+  MQTT_PUBLIC_PORT: connectionEnvironment.mqttPort,
   MQTT_CLIENT_ID: process.env.MQTT_CLIENT_ID || 'neuro-series-server-backend',
   MQTT_USERNAME: process.env.MQTT_USERNAME || '',
   MQTT_PASSWORD: process.env.MQTT_PASSWORD || '',

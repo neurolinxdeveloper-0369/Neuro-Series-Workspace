@@ -35,3 +35,10 @@ test('All Off ignores unknown models and unsupported firmware controls even when
   const models = ['GATE','IR1','IRP','MTR','AQUA','CRT','CRTT','TNK','TNKP','HUB','SHA','CONS','CUST','UNKNOWN'];
   assert.deepEqual(getOffTargets(models.map(code => device(code, null, { model_code: code })), null), []);
 });
+
+test('All Off excludes incomplete or extra SN/PN endpoint profiles without choosing a partial channel', () => {
+  const endpoints = count => Array.from({ length: count }, (_, index) => ({ endpoint_index: index + 1, endpoint_type: 'RELAY' }));
+  const records = [device('legacy-sn',null,{endpoints:endpoints(1)}),device('legacy-pn',null,{model_code:'PN',endpoints:endpoints(2)}),
+    device('consistent-sn',null),device('consistent-pn',null,{model_code:'PN',endpoints:endpoints(1)})];
+  assert.deepEqual(getOffTargets(records,null).map(target=>[target.deviceId,target.channel]),[['consistent-sn',1],['consistent-sn',2],['consistent-pn',1]]);
+});

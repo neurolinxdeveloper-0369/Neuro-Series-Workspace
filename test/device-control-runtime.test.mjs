@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
-import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl } from '../server/src/config/device-models.ts';
+import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile } from '../server/src/config/device-models.ts';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 
 const sources = new Map(await Promise.all(['DynamicDeviceLayout', 'DeviceEndpointControls'].map(async name => [name, (await transformWithOxc(await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8'), name + '.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } })).code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')])));
@@ -34,7 +34,7 @@ function fixture(name, props, overrides = {}) {
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [clock])); } static now() { return clock; } }
   const navigator = { onLine: true, vibrate() {} };
   const icons = Object.fromEntries(['Zap','Gauge','Waves','Sliders','Power','Tv','Activity','Lightbulb','Wind','Sparkles','ShieldCheck','Check','RotateCw','X','Search','CheckCircle2','Info','AlertTriangle','ArrowLeft','RotateCcw','Wifi'].map(name => [name, name]));
-  const context = vm.createContext({ ...react, ...icons, DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, isDeviceOnline: value => isDeviceOnline(value, clock),
+  const context = vm.createContext({ ...react, ...icons, DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile, isDeviceOnline: value => isDeviceOnline(value, clock),
     Date: Clock, setTimeout: (handler, delay = 0) => { const id = ++nextTimer; timers.set(id, { handler, at: clock + delay }); return id; }, clearTimeout: id => timers.delete(id),
     fixtureJsx: (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } }), fixtureFragment: 'Fragment',
     createPortal: node => node, document: { body: {} }, window: {}, navigator, localStorage: { getItem: () => null, setItem() {} },
@@ -56,14 +56,24 @@ function fixture(name, props, overrides = {}) {
 const wrapper = code => { const record = device(code); return fixture('DynamicDeviceLayout', { modelCode: code, deviceId: record.device_id, device: record, initialSwitches: record.switches, isOnline: true }); };
 const button = (f, label) => f.nodes().find(node => node.type === 'button' && node.props['aria-label'] === label);
 
-test('the actual wrapper uses central SN2/PN1 mappings and exact registered meter relay endpoints', () => {
+test('the actual wrapper follows current catalog SN2/PN1 mappings and exact registered meter relay endpoints', () => {
   const sn = wrapper('SN').tree(); assert.equal(sn.props.switchCount, 2); assert.deepEqual([...sn.props.allowedChannels], [1,2]);
   const pn = wrapper('PN').tree(); assert.equal(pn.props.switchCount, 1); assert.deepEqual([...pn.props.allowedChannels], [1]);
   for (const code of ['EMS1','EMS3']) { const f = wrapper(code); assert.equal(f.tree().props.relayAllowed, true); f.props.device = { ...f.props.device, endpoints: f.props.device.endpoints.filter(endpoint => endpoint.endpoint_type !== 'RELAY') }; f.render(); assert.equal(f.tree().props.relayAllowed, false); }
   const unknown = wrapper('UNSUPPORTED'); assert.match(unknown.text(), /Unsupported device model/); assert.equal(unknown.nodes().filter(node => node.type === 'button').length, 0);
 });
 
-test('unknown/prototype model identifiers never fall back to TP8 and the resolver keeps SN/PN counts correct', () => {
+test('mismatched SN/PN wrappers expose the stored rows read-only without inferred switches or an LED editor', () => {
+  for (const [code, count] of [['SN',1],['SN',3],['PN',2],['PN',0]]) {
+    const f=wrapper(code);
+    f.props.device={...f.props.device,endpoints:Array.from({length:count},(_,index)=>({id:'stored-'+index,endpoint_index:index+1,endpoint_type:'RELAY',name:'Stored '+(index+1)}))};f.render();
+    assert.match(f.text(),/Registered endpoints need review/);assert.match(f.text(),/No endpoints have been added or removed/);
+    const list=f.nodes().find(node=>node.type==='DeviceEndpointControls');assert.equal(list.props.device.endpoints.length,count);assert.match(list.props.readOnlyReason,/catalog/);
+    assert.equal(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'),false);assert.equal(f.calls.length,0);
+  }
+});
+
+test('unknown/prototype model identifiers never fall back to TP8 and the resolver uses shared catalog SN/PN counts', () => {
   for (const code of ['constructor','__proto__','NEURO-NOPE-AB12']) { const f = wrapper(code); assert.match(f.text(), /Unsupported/); }
   const f = wrapper('TP4'); assert.equal(f.resolve('NEURO-SN-AB12').switchCount, 2); assert.equal(f.resolve('PN-AB12').switchCount, 1);
   for (const malformed of [null, 123, {}, '{"ssid":{}}', '{"ssid":123}', '{"device_id":[]}', '?ssid=%bad%escape', '?device_id=%', 'constructor']) assert.equal(f.resolve(malformed).name, 'Unsupported device');

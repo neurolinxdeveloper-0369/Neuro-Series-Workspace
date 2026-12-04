@@ -96,6 +96,7 @@ public class MainActivity extends BridgeActivity {
     // Native Android Wi-Fi Bridge exposed to WebView JavaScript as window.AndroidWifiBridge
     public class AndroidWifiBridge {
         private final Context context;
+        private final NativeTransportPolicy transportPolicy;
         private long lastWifiScanRequest = -31000;
         private final SetupSession<Network> setup = new SetupSession<>();
         private ConnectivityManager.NetworkCallback activeNetworkCallback;
@@ -104,6 +105,21 @@ public class MainActivity extends BridgeActivity {
 
         public AndroidWifiBridge(Context context) {
             this.context = context;
+            NativeTransportPolicy packaged = null;
+            try (java.io.InputStream input = context.getAssets().open("public/client-environment.json")) {
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[1024]; int length;
+                while ((length = input.read(buffer)) != -1) {
+                    if (bytes.size() + length > 8192) throw new IllegalArgumentException("Packaged client environment is too large");
+                    bytes.write(buffer, 0, length);
+                }
+                JSONObject config = new JSONObject(bytes.toString("UTF-8"));
+                boolean debug = (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                packaged = NativeTransportPolicy.fromConfig(config.getInt("version"), config.getString("environment"), config.getString("apiBaseUrl"), config.getString("socketUrl"), debug);
+            } catch (Exception ignored) {
+                android.util.Log.w("AndroidWifiBridge", "Packaged API transport policy is unavailable; native API requests are disabled.");
+            }
+            this.transportPolicy = packaged;
         }
 
         @JavascriptInterface
@@ -418,8 +434,7 @@ public class MainActivity extends BridgeActivity {
             long generation = -1;
             try {
                 java.net.URL url = new java.net.URL(urlString);
-                if (!"http".equals(url.getProtocol()) || !"192.168.4.1".equals(url.getHost()) ||
-                    (url.getPort() != -1 && url.getPort() != 80) || url.getUserInfo() != null) throw new SetupFailure("SETUP_NOT_CONNECTED");
+                if (!NativeTransportPolicy.allowsSetupRequest(urlString, body == null ? "GET" : "POST")) throw new SetupFailure("SETUP_NOT_CONNECTED");
                 Network network;
                 synchronized (this) { network = resolveSetupNetwork(ssid); generation = setup.generation(); }
                 connection = (java.net.HttpURLConnection) network.openConnection(url);
@@ -541,9 +556,10 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String nativeApiCall(String urlString, String method, String jsonBody, String authToken) {
-            android.util.Log.d("AndroidWifiBridge", "nativeApiCall requested: " + method + " " + urlString);
+            android.util.Log.d("AndroidWifiBridge", "Native pairing API request received");
             java.net.HttpURLConnection conn = null;
             try {
+                if (transportPolicy == null || !transportPolicy.allowsApiRequest(urlString, method)) throw new IllegalArgumentException("Invalid pairing API address for this build");
                 ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
                 Network targetInternetNet = null;
                 if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -568,16 +584,6 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 java.net.URL url = new java.net.URL(urlString);
-                final String path = url.getPath();
-                final boolean pairingConfig = "GET".equalsIgnoreCase(method) &&
-                        path.matches("/neuro-series/api/devices/home/[0-9a-fA-F-]{36}/pairing-config");
-                final boolean registerDevice = "POST".equalsIgnoreCase(method) &&
-                        "/neuro-series/api/devices/provision".equals(path);
-                if (!"https".equals(url.getProtocol()) || !"neurolinx.in".equals(url.getHost()) ||
-                        (url.getPort() != -1 && url.getPort() != 443) || url.getUserInfo() != null ||
-                        (!pairingConfig && !registerDevice)) {
-                    throw new IllegalArgumentException("Invalid pairing API address");
-                }
                 if (targetInternetNet != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     conn = (java.net.HttpURLConnection) targetInternetNet.openConnection(url);
                     android.util.Log.d("AndroidWifiBridge", "nativeApiCall opened connection via internet network: " + targetInternetNet);
@@ -756,9 +762,10 @@ public class MainActivity extends BridgeActivity {
             settings.setSupportMultipleWindows(true);
             settings.setJavaScriptCanOpenWindowsAutomatically(true);
 
-            // Allow Mixed Content (http calls to 192.168.4.1 from https://localhost)
+            // AP setup uses the per-network native HTTP bridge. Web content
+            // must not turn arbitrary HTTP destinations into mixed-content loads.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             }
 
             // 2. Google OAuth Compatibility: Strip 'wv' and 'Version/4.0' to prevent 403 disallowed_useragent

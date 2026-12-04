@@ -94,9 +94,16 @@ export const sessionStore = {
     if (expectedIdentity !== undefined && snapshot.identity !== expectedIdentity) return false;
     if (!snapshot.token && !snapshot.user) return false;
     pruneTombstones();
-    const claims = snapshot.token ? tokenClaims(snapshot.token) : null;
+    const clearedToken = snapshot.token;
+    const claims = clearedToken ? tokenClaims(clearedToken) : null;
     if (claims) locallyCleared.set(claims.tombstone, claims.expiresAt);
-    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); } catch { /* In-memory access is still removed immediately. */ }
+    try {
+      // A different tab may have persisted a newer login before its storage event
+      // reaches this tab. End only this tab's captured session in that case.
+      if (localStorage.getItem(TOKEN_KEY) === clearedToken) {
+        localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY);
+      }
+    } catch { /* In-memory access is still removed immediately. */ }
     transition(null, null, reason);
     return true;
   },

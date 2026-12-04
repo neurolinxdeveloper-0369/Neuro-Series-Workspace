@@ -92,7 +92,26 @@ test('manual scenes report per-switch broker outcomes and deduplicate durable re
       const run = await result(await request(owner, s.id)); assert.equal(run.outcome, 'failed'); assert.equal(run.results[0].delivery, 'unconfirmed'); assert.equal(run.results[0].code, 'COMMAND_UNCONFIRMED');
       assert.equal(JSON.stringify(run).includes('PRIVATE'), false);
       let activity = (await db.query('SELECT status,observed_at FROM device_activity WHERE run_id=$1', [run.runId])).rows[0]; assert.equal(activity.status, 'unconfirmed'); assert.equal(activity.observed_at, null);
-      await markObserved(d.device_id, { 1: true }); activity = (await db.query('SELECT observed_at FROM device_activity WHERE run_id=$1', [run.runId])).rows[0]; assert.ok(activity.observed_at);
+      // PostgreSQL stores command microseconds while JS Date truncates to ms.
+      // Use an actual later DB clock point to model this later report unambiguously.
+      const reportedAt = (await db.query('SELECT clock_timestamp()::text AS reported_at')).rows[0].reported_at;
+      await markObserved(d.device_id, { 1: true }, reportedAt);
+      activity = (await db.query(`SELECT observed_at,status,target,created_at::text,
+        created_at <= $2::timestamptz AS report_after_command,
+        created_at > NOW()-INTERVAL '30 seconds' AS command_recent,
+        $2::timestamptz >= clock_timestamp()-INTERVAL '12 seconds' AS report_recent,
+        $2::timestamptz <= clock_timestamp()+INTERVAL '5 seconds' AS report_not_future
+        FROM device_activity WHERE run_id=$1`, [run.runId,reportedAt])).rows[0];
+      assert.ok(activity.observed_at, JSON.stringify({ reportedAt,activity }));
+    });
+
+    await context.test('a report earlier than the command within the same millisecond cannot acknowledge it', async () => {
+      const d = await device(h), before = publish.mock.calls.length;
+      const reportedAt = (await db.query("SELECT date_trunc('milliseconds',clock_timestamp())::text AS reported_at")).rows[0].reported_at;
+      const command = (await db.query("INSERT INTO device_activity(device_id,channel,target,status,created_at) VALUES($1,1,true,'sent',$2::timestamptz+INTERVAL '500 microseconds') RETURNING id", [d.id,reportedAt])).rows[0];
+      await markObserved(d.device_id, { 1: true }, reportedAt);
+      assert.equal((await db.query('SELECT observed_at FROM device_activity WHERE id=$1', [command.id])).rows[0].observed_at,null);
+      assert.equal(publish.mock.calls.length,before);
     });
 
     await context.test('accepted commands remain accepted when activity or final history persistence fails', async child => {

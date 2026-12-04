@@ -34,6 +34,10 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3056
+      - APP_ENV=${APP_ENV:-production}
+      - API_PUBLIC_BASE_URL=${API_PUBLIC_BASE_URL:-https://neurolinx.in/neuro-series/api}
+      - MQTT_PUBLIC_HOST=${MQTT_PUBLIC_HOST:-api.neurolinx.in}
+      - MQTT_PUBLIC_PORT=${MQTT_PUBLIC_PORT:-1887}
       - DATABASE_URL=postgresql://neurolinx_admin:${POSTGRES_PASSWORD:-NeurolinxDb2026!}@smart-workspace-db:5432/neurolinx_smart_workspace
       - MQTT_USERNAME=${MQTT_USERNAME:-}
       - OTA_ACCESS_CODE_HASH=${OTA_ACCESS_CODE_HASH:-}

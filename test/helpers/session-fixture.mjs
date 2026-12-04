@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 
-const files = ['src/utils/deviceCache.ts', 'src/services/sessionStore.ts', 'src/services/sessionLifecycle.ts', 'src/services/api.ts', 'src/services/auth.ts', 'src/services/socket.ts'];
+const files = ['src/utils/connectionEnvironment.ts', 'src/utils/deviceCache.ts', 'src/services/sessionStore.ts', 'src/services/sessionLifecycle.ts', 'src/services/api.ts', 'src/services/auth.ts', 'src/services/socket.ts'];
 const sources = await Promise.all(files.map(async path => {
   const source = await readFile(new URL('../../' + path, import.meta.url), 'utf8');
   return stripTypeScriptTypes(source.replaceAll('import.meta.env', 'fixtureEnv')).replace(/^import [^\n]*\r?\n/gm, '').replace(/^export /gm, '');
@@ -21,7 +21,7 @@ export function events() {
     count: () => [...handlers.values()].reduce((sum, value) => sum + value.size, 0) };
 }
 
-export function createSessionFixture({ fetch = async () => { throw new Error('Unexpected mock fetch'); }, production = false, now = Date.now(), initial = {}, fakeTimers = false } = {}) {
+export function createSessionFixture({ fetch = async () => { throw new Error('Unexpected mock fetch'); }, production = false, now = Date.now(), initial = {}, fakeTimers = false, env = {}, native = false } = {}) {
   let clock = now;
   let fetchImpl = fetch;
   let nextTimer = 0;
@@ -42,13 +42,13 @@ export function createSessionFixture({ fetch = async () => { throw new Error('Un
   const setTimer = fakeTimers ? (handler, delay) => { const timer = { id: ++nextTimer, unref() {} }; timers.set(timer.id, { timer, handler, at: clock + delay }); return timer; } : setTimeout;
   const clearTimer = fakeTimers ? timer => { timers.delete(timer?.id); } : clearTimeout;
   const context = vm.createContext({
-    fixtureEnv: { DEV: !production, PROD: production, BASE_URL: '/neuro-series/' }, Capacitor: { isNativePlatform: () => false },
+    fixtureEnv: { DEV: !production, PROD: production, BASE_URL: '/neuro-series/', ...env }, Capacitor: { isNativePlatform: () => native }, URL,
     window: { ...windowEvents, location: { hostname: 'fixture.example', protocol: 'https:', host: 'fixture.example' } },
     localStorage, sessionStorage, fetch: (...args) => fetchImpl(...args), Headers, AbortController, AbortSignal, Error, TypeError, DOMException,
     Date: Clock, setTimeout: setTimer, clearTimeout: clearTimer, atob, btoa, WebSocket: MockSocket, console: { log() {}, warn() {}, error() {} },
   });
   for (const code of sources) vm.runInContext(code, context);
-  vm.runInContext('globalThis.exports = { sessionStore, startSessionLifecycle, authStorage, authApi, realtimeSocket, inspectSessionTombstones: () => [...locallyCleared.entries()], inspectLogoutRetry: () => pendingLogout, client: { secureApiCall, ApiError, ApiSecurityError, SessionChangedError } };', context);
+  vm.runInContext('globalThis.exports = { sessionStore, startSessionLifecycle, authStorage, authApi, realtimeSocket, inspectSessionTombstones: () => [...locallyCleared.entries()], inspectLogoutRetry: () => pendingLogout, client: { secureApiCall, ApiError, ApiSecurityError, SessionChangedError, API_BASE_URL, WEBSOCKET_URL, CLIENT_CONNECTIONS } };', context);
   return { ...context.exports, localStorage, sessionStorage, sockets, windowEvents, documentEvents, setTimer, clearTimer,
     setFetch: value => { fetchImpl = value; }, now: () => clock, setNow: value => { clock = value; },
     jwt: (id, seconds = 3600, jti = '') => [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'), Buffer.from(JSON.stringify({ id: accountId(id), iat: Math.floor(clock / 1000), exp: Math.floor(clock / 1000) + seconds, aud: 'neuro-series-verified-session', ...(jti ? { jti } : {}) })).toString('base64url'), 'A'.repeat(43)].join('.'),
