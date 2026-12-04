@@ -74,7 +74,7 @@ export async function getOtaDeviceDiagnostics(input: unknown) {
     endpointRows = (await client.query(`SELECT id,endpoint_index,name,endpoint_type,is_favorite,state,display_config,created_at
       FROM device_endpoints WHERE device_id=$1 ORDER BY endpoint_index,id LIMIT 65`, [device.device_id])).rows;
     activityRows = (await client.query(`SELECT id::text,channel,target,status,failure,created_at,observed_at
-      FROM device_activity WHERE device_id=$1 ORDER BY id DESC LIMIT 20`, [device.id])).rows;
+      FROM device_activity WHERE device_id=$1 ORDER BY device_activity.id DESC LIMIT 20`, [device.id])).rows;
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }

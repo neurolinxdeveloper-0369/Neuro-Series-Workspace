@@ -52,6 +52,19 @@ test('OTA diagnostics are administrator-only, exact-device, bounded, redacted an
       assert.equal(view.command.previewOnly, true); assert.equal(view.command.gatePulse.pulseMs, 1500); assert.deepEqual(view.command.gatePulse.onEnvelope.payload, { 1: true }); assert.deepEqual(view.command.gatePulse.offEnvelope.payload, { 1: false });
       assert.equal(view.broker.connected, true); assert.equal((await read(other.id)).device.id, other.id);
     });
+    await context.test('activity IDs remain numerically newest-first across a digit boundary', async () => {
+      const maximum = BigInt((await db.query('SELECT COALESCE(MAX(id),0)::text AS maximum FROM device_activity')).rows[0].maximum);
+      let boundary = 10n ** BigInt(maximum.toString().length);
+      if (boundary - 1n <= maximum) boundary *= 10n;
+      const ids = [(boundary - 1n).toString(), boundary.toString()];
+      await db.query("INSERT INTO device_activity(id,device_id,channel,target,status) OVERRIDING SYSTEM VALUE VALUES($1,$3,1,true,'sent'),($2,$3,1,false,'sent')", [...ids, gate.id]);
+      try {
+        const view = await read(gate.id);
+        assert.equal(view.activity.length, 20);
+        assert.deepEqual(view.activity.slice(0,2).map(item => item.id), [ids[1],ids[0]]);
+        assert.ok(view.activity.every((item,index,rows) => index === 0 || BigInt(rows[index - 1].id) > BigInt(item.id)));
+      } finally { await db.query('DELETE FROM device_activity WHERE device_id=$1 AND id=ANY($2::bigint[])', [gate.id,ids]); }
+    });
     await context.test('runtime pulse and cleanup flags and stale/future guard blocks are explicit without mutation', async () => {
       activePulse = true; let view = await read(gate.id); assert.equal(view.operations.activePulse, true); assert.equal(view.operations.pulseEligible, false);
       activePulse = false; cleanupPending = true; view = await read(gate.id); assert.ok(view.operations.blockingReasons.includes('OFF_CLEANUP_PENDING'));
