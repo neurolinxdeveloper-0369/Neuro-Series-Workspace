@@ -29,7 +29,7 @@ export function HomeDeviceCard({ device, roomName, list, onOpen }: {
     </div>
     <div className="home-device-copy">
         <h3 className="text-sm font-extrabold text-slate-900">{device.custom_name}</h3>
-        <p className="mt-1 text-[10px] font-medium text-slate-500">{device.device_id}</p>
+        <p className="mt-1 text-[10px] font-medium text-sky-700">Open device controls</p>
     </div>
       <span className="home-device-open">
         <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[9px] font-bold text-sky-600">{device.model_code}</span>

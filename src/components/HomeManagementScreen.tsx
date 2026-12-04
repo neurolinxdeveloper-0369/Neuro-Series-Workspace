@@ -283,7 +283,7 @@ export function HomeManagementScreen({ homes, initialHomeId, currentUserId, onCl
         </section>}
       </>}
     </main>
-    {accessOpen && canManage && selectedHome && <InviteMemberModal key={identity.current + ':' + selectedHome.id} home={selectedHome} rooms={rooms} devices={devices} onClose={() => setAccessOpen(false)} />}
+    {accessOpen && canManage && selectedHome && <InviteMemberModal key={identity.current + ':' + selectedHome.id} managementOnly home={selectedHome} rooms={rooms} devices={devices} onClose={() => setAccessOpen(false)} />}
     {roomAction && canManage && <Modal title={roomAction.kind === 'create' ? 'Add room' : roomAction.kind === 'rename' ? 'Rename room' : 'Delete room?'} onClose={() => { if (!inFlight.current) setRoomAction(null); }}>
       <form className="hm-action-form" onSubmit={event => void submitRoom(event)}>
         {roomAction.kind === 'delete' ? <>

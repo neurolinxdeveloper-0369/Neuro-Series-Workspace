@@ -1,3 +1,5 @@
+export { hardwareIconLabel, matchesHardwareIcon, HARDWARE_ICON_METADATA } from './iconLabels';
+
 export const HARDWARE_ICONS: string[] = [
   "Screenshot_2026-08-28_142119-removebg-preview.png",
   "Screenshot_2026-08-28_142510-removebg-preview.png",

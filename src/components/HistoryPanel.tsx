@@ -21,16 +21,36 @@ const labels: Record<Outcome, string> = {
 };
 
 function when(date: string) {
-  return Number.isFinite(Date.parse(date)) ? new Date(date).toLocaleString() : 'Time unavailable';
+  return Number.isFinite(Date.parse(date)) ? new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(date)) + ' IST' : 'Time unavailable';
+}
+
+function dateGroups<T>(entries: T[], time: (entry: T) => string | undefined) {
+  const groups = new Map<string, T[]>();
+  for (const entry of [...entries].sort((a, b) => (Date.parse(time(b) || '') || 0) - (Date.parse(time(a) || '') || 0))) {
+    const stamp = time(entry), day = stamp && Number.isFinite(Date.parse(stamp)) ? new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(stamp)) : 'Date unavailable';
+    groups.set(day, [...(groups.get(day) || []), entry]);
+  }
+  return [...groups].map(([day, entries]) => ({ day, entries }));
+}
+
+type RunFilter = 'all' | 'sent' | 'partial' | 'not_sent' | 'unconfirmed' | 'skipped';
+const runLabels: Record<Exclude<RunFilter, 'all'>, string> = { sent: 'Requests sent', partial: 'Partial delivery', not_sent: 'Not sent', unconfirmed: 'Unconfirmed', skipped: 'Skipped' };
+function runOutcome(run: Run): Exclude<RunFilter, 'all'> {
+  if (run.event_code === 'SCHEDULE_WINDOW_MISSED' || run.event_code === 'SCHEDULE_CHANGED' && !run.results?.length) return 'skipped';
+  if (!run.results?.length) return 'unconfirmed';
+  const sent = run.results.filter(result => result.delivery === 'broker_accepted' && result.sent || result.delivery === undefined && result.sent).length;
+  const notSent = run.results.filter(result => result.delivery === 'not_sent' && result.sent === false).length;
+  return sent === run.results.length ? 'sent' : sent ? 'partial' : notSent === run.results.length ? 'not_sent' : 'unconfirmed';
 }
 
 function CommandList({ commands, showTarget = true }: { commands: Command[]; showTarget?: boolean }) {
   return <ul className="divide-y divide-slate-200">
     {commands.map(item => <li key={item.id} className="space-y-1 py-3 text-sm">
-      {showTarget && <p className="font-semibold">{item.device ? item.device + ' · ' : ''}Switch {item.channel} {item.target ? 'on' : 'off'}</p>}
-      <p className="text-slate-700">{Object.hasOwn(labels, item.outcome) ? labels[item.outcome] : commandStatusLabel('unconfirmed')}{item.failure ? ' · ' + item.failure : ''}</p>
+      <p className="font-semibold text-slate-800">{Object.hasOwn(labels, item.outcome) ? labels[item.outcome] : commandStatusLabel('unconfirmed')}{['reported','observed'].includes(item.outcome) ? ` · ${item.target ? 'ON' : 'OFF'}` : ''}</p>
+      {showTarget && <p className="text-slate-700">{item.device ? item.device + ' · ' : ''}Switch {item.channel} · {['reported','observed'].includes(item.outcome) ? 'Reported' : 'Requested'} {item.target ? 'ON' : 'OFF'}</p>}
       {item.created_at && item.outcome !== 'reported' && <p className="text-xs text-slate-600">Requested {when(item.created_at)}</p>}
       {item.observed_at && <p className="text-xs text-slate-600">Reported {when(item.observed_at)}</p>}
+      {(item.failure || item.hardwareId || item.deviceId) && <details className="text-xs text-slate-600"><summary className="min-h-11 cursor-pointer py-3">Troubleshooting details</summary>{item.failure && <p>{item.failure}</p>}<p className="break-all">Device: {item.hardwareId || item.deviceId || 'Identifier unavailable'}</p></details>}
     </li>)}
   </ul>;
 }
@@ -59,7 +79,8 @@ export function RoutineRunDetails({ run }: { run: Run }) {
       if (commandIndex >= 0) usedCommands.add(commandIndex);
       const command = run.commands[commandIndex];
       // Legacy sent:false did not distinguish failures before and after publication.
-      const delivery = result.delivery ?? (result.sent ? 'broker_accepted' : 'unconfirmed');
+      const delivery = result.delivery === 'not_sent' && result.sent === false ? 'not_sent'
+        : result.sent === true && (result.delivery === 'broker_accepted' || result.delivery === undefined) ? 'broker_accepted' : 'unconfirmed';
       const label = commandStatusLabel(deliveryStatus(delivery));
       return <li key={result.index ?? index} className="space-y-1 py-3 text-sm">
         <p className="font-semibold">{result.device || 'Device'}{result.channel ? ' · Switch ' + result.channel : ''}{result.switchName ? ' · ' + result.switchName : ''}{target === undefined ? '' : target ? ' ON' : ' OFF'}</p>
@@ -76,6 +97,7 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
   kind: 'device' | 'routines' | 'energy'; id: string; canManage: boolean; refreshRevision: number; onClose: () => void;
 }) {
   const [period, setPeriod] = useState<'day' | 'month'>('day');
+  const [runFilter, setRunFilter] = useState<RunFilter>('all');
   const [revision, setRevision] = useState(0);
   const [commands, setCommands] = useState<Command[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -171,6 +193,11 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
   }
 
   const maxKwh = Math.max(0.001, ...(visibleEnergy?.periods ?? []).map(point => point.kwh));
+  const filteredRuns = visibleRuns.filter(run => runFilter === 'all' || runOutcome(run) === runFilter);
+  const periodRange = visibleEnergy?.periods.map(point => point.period).sort() ?? [];
+  const reportedPeriods = visibleEnergy?.periods.filter(point => (point.samples ?? 0) > 0 || (point.allocatedSamples ?? 0) > 0 || point.legacyUnverified === true
+    // Older API aggregates did not carry sample metadata; explicit empty rows never count.
+    || point.samples === undefined && point.allocatedSamples === undefined && point.legacyUnverified === undefined) ?? [];
 
   return <Modal title={kind === 'device' ? 'Device activity' : kind === 'routines' ? 'Routine history' : 'Energy history'} onClose={onClose}>
     <div className="flex flex-wrap gap-2">
@@ -185,27 +212,32 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
     {loading && <p role="status" className="py-3 text-sm">Loading…</p>}
     {error && <p role="alert" className="py-2 text-sm text-rose-800">{error}</p>}
     {kind === 'device' && <>
-      {!loading && !error && !visibleCommands.length && <p className="py-3 text-sm">No recorded commands yet.</p>}
+      {!loading && !error && !visibleCommands.length && <p className="py-3 text-sm">No activity yet.</p>}
       <p className="mt-3 text-xs text-slate-600">Past reports describe the state at their recorded time. They do not confirm the current state.</p>
-      <CommandList commands={visibleCommands} />
+      {dateGroups(visibleCommands, item => item.observed_at ?? item.created_at).map(group => <section key={group.day} className="mt-4"><h3 className="text-xs font-bold text-slate-600">{group.day} · IST</h3><CommandList commands={group.entries} /></section>)}
     </>}
     {kind === 'routines' && <>
+      <label className="mt-3 grid gap-1 text-sm font-semibold">Result filter<select aria-label="Filter routine history by result" value={runFilter} onChange={event => setRunFilter(event.target.value as RunFilter)} className="min-h-11 rounded-xl border border-slate-300 bg-white px-3"><option value="all">All results</option>{Object.entries(runLabels).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <p className="mt-2 text-xs text-slate-600">Delivery results describe requests, not physical success. All dates use IST.</p>
       {!loading && !error && !visibleRuns.length && <p className="py-3 text-sm">No routine runs recorded for this location yet.</p>}
-      {visibleRuns.map(run => <details key={run.id} className="my-2 rounded-xl border border-slate-200 p-3">
-        <summary className="cursor-pointer text-sm font-semibold">{run.name} · {run.scheduled_at ? 'Scheduled' : 'Manual'} · {when(run.scheduled_at ?? run.created_at)}</summary>
+      {!loading && !!visibleRuns.length && !filteredRuns.length && <p className="py-3 text-sm">No runs match this result filter. <button type="button" className="min-h-11 px-2 font-semibold text-sky-800" onClick={() => setRunFilter('all')}>Reset result filter</button></p>}
+      {dateGroups(filteredRuns, run => run.scheduled_at ?? run.created_at).map(group => <section key={group.day} className="mt-4"><h3 className="text-xs font-bold text-slate-600">{group.day} · IST</h3>{group.entries.map(run => <details key={run.id} className="my-2 rounded-xl border border-slate-200 p-3">
+        <summary className="cursor-pointer break-words text-sm font-semibold">{run.name} · {runLabels[runOutcome(run)]} · {run.scheduled_at ? 'Scheduled' : 'Manual'} · {when(run.scheduled_at ?? run.created_at)}{run.results?.some(result => !result.sent) && <span className="mt-1 block text-xs font-normal text-rose-800">Check: {run.results.filter(result => !result.sent).map(result => result.device || 'Device').filter((name,index,all) => all.indexOf(name) === index).join(', ')}</span>}</summary>
         <RoutineRunDetails run={run} />
-      </details>)}
+      </details>)}</section>)}
     </>}
     {kind === 'energy' && <>
-      <p className="my-3 text-sm text-slate-600">Only ordered counter intervals with source times on the same IST day are allocated to that day. Delayed measurements are accepted for up to 24 hours and do not prove a live connection. Decreases do not prove a reset. Missing times, uncertain counters and intervals across midnight remain unallocated. Gaps are not estimated. Physical meter or billing accuracy has not been verified.</p>
+      <p className="mt-3 rounded-xl bg-sky-50 p-3 text-sm text-slate-800">{reportedPeriods.length ? `${reportedPeriods.reduce((sum, point) => sum + point.kwh, 0).toLocaleString('en-IN', { maximumFractionDigits: 4 })} kWh allocated across ${reportedPeriods.length} reported ${period === 'day' ? 'day(s)' : 'month(s)'}. Missing periods are not zero readings.` : 'No data for this period yet. Missing days are not counted as zero.'}</p>
+      {!!visibleEnergy?.periods.length && <p className="mt-2 text-xs text-slate-600">Range: {periodRange[0]} to {periodRange[periodRange.length - 1]} · IST (UTC+05:30) · Energy in kWh</p>}
+      <details className="my-3 rounded-xl border border-slate-200 p-3 text-sm text-slate-600"><summary className="min-h-11 cursor-pointer py-3 font-semibold">Details about readings</summary><p>Only ordered counter intervals with source times on the same IST day are allocated to that day. Delayed measurements are accepted for up to 24 hours and do not prove a live connection. Decreases do not prove a reset. Missing times, uncertain counters and intervals across midnight remain unallocated. Gaps are not estimated. Physical meter or billing accuracy has not been verified.</p></details>
       {visibleEnergy?.lastReportedAt && <p className="mb-3 text-xs text-slate-600">Last energy report received: {when(visibleEnergy.lastReportedAt)}. {visibleEnergy.measuredAt ? 'Measured '+when(visibleEnergy.measuredAt)+'. ' : ''}{visibleEnergy.sourceTimeVerified ? 'Source timestamp recorded; this does not validate the physical meter.' : 'Receipt time; a usable source measurement time is unavailable.'}</p>}
       {visibleEnergy && !visibleEnergy.lastReportedAt && <p className="mb-3 text-xs text-slate-600">The last energy report time is unavailable. Historical totals do not imply live readings.</p>}
       {!loading && !error && !visibleEnergy?.periods.length && <p className="py-2 text-sm">No energy readings collected yet.</p>}
       <ul className="space-y-2">
-        {visibleEnergy?.periods.map(point => <li key={point.period} className="grid grid-cols-[6rem_1fr_auto] items-center gap-2 text-xs sm:text-sm">
-          <span>{point.period}</span>
-          <span className="h-2 rounded-full bg-sky-100" aria-hidden="true"><span className="block h-full rounded-full bg-sky-700" style={{ width: `${point.kwh / maxKwh * 100}%` }} /></span>
-          <span>{point.allocatedSamples===0&&point.gaps ? 'No allocated interval' : point.kwh.toLocaleString(undefined, { maximumFractionDigits: 4 })+' kWh'}{point.legacyUnverified?' · legacy/unverified':''}{(point.unallocatedKwh??0)>0&&<span className="block text-amber-800">{point.unallocatedKwh!.toLocaleString(undefined,{maximumFractionDigits:4})} kWh unallocated</span>}</span>
+        {visibleEnergy?.periods.map(point => <li key={point.period} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 text-xs sm:text-sm">
+          <span className="break-words">{point.period}</span>
+          <span className="order-3 col-span-2 h-2 rounded-full bg-sky-100" aria-hidden="true"><span className="block h-full rounded-full bg-sky-700" style={{ width: `${point.kwh / maxKwh * 100}%` }} /></span>
+          <span className="break-words text-right">{point.allocatedSamples===0&&point.gaps ? 'No allocated interval' : !point.legacyUnverified && (point.samples===0 || point.allocatedSamples===0) ? 'No data' : point.kwh.toLocaleString(undefined, { maximumFractionDigits: 4 })+' kWh'}{point.legacyUnverified?' · legacy/unverified':''}{(point.unallocatedKwh??0)>0&&<span className="block text-amber-800">{point.unallocatedKwh!.toLocaleString(undefined,{maximumFractionDigits:4})} kWh unallocated</span>}</span>
         </li>)}
       </ul>
       {!!visibleEnergy?.gaps?.length&&<section className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3"><h3 className="text-sm font-semibold">Unallocated intervals and data gaps</h3><ul className="divide-y divide-amber-200">{visibleEnergy.gaps.map((gap,index)=><li key={index} className="py-2 text-xs"><p>{gap.startAt?when(gap.startAt):'Earlier time unknown'} → {when(gap.endAt)}</p><p>{energyReasons[gap.reason]||'This interval cannot be allocated reliably.'}</p>{gap.kwh>0&&<p>{gap.kwh.toLocaleString(undefined,{maximumFractionDigits:4})} kWh retained without a daily allocation.</p>}</li>)}</ul></section>}

@@ -74,8 +74,8 @@
     flex-direction: row !important;
     align-items: center !important;
     justify-content: space-between !important;
-    padding: 5px 10px !important;
-    gap: 0.25rem !important;
+    padding: 5px 4px !important;
+    gap: 0 !important;
     width: calc(100% - 16px) !important;
     max-width: 570px !important;
     height: auto !important;
@@ -88,7 +88,7 @@
   .nav-bar-responsive > div:not(:first-child) { flex: 1 1 0; min-width: 0; }
   .nav-bar-responsive .nav-item-btn { width: 100%; min-width: 0; min-height: 55px; padding: 7px 2px; }
   .nav-bar-responsive .nav-item-btn svg { width: 24px; height: 24px; flex-shrink: 0; }
-  .nav-bar-responsive .nav-item-btn span { display: block; font-size: 12px; white-space: nowrap; }
+  .nav-bar-responsive .nav-item-btn span { display: block; font-size: clamp(10px, 3.6vw, 12px); white-space: nowrap; }
   .nav-bar-responsive .nav-item-btn:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
 
   /* Content wrapper adjustment to ensure bottom card clears lifted nav bar and top clears phone status icons and header */
@@ -177,6 +177,11 @@
 }
 
 /* 2. Tabs (Tablets, iPad Mini, iPad >= 640px in portrait & landscape) & Desktop: VERTICAL on left center */
+.nav-bar-responsive .nav-item-inactive svg {
+  color: #334155 !important;
+  filter: none !important;
+}
+
 @media (min-width: 640px) and (min-height: 501px) {
   .nav-bar-responsive {
     display: flex !important;
@@ -499,6 +504,15 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
 @keyframes neuroRot {
   100% {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

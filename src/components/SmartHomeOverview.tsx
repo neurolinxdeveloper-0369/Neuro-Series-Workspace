@@ -4,11 +4,19 @@ import type { Room } from '../services/home';
 import { getAssetUrl } from '../utils/assets';
 import { isDeviceOnline } from '../utils/deviceFreshness';
 
-export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onExplore, onAssistant }: {
+export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onExplore, onAssistant, onAddDevice }: {
   rooms: Room[]; devices: Device[]; homeName: string;
   onOpenDevices: () => void; onExplore: () => void; onAssistant?: () => void;
+  onAddDevice?: () => void;
 }) {
   const online = devices.filter(device => isDeviceOnline(device)).length;
+  if (!devices.length && onAddDevice) return <section aria-label="Set up your home" className="w-full max-w-sm shrink-0 rounded-3xl border border-white bg-white p-5 shadow-sm sm:max-w-md md:max-w-2xl lg:max-w-5xl">
+    <img src={getAssetUrl('Rooms%20Images/Smart%20Home.png')} alt="" className="mb-4 h-36 w-full rounded-2xl object-cover" />
+    <h1 className="break-words text-xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">{homeName}</h1>
+    <p className="mt-2 text-sm leading-relaxed text-slate-600">Your home is ready. Add your first device to begin. Rooms and sharing can be managed later in Home Management.</p>
+    <button type="button" onClick={onAddDevice} className="mt-4 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white">Add device</button>
+    <button type="button" onClick={onExplore} className="mt-2 min-h-11 w-full font-semibold text-sky-800">Browse supported models</button>
+  </section>;
   if (devices.length) return <section aria-label="Smart Home overview" className="w-full min-w-0 max-w-sm shrink-0 rounded-3xl border border-white bg-white/85 p-4 shadow-sm sm:max-w-md md:max-w-2xl lg:max-w-5xl">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1"><p className="mb-1 flex items-center gap-2 text-xs font-semibold text-sky-700"><House className="size-4 shrink-0" />Your home</p><h1 title={homeName} className="line-clamp-2 break-words text-xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">{homeName}</h1></div>

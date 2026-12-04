@@ -149,12 +149,25 @@ test('owner can invite, grant access to one home, and revoke membership', {
     // Pairing-status checks also create real online/offline notifications for the panel.
     const sensorItems = items.filter(item => item.device_name === 'Fixture sensor');
     assert.deepEqual(sensorItems.map(item => item.kind).sort(), ['alert', 'online']);
+    assert.ok(sensorItems.every(item => item.home_id === sharedHome && item.device_id === sensor.device.id));
     assert.equal((await (await request(other, '/notifications')).json()).notifications.length, 0);
     assert.equal((await request(member, '/notifications/read', 'POST', { ids: items.map(item => item.id) })).status, 200);
     assert.ok((await (await request(member, '/notifications')).json()).notifications.every(item => item.read));
     assert.ok((await (await request(owner, '/notifications')).json()).notifications.every(item => !item.read));
     const scope = { role: 'view', roomIds: [], deviceIds: [panel.device.id] };
     assert.equal((await request(owner, '/homes/' + sharedHome + '/members/' + member, 'PATCH', scope)).status, 200);
+    const memberHomes = (await (await request(member, '/homes')).json()).homes;
+    const memberHome = memberHomes.find(home => home.id === sharedHome);
+    assert.equal(memberHome.access_role, 'view');
+    assert.deepEqual(memberHome.access_room_ids, []);
+    assert.deepEqual(memberHome.access_device_ids, [panel.device.id]);
+    assert.equal(memberHome.wifi_password, undefined);
+    assert.equal(memberHome.wifi_password_encrypted, undefined);
+    assert.equal(memberHomes.some(home => home.id === privateHome), false);
+    const ownerHome = (await (await request(owner, '/homes')).json()).homes.find(home => home.id === sharedHome);
+    assert.equal(ownerHome.access_role, 'owner');
+    assert.equal(ownerHome.access_room_ids, null);
+    assert.equal(ownerHome.access_device_ids, null);
     const scoped = (await (await request(member, '/devices/home/' + sharedHome)).json()).devices;
     assert.deepEqual(scoped.map(device => [device.id, device.can_control]), [[panel.device.id, false]]);
     assert.equal((await request(member, '/devices/' + sensor.deviceId + '/activity')).status, 404);
@@ -185,7 +198,13 @@ test('owner can invite, grant access to one home, and revoke membership', {
       });
       assert.equal(response.status, 201);
       assert.equal(response.headers.get('cache-control'), 'no-store');
-      return response.json();
+      const result = await response.json();
+      const pending = (await (await request(owner, '/homes/' + sharedHome + '/invitations')).json()).invitations.find(item => item.id === result.id);
+      assert.equal(pending.role, role);
+      assert.equal(pending.room_ids, null);
+      assert.equal(pending.device_ids, null);
+      assert.equal(Date.parse(pending.expires_at), Date.parse(result.expiresAt));
+      return result;
     };
     const membership = async userId => (await db.query(
       'SELECT role,room_ids,device_ids FROM home_members WHERE home_id=$1 AND user_id=$2', [sharedHome, userId]

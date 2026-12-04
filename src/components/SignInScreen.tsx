@@ -41,6 +41,7 @@ function saveRememberedIdentifier(method: SignInMethod, identifier: string, reme
 const boundedSeconds = (value: number | undefined, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(3600, Math.ceil(value))) : fallback;
 
 interface SignInScreenProps {
+  sessionEnded?: boolean;
   invitationCode?: string;
   isOpen: boolean;
   onClose: () => void;
@@ -48,7 +49,7 @@ interface SignInScreenProps {
   onSignInSuccess?: (user: UserProfile) => void;
 }
 
-export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitationCode }: SignInScreenProps) => {
+export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitationCode, sessionEnded = false }: SignInScreenProps) => {
   const [preference] = useState(readRememberedIdentifier);
   const [step, setStep] = useState<'identifier' | 'otp'>('identifier');
   const [authMethod, setAuthMethod] = useState<SignInMethod>(preference?.method || 'whatsapp');
@@ -58,6 +59,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
   const [otpAction, setOtpAction] = useState<OtpAction | null>(null);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleFailed, setGoogleFailed] = useState(false);
   const [sendDeadlines, setSendDeadlines] = useState<Record<string, number>>({});
   const [verifyDeadlines, setVerifyDeadlines] = useState<Record<string, number>>({});
   const [now, setNow] = useState(Date.now);
@@ -67,6 +69,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   const [otpInvalid, setOtpInvalid] = useState(false);
   const displayError = errorMessage?.replace(/^API Error \[\d{3}\]:\s*/i, '');
   const otpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
+  const identifierInputRef=useRef<HTMLInputElement|null>(null);
   const otpFocus = useRef(0);
   const otpValue = useRef<string[]>(emptyOtp());
   const generation = useRef(0);
@@ -83,7 +86,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   const google = useGoogleSignIn({
     isOpen,
     onSuccess: user => { if (open.current) completeSignIn(user); },
-    onError: message => { if (open.current) setErrorMessage(message); },
+    onError: message => { if (open.current) { setErrorMessage(message); setGoogleFailed(true); } },
     onLoading: loading => { googleBusy.current = loading; setGoogleLoading(loading); },
   });
   cancelGoogle.current = google.cancel;
@@ -96,7 +99,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   const canResumeChallenge = !!challenge && challenge.key === identifierKey && challenge.expiresAt > now;
 
   useEffect(() => {
-    invalidateOtp(); clearOtp(); setStep('identifier'); setChallenge(null); setSuccessMessage(null);
+    invalidateOtp(); clearOtp(); setStep('identifier'); setChallenge(null); setSuccessMessage(null); setGoogleFailed(false);
     if (isOpen) {
       const remembered = readRememberedIdentifier();
       setAuthMethod(remembered?.method || 'whatsapp'); setIdentifier(remembered?.identifier || ''); setRememberId(!!remembered); setNow(Date.now());
@@ -113,8 +116,8 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || step !== 'otp') return;
-    const timer = setTimeout(() => { otpInputsRef.current[otpFocus.current]?.focus(); otpInputsRef.current[otpFocus.current]?.select(); }, 0);
+    if (!isOpen) return;
+    const timer = setTimeout(() => { if(step==='identifier'){identifierInputRef.current?.focus();return;}otpInputsRef.current[otpFocus.current]?.focus(); otpInputsRef.current[otpFocus.current]?.select(); }, 0);
     return () => clearTimeout(timer);
   }, [isOpen, step, focusTick]);
 
@@ -226,9 +229,9 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
   async function handleGoogleSignInClick() {
     if (inFlight.current !== null || googleBusy.current || !open.current) return;
     invalidateOtp(); clearOtp(); setChallenge(null); setErrorMessage(null); setSuccessMessage(null);
-    googleBusy.current = true; setGoogleLoading(true);
+    googleBusy.current = true; setGoogleLoading(true); setGoogleFailed(false);
     try { await google.start(); }
-    catch { googleBusy.current = false; setGoogleLoading(false); if (open.current) setErrorMessage('Could not open Google sign-in. Try again.'); }
+    catch { googleBusy.current = false; setGoogleLoading(false); if (open.current) {setErrorMessage('Could not open Google sign-in. Try again.');setGoogleFailed(true);} }
   }
 
   if (!isOpen) return null;
@@ -266,12 +269,13 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
 
       {/* Main Content Area */}
       <main className="w-full max-w-md mx-auto px-6 py-4 sm:py-10 shrink-0 flex flex-col items-center justify-center flex-1">
+        {sessionEnded && <p role="status" className="mb-4 w-full rounded-2xl border border-sky-200 bg-white p-4 text-sm text-slate-800">Your session ended. Sign in again to access your home.</p>}
         {invitationCode && <div className="mb-4 w-full"><HomeInvitationOpenApp code={invitationCode} /></div>}
         {/* Step 1: Identifier Entry */}
         {step === 'identifier' && (
           <div className="w-full flex flex-col items-center animate-in fade-in duration-200">
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 text-center leading-snug tracking-tight mb-6 max-w-sm sm:max-w-md font-sans">
-              Every smart home begins with a single connection
+              {sessionEnded ? 'Sign in again' : 'Sign in to Neuro Touch'}
             </h1>
 
             {/* Error banner */}
@@ -318,14 +322,15 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
             <form onSubmit={handleIdentifierSubmit} aria-busy={isLoading} className="w-full space-y-4">
               {authMethod === 'whatsapp' ? (
                 <div>
+                  <label htmlFor="signin-phone" className="mb-2 block text-sm font-semibold text-slate-800">Indian WhatsApp mobile number</label>
                   <div className="relative flex items-center bg-white rounded-2xl border border-slate-300 focus-within:border-[#25D366] focus-within:ring-4 focus-within:ring-emerald-100 shadow-xs transition-all">
                     <div className="pl-4 pr-2.5 flex items-center gap-1.5 text-slate-600 font-semibold text-xs sm:text-sm select-none border-r border-slate-200 my-2">
                       <WhatsAppIcon className="w-4 h-4 text-[#25D366]" />
                       <span>+91</span>
                     </div>
-                    <label htmlFor="signin-phone" className="sr-only">Indian WhatsApp mobile number</label>
                     <input
                       id="signin-phone"
+                      ref={identifierInputRef}
                       type="tel"
                       inputMode="tel"
                       autoComplete="tel-national"
@@ -346,13 +351,14 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                 </div>
               ) : (
                 <div>
+                  <label htmlFor="signin-email" className="mb-2 block text-sm font-semibold text-slate-800">Email address</label>
                   <div className="relative flex items-center bg-white rounded-2xl border border-slate-300 focus-within:border-[#0284c7] focus-within:ring-4 focus-within:ring-sky-100 shadow-xs transition-all">
                     <div className="pl-4 pr-2 text-slate-400">
                       <Mail className="w-4 h-4 text-[#0284c7]" />
                     </div>
-                    <label htmlFor="signin-email" className="sr-only">Email address</label>
                     <input
                       id="signin-email"
+                      ref={identifierInputRef}
                       type="email"
                       autoComplete="email"
                       maxLength={254}
@@ -416,6 +422,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
 
               {/* Single Branded "Continue with Google" Button */}
               <div className="pt-3 w-full flex flex-col items-center justify-center">
+                <p className="mb-3 text-center text-xs leading-relaxed text-slate-600">Google sign-in may open a browser or account window. Finish there, then return to Neuro Touch.{invitationCode&&' Your open invitation stays with this sign-in.'}</p>
                 <button
                   type="button"
                   onClick={handleGoogleSignInClick}
@@ -431,6 +438,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                     {googleLoading || google.isPending ? 'Signing in with Google…' : 'Continue with Google'}
                   </span>
                 </button>
+                {googleFailed && <button type="button" disabled={isLoading} onClick={() => {cancelAll();clearOtp();setStep('identifier');setChallenge(null);setAuthMethod('email');setIdentifier(authMethod==='email'?identifier:'');setErrorMessage(null);setSuccessMessage(null);setGoogleFailed(false);setFocusTick(value=>value+1);}} className="mt-2 min-h-11 w-full rounded-xl border border-sky-200 bg-sky-50 px-3 text-sm font-semibold text-sky-800">Use email instead</button>}
               </div>
             </form>
           </div>
@@ -458,6 +466,8 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
               {authMethod === 'whatsapp' ? 'your WhatsApp at ' : ''}
               <span className="font-semibold text-slate-900 break-all">{challenge?.identifier}</span>
             </p>
+
+            {challenge&&challenge.expiresAt<=now&&<p role="status" className="mb-4 text-center text-sm text-amber-900">This code may have expired. Use Resend to request a new code.</p>}
 
             {/* Error banner */}
             {errorMessage && (
@@ -533,7 +543,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                     type="button"
                     onClick={handleResendOtp}
                     disabled={isLoading}
-                    className={`font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                    className={`min-h-11 px-3 font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
                       authMethod === 'whatsapp'
                         ? 'text-emerald-600 hover:text-emerald-700'
                         : 'text-[#0284c7] hover:text-[#0369a1]'
@@ -547,9 +557,9 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                 <button
                   type="button"
                   onClick={backToIdentifier}
-                  className="text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+                  className="min-h-11 px-3 font-semibold text-sky-800 hover:text-slate-800 transition-colors cursor-pointer"
                 >
-                  Change {authMethod === 'whatsapp' ? 'phone number' : 'email address'}
+                  Edit {authMethod === 'whatsapp' ? 'phone number' : 'email address'}
                 </button>
               </div>
             </form>

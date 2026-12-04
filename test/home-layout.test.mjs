@@ -25,11 +25,13 @@ test('populated Home summary keeps actual device navigation and omits onboarding
   f.button('All devices').props.onClick();assert.equal(opens,1);assert.equal(explore,0);
   const empty=component('SmartHomeOverview',{devices:[],rooms:[],homeName:'Empty home',onOpenDevices(){},onExplore:()=>explore++});
   assert.match(empty.text(),/Explore devices/);assert.equal(empty.button('Open assistant').props.disabled,true);empty.button('See all').props.onClick();assert.equal(explore,1);
+  const ownerEmpty=component('SmartHomeOverview',{devices:[],rooms:[],homeName:'Ready home',onOpenDevices(){},onExplore(){},onAddDevice:()=>opens++});
+  assert.equal(ownerEmpty.nodes().filter(node=>node.type==='button'&&text(node)==='Add device').length,1);assert.doesNotMatch(ownerEmpty.text(),/AI assistant|All Off/);ownerEmpty.button('Add device').props.onClick();assert.equal(opens,2);
 });
 
-test('device cards retain complete names/identifiers and open offline read-only details without claiming a command',()=>{
+test('device cards retain complete names and open offline read-only details without exposing diagnostic identifiers',()=>{
   let opens=0;const props={device:{...device,can_control:false,last_seen_at:new Date(Date.now()-60000).toISOString()},roomName:'A long upstairs bedroom room name',list:true,onOpen:()=>opens++};
-  const f=component('HomeDeviceCard',props);assert.match(f.text(),/Offline/);assert.ok(f.text().includes(props.roomName));assert.ok(f.text().includes(device.custom_name));assert.ok(f.text().includes(device.device_id));
+  const f=component('HomeDeviceCard',props);assert.match(f.text(),/Offline/);assert.ok(f.text().includes(props.roomName));assert.ok(f.text().includes(device.custom_name));assert.equal(f.text().includes(device.device_id),false);assert.match(f.text(),/Open device controls/);
   f.nodes().find(node=>node.type==='button').props.onClick();assert.equal(opens,1);f.nodes().find(node=>node.type==='img').props.onError();f.render();assert.equal(f.nodes().some(node=>node.type==='img'),false);assert.ok(f.text().includes(device.custom_name));
 });
 

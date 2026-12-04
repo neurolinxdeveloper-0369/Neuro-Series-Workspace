@@ -43,6 +43,7 @@ export const QuickDevicesCard = ({ onAddDevice, onExplore, isLoggedIn = false }:
             {/* Reference 2 Row 1: Add device with circular + button */}
             <div 
               onClick={onAddDevice}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onAddDevice?.(); } }}
               className="group flex items-center justify-between p-2.5 rounded-2xl hover:bg-slate-50 transition-colors cursor-pointer"
               role="button"
               tabIndex={0}
@@ -63,6 +64,7 @@ export const QuickDevicesCard = ({ onAddDevice, onExplore, isLoggedIn = false }:
             {/* Reference 2 Row 2: Supported devices with circular chevron button */}
             <div 
               onClick={onExplore}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onExplore?.(); } }}
               className="group flex items-center justify-between p-2.5 rounded-2xl hover:bg-slate-50 transition-colors cursor-pointer"
               role="button"
               tabIndex={0}
@@ -85,6 +87,7 @@ export const QuickDevicesCard = ({ onAddDevice, onExplore, isLoggedIn = false }:
             {/* Guest Row 1: Explore Neuro Touch */}
             <div 
               onClick={onExplore}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onExplore?.(); } }}
               className="group flex items-center justify-between p-2.5 rounded-2xl hover:bg-slate-50 transition-colors cursor-pointer"
               role="button"
               tabIndex={0}
@@ -109,6 +112,7 @@ export const QuickDevicesCard = ({ onAddDevice, onExplore, isLoggedIn = false }:
             {/* Guest Row 2: Plus Icon for Add Device */}
             <div 
               onClick={onAddDevice}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onAddDevice?.(); } }}
               className="group flex items-center justify-between p-2.5 rounded-2xl hover:bg-slate-50 transition-colors cursor-pointer"
               role="button"
               tabIndex={0}

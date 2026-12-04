@@ -3,6 +3,7 @@ type Callbacks = {
   send: (channel: number, target: boolean) => Promise<unknown>;
   display: (channel: number, state: boolean) => void;
   fail: (channel: number, reason: string) => void;
+  status?: (channel: number, status: 'sending' | 'sent' | 'reported' | 'unconfirmed') => void;
 };
 
 /** HTTP acceptance is not a hardware acknowledgement. Only observed state confirms a command. */
@@ -33,6 +34,7 @@ export class SwitchCommandState {
     const sequence = ++this.sequence;
     const timer = setTimeout(() => this.reject(channel, sequence, 'No device confirmation within 3 seconds. Check your internet connection and make sure the device is online.'), 3000);
     this.pending.set(channel, { sequence, target, timer, sent: false });
+    this.callbacks.status?.(channel, 'sending');
     this.show(channel, target);
     void this.flush(channel);
   }
@@ -49,6 +51,7 @@ export class SwitchCommandState {
       if (!pending.sent || state !== pending.target || reportedAt! < pending.sentAt! || reportedAt! <= (pending.baseline ?? -Infinity)) return;
       clearTimeout(pending.timer);
       this.pending.delete(channel);
+      this.callbacks.status?.(channel, 'reported');
     }
     this.show(channel, state);
   }
@@ -73,6 +76,7 @@ export class SwitchCommandState {
     if (this.disposed || pending?.sequence !== sequence) return;
     clearTimeout(pending.timer);
     this.pending.delete(channel);
+    this.callbacks.status?.(channel, 'unconfirmed');
     this.show(channel, this.confirmed.get(channel) ?? false);
     this.callbacks.fail(channel, reason);
   }
@@ -85,7 +89,11 @@ export class SwitchCommandState {
     pending.sent = true;
     pending.sentAt = Date.now();
     pending.baseline = this.reports.get(channel);
-    try { await this.callbacks.send(channel, pending.target); }
+    try {
+      await this.callbacks.send(channel, pending.target);
+      // A real report or newer tap may have superseded this HTTP receipt.
+      if (!this.disposed && this.pending.get(channel)?.sequence === pending.sequence) this.callbacks.status?.(channel, 'sent');
+    }
     catch { this.reject(channel, pending.sequence, 'Command delivery could not be confirmed. Check the reported device state, your internet connection and whether the device is online before retrying.'); }
     finally {
       this.flights.delete(channel);

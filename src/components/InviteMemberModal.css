@@ -79,6 +79,7 @@
 .share-home-dialog button.share-home-danger{color:#ab3150;background:#fff4f6;border:1px solid #f2dbe2}
 .share-home-management-section li.share-home-member{flex-wrap:wrap;justify-content:flex-start;gap:8px}
 .share-home-member-description{width:100%}.share-home-remove-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;width:100%;color:#7e4657}
+.share-home-member-description ul li{display:block;padding:3px 0;border:0;font-size:12px;color:#49677e;overflow-wrap:anywhere}.share-home-management>h3{font-size:16px;font-weight:750;margin:10px 0}.share-home-whatsapp[aria-disabled=true]{opacity:.5}
 .share-home-editor-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:12px}.share-home-editor-actions .share-home-primary{width:auto;min-height:44px;font-size:13px;box-shadow:none}
 @media(max-width:400px){.share-home-header{padding:17px}.share-home-header h2{font-size:21px}.share-home-body{padding:17px}.share-home-methods{gap:10px}.share-home-choice-content{padding:15px 12px}.share-home-access{padding:14px 33px 14px 12px;gap:10px}.share-home-choice-content strong{font-size:14px}.share-home-choice-content small{font-size:11px}.share-home-join{flex-wrap:wrap}.share-home-join button{width:100%;font-size:13px}.share-home-result{padding:15px}}
 @media(prefers-reduced-motion:reduce){.share-home-choice-content{transition:none}}

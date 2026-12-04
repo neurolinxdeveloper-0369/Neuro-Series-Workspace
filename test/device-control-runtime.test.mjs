@@ -7,6 +7,7 @@ import { transformWithOxc } from 'vite';
 import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile } from '../server/src/config/device-models.ts';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 import * as commandStatus from '../src/utils/commandStatus.ts';
+import { hardwareIconLabel, matchesHardwareIcon, HARDWARE_ICON_METADATA } from '../src/utils/iconLabels.ts';
 
 const sources = new Map(await Promise.all(['DynamicDeviceLayout', 'DeviceEndpointControls'].map(async name => [name, (await transformWithOxc(await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8'), name + '.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } })).code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')])));
 const commandSource = stripTypeScriptTypes(await readFile(new URL('../server/src/utils/switch-command-state.ts', import.meta.url), 'utf8')).replace(/^export /gm, '');
@@ -40,7 +41,7 @@ function fixture(name, props, overrides = {}) {
     fixtureJsx: (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } }), fixtureFragment: 'Fragment',
     createPortal: node => node, document: { body: {} }, window: {}, navigator, localStorage: { getItem: () => null, setItem() {} },
     authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid, getUser: () => ({ id: 'fixture-owner' }) }, deviceCacheKey: (_account, key) => key,
-    formatIstTime: () => '12:00:00', HARDWARE_ICONS: [], ApplianceIcon: 'ApplianceIcon', DeviceEndpointControls: 'DeviceEndpointControls', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor',
+    formatIstTime: () => '12:00:00', HARDWARE_ICONS: Object.keys(HARDWARE_ICON_METADATA), hardwareIconLabel, matchesHardwareIcon, ApplianceIcon: 'ApplianceIcon', DeviceEndpointControls: 'DeviceEndpointControls', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor',
     deviceApi: api, realtimeSocket: { subscribe: handler => { subscribers.add(handler); return () => subscribers.delete(handler); } }, console: { warn() {}, error() {} },
   });
   vm.runInContext(commandSource, context);
@@ -154,6 +155,14 @@ test('touch panel dispatches independent registered channels immediately and rej
   base.canControl = false; f.render(); old.props.onClick(); assert.equal(f.calls.length, 2); pending.resolve(receipt()); await settle(); f.unmount();
 });
 
+test('touch panel missing states remain unavailable and offline or view-only hints do not invite blocked controls', () => {
+  const props={switchCount:4,modelCode:'TP4',deviceId:'fixture-TP4',initialSwitches:{1:true},allowedChannels:[1,2,3,4],isOnline:false,canControl:true};
+  const f=fixture('TouchPanelLayout',props);
+  assert.match(f.text(),/Last-known ON/);assert.equal((f.text().match(/State unavailable/g)||[]).length,3);
+  assert.match(f.text(),/Controls unavailable while offline/);assert.doesNotMatch(f.text(),/Tap to request a change/);
+  props.isOnline=true;props.canControl=false;f.render();assert.match(f.text(),/View-only access/);assert.doesNotMatch(f.text(),/Tap to request a change/);assert.equal(f.calls.length,0);f.unmount();
+});
+
 test('touch panel heartbeat/other-channel updates cannot acknowledge a pending channel', async () => {
   const props = { switchCount: 4, modelCode: 'TP4', deviceId: 'fixture-TP4', initialSwitches: { '1': false, '2': false }, switchReportedAt: { '1': iso(-1000), '2': iso(-1000) }, lastSeenAt: iso(), allowedChannels: [1,2], isOnline: true, canControl: true };
   const f = fixture('TouchPanelLayout', props); button(f, 'Request Switch 1 on').props.onClick(); await settle(); f.render();
@@ -167,6 +176,49 @@ test('gate exposes pulse only, guards repeated taps, and never turns a broker re
   const trigger = button(f, 'Gate Trigger Switch'); trigger.props.onClick(); trigger.props.onClick(); f.render(); assert.equal(f.calls.length, 1); assert.equal(f.calls[0].method, 'pulseGate'); assert.match(f.text(), /Sending…/); assert.doesNotMatch(f.text(), /Request sent|Device reported/);
   pending.resolve(receipt()); await settle(); f.render(); assert.match(f.text(), /Request sent/); assert.doesNotMatch(f.text(), /Sending…|Device reported/); assert.match(f.text(), /Gate position is not reported/);
   f.advance(3001); f.render(); assert.match(f.text(), /No matching device report/);
+});
+
+test('visible switch Edit opens names and device LED settings without sending a hardware command',()=>{
+  const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{'1':false},switchReportedAt:{},isOnline:true,lastSeenAt:iso(),canControl:true});
+  const edit=button(f,'Edit Switch 1');assert.ok(edit);edit.props.onClick();f.render();assert.equal(f.calls.length,0);
+  assert.ok(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'));assert.match(f.text(),/Switch Name/);
+});
+test('actual icon search finds friendly fan artwork, reports counts and offers an explicit no-match state without counting the pinned reset',()=>{
+  const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{'1':false},switchReportedAt:{},isOnline:true,lastSeenAt:iso(),canControl:true});
+  button(f,'Edit Switch 1').props.onClick();f.render();
+  const search=()=>f.nodes().find(node=>node.type==='input'&&node.props['aria-label']==='Search appliance icons');
+  const labels=new Set(Object.values(HARDWARE_ICON_METADATA).map(item=>item.label));
+  const choices=()=>f.nodes().filter(node=>node.type==='button'&&labels.has(node.props['aria-label']));
+  search().props.onChange({target:{value:'fan'}});f.render();assert.ok(choices().length>0);assert.ok(choices().every(node=>/fan/i.test(node.props['aria-label'])));
+  assert.match(f.text(),new RegExp(choices().length+' matching appliance icons'));assert.ok(choices().every(node=>node.props.title===node.props['aria-label']&&!/Screenshot|\.png/i.test(node.props.title)));
+  const first=choices()[0],image=first.props.children.find(child=>child?.type==='ApplianceIcon');assert.equal(image.props.alt,'');first.props.onClick();f.render();assert.ok(choices().some(node=>node.props['aria-pressed']===true));assert.equal(f.calls.length,0);
+  search().props.onChange({target:{value:'unfindable-symbol-xyz'}});f.render();assert.equal(choices().length,0);assert.match(f.text(),/No appliance icons match/);assert.match(f.text(),/default power icon is a separate reset option/);
+  const reset=button(f,'Use default power icon (reset)');assert.ok(reset);reset.props.onClick();f.render();assert.equal(button(f,'Use default power icon (reset)').props['aria-pressed'],true);assert.equal(f.calls.length,0);
+  button(f,'Clear icon search').props.onClick();f.render();assert.equal(choices().length,Object.keys(HARDWARE_ICON_METADATA).length);assert.equal(search().props.value,'');
+});
+test('switch name has an associated visible label and an explicitly named Clear action',()=>{
+  const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{},isOnline:true,lastSeenAt:iso(),canControl:true});
+  button(f,'Edit Switch 1').props.onClick();f.render();const input=()=>f.nodes().find(node=>node.type==='input'&&node.props['aria-label']==='Switch name');
+  assert.ok(input().props.id);assert.ok(f.nodes().some(node=>node.type==='label'&&node.props.htmlFor===input().props.id));
+  button(f,'Clear switch name').props.onClick();f.render();assert.equal(input().props.value,'');assert.equal(f.calls.length,0);
+});
+test('endpoint confirmation and delivery status stay inside the affected endpoint row',async()=>{
+  const f=fixture('DeviceEndpointControls',{device:device('HP16'),online:true});button(f,'Heavy Outlet 16A on').props.onClick();f.render();
+  let row=f.nodes().find(node=>node.type==='li');assert.match(f.textOf(row),/Heavy Outlet 16A.*Request.*on.*Confirm/);assert.equal(f.calls.length,0);
+  f.nodes().find(node=>node.type==='button'&&node.props.children==='Confirm').props.onClick();await settle();f.render();row=f.nodes().find(node=>node.type==='li');assert.match(f.textOf(row),/Request sent/);assert.match(f.textOf(row),/Last reported Off/);
+});
+test('meter summary leads with power and energy, keeps a true zero, and labels missing/stale readings with technical Details',()=>{
+  const record=device('EMS1',{power:0,energy_kwh:0,last_seen_at:iso(-60000)});
+  const f=fixture('EnergyMeterLayout',{modelCode:'EMS1',deviceId:record.device_id,device:record,isOnline:false});
+  const summary=f.nodes().find(node=>node.props['aria-label']==='Active power reading');assert.match(f.textOf(summary.props.children[1]),/0\.00.*W/);assert.doesNotMatch(f.textOf(summary.props.children[1]),/No data/);
+  assert.match(f.text(),/Offline.*may be stale/);assert.ok(f.nodes().some(node=>node.type==='summary'&&f.textOf(node).includes('Details:')));
+  f.props.device={...record,power:null,energy_kwh:null};f.render();assert.match(f.textOf(f.nodes().find(node=>node.props['aria-label']==='Active power reading')),/No data/);
+});
+test('missing Wh stays No data when a usable kWh counter exists; reported zero Wh remains numeric zero',()=>{
+  const record=device('EMS1',{energy_kwh:2.5,energy_wh:undefined});
+  const f=fixture('EnergyMeterLayout',{modelCode:'EMS1',deviceId:record.device_id,device:record,isOnline:true});
+  assert.match(f.text(),/2\.5000/);assert.match(f.text(),/Reported:\s+No data/);assert.doesNotMatch(f.text(),/\?\s+Wh/);
+  f.props.device={...record,energy_wh:0};f.render();assert.match(f.text(),/Reported:\s+0\.00 Wh/);
 });
 
 test('gate requires current access/fresh heartbeat and a new ON then OFF report rather than equal cached stamps', async () => {

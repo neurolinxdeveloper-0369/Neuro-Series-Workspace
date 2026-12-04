@@ -164,7 +164,7 @@ export function OtaDatabaseBrowser({ isActive, revision, deletionBusy, onReviewD
     <div className="ota-browser-layout">
       <section className="ota-browser-devices" aria-labelledby="ota-browse-devices">
         <div className="ota-heading"><div><h3 id="ota-browse-devices">Devices {selectedHome && `(${count(deviceTotal)})`}</h3><p className="ota-muted">{selectedHome ? `${selectedHome.name} / ${roomLabel}` : 'Select a user, then an owned home and room.'}</p></div></div>
-        {!selectedUser ? <div className="ota-browser-empty"><Cpu aria-hidden="true" /><p>Choose a user above to browse their devices.</p></div> : homeLoading ? <p role="status">Loading owned homes…</p> : homeError ? <p>Owned homes could not be loaded. Refresh the database to retry.</p> : !selectedHome ? <p>This user has no owned homes.</p> : <>
+        {!selectedUser ? <div className="ota-browser-empty"><Cpu aria-hidden="true" /><p>Choose a user above to browse their devices.</p></div> : homeLoading ? <p role="status">Loading owned homes…</p> : homeError ? <p>Owned homes could not be loaded. Refresh the database to retry.</p> : !selectedHome ? <p>This user has no owned homes. They may still be a member of another owner’s home; shared membership is not shown in this tree.</p> : <>
           {deviceError && <p role="alert" className="ota-error">{deviceError}</p>}
           {deviceLoading ? <p role="status">Loading devices…</p> : <div className="ota-browser-device-grid">{devices.map(device => <article className="ota-browser-device" key={device.id}>
             <div className="ota-heading"><span className="ota-browser-model">{device.model_code}</span><span className={device.is_online ? 'ota-online' : 'ota-muted'}>{device.is_online ? 'Online' : 'Offline'}</span></div>

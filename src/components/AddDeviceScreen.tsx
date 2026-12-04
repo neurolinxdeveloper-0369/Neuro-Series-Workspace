@@ -160,6 +160,7 @@ interface AddDeviceScreenProps {
   defaultWifiSsid?: string;
   rooms: Room[];
   onDeviceAdded: (roomName: string, device?: Device) => void;
+  onOpenDevice?: (device: Device) => void;
   onRoomAdded: (newRoom: Room) => void;
 }
 
@@ -186,6 +187,7 @@ export const AddDeviceScreen = ({
   defaultWifiSsid = '',
   rooms,
   onDeviceAdded,
+  onOpenDevice,
   onRoomAdded,
 }: AddDeviceScreenProps) => {
   const nativeProvisioning = Capacitor.isNativePlatform();
@@ -853,7 +855,7 @@ export const AddDeviceScreen = ({
       if (typeof connected === 'string' && connected.trim() && connected !== '<unknown ssid>' && !networks.has(connected)) {
         networks.set(connected, { ssid: connected, level: -100 });
       }
-      const sorted = [...networks.values()].sort((a, b) => b.level - a.level);
+      const sorted = [...networks.values()].sort((a, b) => Number(isSetupSsid(b.ssid)) - Number(isSetupSsid(a.ssid)) || b.level - a.level);
       setNearbyFoundDevices(sorted.map(({ ssid, level }) => {
         const resolved = isSetupSsid(ssid) ? resolveDeviceFromSsid(ssid) : null;
         const model = resolved ? DEVICE_CATALOG.find(device => device.modelCode.toUpperCase() === resolved.modelCode.toUpperCase()) : undefined;
@@ -1063,6 +1065,22 @@ export const AddDeviceScreen = ({
     setCurrentView('provision_success');
   };
 
+  const renderNearbyNetwork = (device: (typeof nearbyFoundDevices)[number]) => (
+    <button key={device.ssid} type="button" aria-label={'Select ' + device.ssid}
+      aria-pressed={selectedScanSsid === device.ssid} disabled={isJoiningHotspot}
+      onClick={() => { setSelectedScanSsid(device.ssid); if (isSetupSsid(device.ssid)) void handleSetUpDevice(device.ssid); }}
+      className="mb-3 block w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm enabled:hover:border-sky-400">
+      <div className="flex items-start gap-3">
+        <Wifi aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" />
+        <div className="min-w-0 flex-1"><h3 className="break-all font-semibold">{device.ssid}</h3>
+          <p className="mt-1 text-xs text-slate-600">{device.model?.name || (isSetupSsid(device.ssid) ? 'Device setup network' : 'Other Wi-Fi network · not a Neuro setup network')}</p>
+        </div>
+        {isSetupSsid(device.ssid) && selectedScanSsid === device.ssid ? <Check aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" />
+          : isSetupSsid(device.ssid) ? <ChevronRight aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" /> : <span className="text-xs text-slate-500">Info</span>}
+      </div>
+    </button>
+  );
+
   const recoveryActions = !isProvisioning && (provisioningFlow.attempt || provisionRecovery === 'rejoin') && <div className="mt-4 space-y-3 rounded-xl bg-white p-4 text-sm">
     {provisioningFlow.attempt && provisionRecovery !== 'stop' && <>
       <p>If the home Wi-Fi details are wrong, use your model’s instructions to return the device to setup mode. Edit the Wi-Fi details and rejoin its setup network. Keep the existing device record.</p>
@@ -1198,7 +1216,7 @@ export const AddDeviceScreen = ({
                   onClick={() => setCurrentView('catalog')}
                   className="px-6 py-2 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold text-sm shadow-md shadow-sky-500/20 active:scale-95 transition-all cursor-pointer"
                 >
-                  Browse models
+                  Find my model
                 </button>
               </div>
             </div>
@@ -1536,32 +1554,15 @@ export const AddDeviceScreen = ({
             {isNearbyScanning && <p role="status" className="sr-only">Scanning nearby Wi-Fi networks</p>}
           </div>
           <p className="mb-4 text-xs leading-relaxed text-slate-600">
-            All network names reported by your phone are shown here, strongest signal first. This list updates as Android scans.
+            Neuro setup networks appear first, strongest signal first. Other networks reported by your phone are available below.
           </p>
-          {!!nearbyFoundDevices.length && <h2 className="mb-3 text-sm font-semibold">Nearby Wi-Fi networks ({nearbyFoundDevices.length})</h2>}
-          {nearbyFoundDevices.map(device => (
-            <button key={device.ssid} type="button"
-              aria-label={'Select ' + device.ssid}
-              aria-pressed={selectedScanSsid === device.ssid}
-              disabled={isJoiningHotspot}
-              onClick={() => {
-                setSelectedScanSsid(device.ssid);
-                if (isSetupSsid(device.ssid)) void handleSetUpDevice(device.ssid);
-              }}
-              className="mb-3 block w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm enabled:hover:border-sky-400">
-              <div className="flex items-start gap-3">
-                <Wifi aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" />
-                <div className="min-w-0 flex-1">
-                  <h3 className="break-all font-semibold">{device.ssid}</h3>
-                  <p className="mt-1 text-xs text-slate-600">
-                    {device.model?.name || (isSetupSsid(device.ssid) ? 'Device setup network' : 'Wi-Fi network')}
-                  </p>
-                </div>
-                {selectedScanSsid === device.ssid ? <Check aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" />
-                  : <ChevronRight aria-hidden="true" className="mt-1 size-5 shrink-0 text-sky-700" />}
-              </div>
-            </button>
-          ))}
+          {!!nearbyFoundDevices.length && <h2 className="mb-3 text-sm font-semibold">Neuro setup networks ({nearbyFoundDevices.filter(device => isSetupSsid(device.ssid)).length})</h2>}
+          {nearbyFoundDevices.filter(device => isSetupSsid(device.ssid)).map(renderNearbyNetwork)}
+          {nearbyFoundDevices.some(device => !isSetupSsid(device.ssid)) && <details className="mb-4 rounded-2xl border border-slate-200 p-3">
+            <summary className="min-h-11 cursor-pointer text-sm font-semibold">Other Wi-Fi networks ({nearbyFoundDevices.filter(device => !isSetupSsid(device.ssid)).length})</summary>
+            <p className="mb-3 text-xs text-slate-600">These are shown for reference. Choose the Neuro network on your device label to continue setup.</p>
+            {nearbyFoundDevices.filter(device => !isSetupSsid(device.ssid)).map(renderNearbyNetwork)}
+          </details>}
           {selectedScanSsid && !isSetupSsid(selectedScanSsid) && (
             <div role="status" className="mb-4 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm">
               <p className="break-all font-semibold">{selectedScanSsid} selected</p>
@@ -1608,18 +1609,20 @@ export const AddDeviceScreen = ({
             After setup, reconnect to your home Wi-Fi so we can confirm the device is online.
           </p>
           {provisionError && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{displayProvisionError}</p>}
-          {!isJoiningHotspot && <div className="mb-4 flex flex-wrap gap-3">
+          {!isJoiningHotspot && <details className="mb-4"><summary className="min-h-11 cursor-pointer text-sm font-semibold text-sky-800">Having trouble connecting?</summary><div className="flex flex-wrap gap-3">
             {(window as any).AndroidWifiBridge &&
               <button type="button" onClick={() => void retryHotspot()} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Retry connection</button>}
             {(window as any).AndroidWifiBridge?.openWifiSettings &&
               <button type="button" onClick={() => (window as any).AndroidWifiBridge.openWifiSettings()}
                 className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Wi-Fi Settings</button>}
             <button type="button" onClick={() => void checkHotspot()} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Check connection</button>
-          </div>}
-          <button type="button" disabled={!hotspotReady || isJoiningHotspot} onClick={async () => {
-            if (await checkHotspot()) setCurrentView('provision_form');
+          </div></details>}
+          <button type="button" disabled={isJoiningHotspot} onClick={async () => {
+            if (hotspotReady) { if (await checkHotspot()) setCurrentView('provision_form'); }
+            else if ((window as any).AndroidWifiBridge) await retryHotspot();
+            else await checkHotspot();
           }} className="min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">
-            Continue with {selectedHotspot}
+            {hotspotReady || isJoiningHotspot ? 'Continue with ' + selectedHotspot : (window as any).AndroidWifiBridge ? 'Connect to device Wi-Fi' : 'Check connection'}
           </button>
         </section>
       )}
@@ -1718,6 +1721,10 @@ export const AddDeviceScreen = ({
 
           {/* Finish & View Dashboard */}
           <div className="shrink-0 pt-4">
+            {verifiedDevice && onOpenDevice && <button type="button" onClick={() => {
+              if (!isSetupCurrent(setupGeneration.current) || verifiedDevice.home_id !== homeId) return;
+              onOpenDevice(verifiedDevice); onClose();
+            }} className="mb-3 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white">Open device</button>}
             <button
               onClick={() => {
                 setCurrentView('main');

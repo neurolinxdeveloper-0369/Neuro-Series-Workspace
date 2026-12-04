@@ -50,11 +50,12 @@ export function LockedScreen({ lock, onSignOut }: { lock: ReturnType<typeof useB
       <section className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-sm">
         <LockKeyhole className="mx-auto size-8 text-sky-700" aria-hidden="true" />
         <h1 className="mt-3 text-xl font-bold">Neuro Touch is locked</h1>
-        <p className="mt-2 text-sm text-slate-600">Confirm your identity with your device to continue.</p>
+        <p className="mt-2 text-sm text-slate-600">Use the enrolled face or fingerprint supported by this device. If it is unavailable, check your device’s biometric settings and try again.</p>
         {lock.error && <p role="alert" className="mt-3 text-sm text-rose-800">{lock.error}</p>}
         <button type="button" autoFocus disabled={lock.busy} onClick={() => void lock.unlock()} className="mt-4 min-h-11 w-full rounded-xl bg-sky-700 px-4 font-semibold text-white">{lock.busy ? 'Unlocking…' : 'Unlock'}</button>
         {lock.busy && <button type="button" onClick={lock.cancelUnlock} className="mt-2 min-h-11 w-full text-sm font-semibold text-sky-800">Cancel unlock</button>}
-        <button type="button" onClick={() => { lock.cancelUnlock(); onSignOut(); }} className="mt-2 min-h-11 w-full text-sm font-semibold text-rose-700">Sign out and use account sign-in</button>
+        <p className="mt-4 text-xs leading-relaxed text-slate-600">Signing out removes account access on this device and keeps your saved homes and devices. It does not turn off biometric lock; you may need to unlock again after signing in.</p>
+        <button type="button" onClick={() => { lock.cancelUnlock(); onSignOut(); }} className="mt-2 min-h-11 w-full text-sm font-semibold text-rose-700">Sign out</button>
       </section>
       </div>
     </dialog>, document.body,

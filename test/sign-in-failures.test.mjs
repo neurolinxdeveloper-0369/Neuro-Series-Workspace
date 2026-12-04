@@ -15,8 +15,8 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : node && ty
 
 // Render the real screen and invoke its actual forms/paste/resend handlers.
 // The provider boundary is an inert spy; no API client or message transport runs.
-function screen(method) {
-  let cursor = 0, tree, clock = Date.now(), sendFailure, verifyFailure;
+function screen(method,extraProps={}) {
+  let cursor = 0, tree, clock = Date.now(), sendFailure, verifyFailure,googleOptions;
   const hooks = [], effects = [], ticks = [], calls = [], commits = [];
   const identifier = method === 'email' ? 'person@example.test' : '9876543210';
   const values = new Map([['neuro_sign_in_identifier', JSON.stringify({ method, identifier })]]);
@@ -33,7 +33,7 @@ function screen(method) {
     localStorage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) },
     fixtureJsx: (type, props, ...children) => { if (typeof props?.ref === 'function') props.ref({ focus() {}, select() {} }); return { type, props: { ...props, children } }; },
     ArrowLeft: 'ArrowLeft', X: 'X', Loader2: 'Loader2', AlertCircle: 'AlertCircle', Mail: 'Mail', RotateCw: 'RotateCw', CheckCircle2: 'CheckCircle2', HomeInvitationOpenApp: 'HomeInvitationOpenApp', NeuroLoader: 'NeuroLoader', getAssetUrl: value => value,
-    useGoogleSignIn: options => ({ cancel: () => options.onLoading(false), start: async () => {}, isPending: false }),
+    useGoogleSignIn: options => {googleOptions=options;return({ cancel: () => options.onLoading(false), start: async () => {}, isPending: false });},
     authStorage: { setSession: (...args) => commits.push(args) }, authApi: {
       sendEmailOtp: value => send('email', value), sendWhatsAppOtp: value => send('whatsapp', value),
       verifyEmailOtp: (value, otp) => verify('email', value, otp), verifyWhatsAppOtp: (value, otp) => verify('whatsapp', value, otp),
@@ -42,11 +42,12 @@ function screen(method) {
     document: { addEventListener() {}, removeEventListener() {} }, setTimeout: () => 1, clearTimeout() {}, clearInterval() {},
   });
   vm.runInContext(code + '\nglobalThis.Component=SignInScreen;', context);
-  const render = () => { cursor = 0; tree = context.Component({ isOpen: true, onClose() {}, onHelp() {} }); effects.splice(0).forEach(effect => effect()); };
+  const render = () => { cursor = 0; tree = context.Component({ isOpen: true, onClose() {}, onHelp() {},...extraProps }); effects.splice(0).forEach(effect => effect()); };
   const nodes = () => { const result = []; const walk = node => { if (Array.isArray(node)) return node.forEach(walk); if (!node || typeof node !== 'object') return; result.push(node); walk(node.props?.children); }; walk(tree); return result; };
   render(); render();
   return {
     render, calls, commits, identifier, text: () => text(tree), nodes,
+    googleFailure(message){googleOptions.onError(message);googleOptions.onLoading(false);render();},
     setSendFailure: value => { sendFailure = value; }, setVerifyFailure: value => { verifyFailure = value; },
     advance: seconds => { clock += seconds * 1000; ticks.forEach(tick => tick()); render(); },
     submit: async () => { await nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }); render(); },
@@ -56,6 +57,24 @@ function screen(method) {
     verifyButton: () => nodes().find(node => node.type === 'button' && node.props.type === 'submit'),
   };
 }
+
+test('visible sign-in labels, in-screen session recovery and explicit OTP destination Edit preserve the active challenge',async()=>{
+  for(const method of ['email','whatsapp']){
+    const f=screen(method,{sessionEnded:true});const id=method==='email'?'signin-email':'signin-phone';
+    assert.ok(f.nodes().some(node=>node.type==='label'&&node.props.htmlFor===id&&!node.props.className.includes('sr-only')));assert.match(f.text(),/Sign in again/);
+    await f.submit();assert.match(f.text(),method==='email'?/person@example.test/:/\+919876543210/);
+    f.button(method==='email'?'Edit email address':'Edit phone number').props.onClick();f.render();
+    assert.equal(f.nodes().find(node=>node.type==='input'&&node.props.id===id).props.value,f.identifier);await f.submit();assert.equal(f.calls.length,1,'Edit then resume does not send a second code');
+    assert.equal(f.nodes().filter(node=>node.props?.['aria-label']?.startsWith('Verification code digit')).length,6);
+  }
+});
+
+test('Google email fallback preserves an open invitation and typed email without a provider or OTP call',()=>{
+  const code='A'.repeat(32),f=screen('email',{invitationCode:code});assert.match(f.text(),/open a browser or account window/);
+  f.googleFailure('Google return could not be completed.');f.button('Use email instead').props.onClick();f.render();
+  assert.equal(f.nodes().find(node=>node.type==='input'&&node.props.id==='signin-email').props.value,f.identifier);
+  assert.equal(f.nodes().find(node=>node.type==='HomeInvitationOpenApp').props.code,code);assert.equal(f.calls.length,0);
+});
 
 test('email and WhatsApp delivery outages preserve selected destination and enforce the returned resend deadline', async () => {
   for (const method of ['email', 'whatsapp']) {

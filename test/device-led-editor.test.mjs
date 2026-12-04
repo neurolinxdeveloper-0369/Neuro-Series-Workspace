@@ -63,6 +63,21 @@ test('device LED editor loads one shared canonical config and clearly scopes it 
   assert.equal(f.button('Send all three settings').props.disabled, false); f.unmount();
 });
 
+test('visible reset only restores the preview draft; saved settings and hardware remain unchanged until explicit Send',async()=>{
+  const f=fixture();await f.ready();f.edit('color_on','#102030');
+  f.button('Reset preview to defaults').props.onClick();f.render();
+  assert.equal(f.input('color_on').props.value,defaults.color_on);assert.equal(f.input('color_off').props.value,defaults.color_off);assert.equal(f.input('brightness').props.value,defaults.brightness);
+  assert.equal(f.calls.length,0);assert.match(f.text(),/Reset changes this preview only/);assert.match(f.text(),/Preview only/);
+  f.button('Send all three settings').props.onClick();await settle();f.render();assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0][1])),defaults);f.unmount();
+});
+test('unloaded and failed GET settings label defaults as preview, never as saved server values',async()=>{
+  const f=fixture({}, {load:async()=>{throw Object.assign(new Error('Not found'),{status:404});}});
+  assert.match(f.text(),/Default preview \(not loaded\)/);assert.doesNotMatch(f.text(),/Saved on server/);
+  await f.ready();assert.match(f.text(),/could not be loaded/);assert.match(f.text(),/Default preview \(not loaded\)/);assert.doesNotMatch(f.text(),/Saved on server/);
+  assert.equal(f.input('color_on').props.value,defaults.color_on);assert.equal(f.button('Send all three settings').props.disabled,true);assert.equal(f.calls.length,0);f.unmount();
+  const loaded=fixture();await loaded.ready();assert.match(loaded.text(),/Saved on server/);assert.doesNotMatch(loaded.text(),/Default preview \(not loaded\)/);loaded.unmount();
+});
+
 test('each individual field, both colors and all-three sends use only the intended device-wide partial payload', async () => {
   const modes = [
     ['Send device ON color', { color_on: '#102030' }],
@@ -126,7 +141,7 @@ test('unconfirmed or malformed receipts retain drafts and saved state without su
   for (const response of invalid) {
     const f = fixture({}, { send: async () => { if (response instanceof Error) throw response; return response; } }); await f.ready(); f.edit('color_on', '#334455');
     f.button('Send device ON color').props.onClick(); await f.ready();
-    assert.equal(f.input('color_on').props.value, '#334455'); assert.match(f.text(), /Saved: #123456/);
+    assert.equal(f.input('color_on').props.value, '#334455'); assert.match(f.text(), /Saved on server: #123456/);
     assert.match(f.text(), /command result could not be confirmed/); assert.doesNotMatch(f.text(), /saved for this device|hardware has not confirmed|PRIVATE|password=secret/);
     assert.ok(f.button('Reload saved settings')); assert.equal(f.calls.length, 1); f.unmount();
   }

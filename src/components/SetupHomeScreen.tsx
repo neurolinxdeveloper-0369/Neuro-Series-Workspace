@@ -17,12 +17,14 @@ import {
 } from 'lucide-react';
 import { homeApi, type Home, type PropertyType } from '../services/home';
 import { NeuroLoader } from './NeuroLoader';
+import { authStorage } from '../services/auth';
 
 interface SetupHomeScreenProps {
   isOpen: boolean;
   allowClose?: boolean;
   onClose?: () => void;
   onSuccess: (home: Home) => void;
+  onCheckHomes?: () => void;
 }
 
 const PROPERTY_TYPES: { id: PropertyType; label: string; icon: typeof HomeIcon }[] = [
@@ -39,6 +41,7 @@ export const SetupHomeScreen = ({
   allowClose = false,
   onClose,
   onSuccess,
+  onCheckHomes,
 }: SetupHomeScreenProps) => {
   const [name, setName] = useState('');
   const [propertyType, setPropertyType] = useState<PropertyType>('House');
@@ -114,11 +117,19 @@ export const SetupHomeScreen = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [locationSuccess, setLocationSuccess] = useState<string | null>(null);
+  const open = useRef(isOpen); open.current=isOpen;
+  const sessionIdentity=useRef(authStorage.getSessionIdentity()).current;
+  const generation=useRef(0);
+  const saveWork=useRef<symbol|null>(null);
+  useEffect(()=>{if(isOpen){setIsLoading(false);setIsLocating(false);}return()=>{generation.current++;saveWork.current=null;};},[isOpen]);
+  const current=(checkpoint:number)=>open.current&&generation.current===checkpoint&&authStorage.isCurrentSession(sessionIdentity);
 
   if (!isOpen) return null;
 
   // Handle Detect Current Location
   const handleDetectLocation = () => {
+    const checkpoint=generation.current;
+    if(!current(checkpoint)||isLocating)return;
     if (!navigator.geolocation) {
       setErrorMessage('Geolocation is not supported by your browser.');
       return;
@@ -129,6 +140,7 @@ export const SetupHomeScreen = ({
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if(!current(checkpoint))return;
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
         setLatitude(lat);
@@ -136,24 +148,11 @@ export const SetupHomeScreen = ({
         setLocationSuccess(`Location detected: ${lat}, ${lng}`);
         setIsLocating(false);
 
-        // Try reverse geocoding via free OpenStreetMap Nominatim
-        fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`)
-          .then((res) => res.json())
-          .then((data) => {
-            if (data?.address) {
-              const detectedCity = data.address.city || data.address.town || data.address.suburb || data.address.county || '';
-              const detectedRoad = data.address.road || data.address.neighbourhood || '';
-              if (detectedCity && !city) setCity(detectedCity);
-              if (detectedRoad && !addressLine) setAddressLine(detectedRoad);
-            }
-          })
-          .catch(() => {
-            // Silently ignore reverse geocode error
-          });
       },
       (err) => {
+        if(!current(checkpoint))return;
         setIsLocating(false);
-        setErrorMessage(`Could not retrieve location: ${err.message}`);
+        setErrorMessage(err.code===1?'Location permission was denied. You can enter the address manually or skip it.':'Could not retrieve location. Enter the address manually or skip it.');
       },
       { timeout: 10000, enableHighAccuracy: true }
     );
@@ -161,11 +160,15 @@ export const SetupHomeScreen = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
-      setErrorMessage('Please enter a name for your smart home.');
+    const checkpoint=generation.current;
+    if(!current(checkpoint)||saveWork.current)return;
+    if (!name.trim() || name.trim().length>100 || /[\u0000-\u001f\u007f]/.test(name)) {
+      setErrorMessage('Enter a home name of up to 100 characters.');
       return;
     }
+    if(new TextEncoder().encode(wifiSsid.trim()).length>32||wifiPassword&&!wifiSsid.trim()||wifiPassword&&!((wifiPassword.length>=8&&wifiPassword.length<=63)||/^[a-fA-F0-9]{64}$/.test(wifiPassword))){setErrorMessage('Enter valid home Wi-Fi details or skip Wi-Fi for now.');return;}
 
+    const work=Symbol('create-home');saveWork.current=work;
     setIsLoading(true);
     setErrorMessage(null);
 
@@ -183,12 +186,13 @@ export const SetupHomeScreen = ({
         wifi_password: wifiPassword || undefined,
       });
 
+      if(!current(checkpoint))return;
+      setWifiPassword('');setShowWifiPassword(false);
       onSuccess(createdHome);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to set up home';
-      setErrorMessage(msg);
+    } catch {
+      if(current(checkpoint))setErrorMessage('Could not confirm home setup. Check your saved homes before trying again; a delayed response may still have created the home.');
     } finally {
-      setIsLoading(false);
+      if(saveWork.current===work){saveWork.current=null;if(current(checkpoint))setIsLoading(false);}
     }
   };
 
@@ -197,7 +201,7 @@ export const SetupHomeScreen = ({
       className="app-screen fixed inset-0 z-50 overflow-y-auto flex flex-col justify-between select-none pointer-events-auto font-sans animate-in fade-in duration-200"
     >
       {/* Real-time Loader */}
-      {isLoading && <NeuroLoader message="Configuring Smart Home..." />}
+      {isLoading && <NeuroLoader message="Creating your home…" />}
 
       {/* Top Header */}
       <header className="screen-top-header w-full shrink-0 flex items-center justify-between px-5 sm:px-10 py-5 sm:py-6">
@@ -213,10 +217,7 @@ export const SetupHomeScreen = ({
           )}
           <div className="flex items-center gap-2">
             <span className="text-base sm:text-xl font-bold text-slate-900 tracking-tight font-sans">
-              Setup Your Home
-            </span>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#0284c7]/10 text-[#0284c7]">
-              Step 1 of 1
+              Create your home
             </span>
           </div>
         </div>
@@ -251,7 +252,7 @@ export const SetupHomeScreen = ({
               Welcome to Neuro Touch!
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
-              Every smart home begins with a single connection. Let’s configure your primary location to organize your devices, rooms, and automations.
+              Start with a home name. Address and Wi-Fi are optional. Add rooms later in Home Management, then pair devices from Devices.
             </p>
           </div>
         </div>
@@ -260,7 +261,7 @@ export const SetupHomeScreen = ({
         {errorMessage && (
           <div className="w-full mb-4 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start gap-2.5 animate-in fade-in duration-150">
             <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
-            <div className="flex-1 font-medium leading-relaxed">{errorMessage}</div>
+            <div className="flex-1 font-medium leading-relaxed" role="alert">{errorMessage}{onCheckHomes&&<button type="button" onClick={onCheckHomes} className="mt-2 block min-h-11 font-semibold text-sky-800">Check saved homes</button>}</div>
           </div>
         )}
 
@@ -275,16 +276,17 @@ export const SetupHomeScreen = ({
             }}
           >
             <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#0284c7] font-sans">
-              Property Details
+              Home identity
             </h3>
 
             {/* Location Name */}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Location Name / Nickname <span className="text-rose-500">*</span>
+              <label htmlFor="setup-home-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Home name <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
+                id="setup-home-name" maxLength={100} autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Banjara Hills Villa, Home, Penthouse"
@@ -294,7 +296,7 @@ export const SetupHomeScreen = ({
             </div>
 
             {/* Property Type Grid */}
-            <div>
+            <details className="rounded-xl border border-slate-100 p-3"><summary className="min-h-11 cursor-pointer text-sm font-semibold">Property details (optional)</summary><div>
               <label className="block text-xs font-semibold text-slate-700 mb-2">
                 Property Type
               </label>
@@ -351,16 +353,19 @@ export const SetupHomeScreen = ({
                 </button>
               </div>
             </div>
+            </details>
           </div>
 
           {/* Card 2: Address & Geolocation */}
-          <div 
+          <details
             className="w-full rounded-3xl p-5 shadow-md bg-white space-y-4"
             style={{
               border: '1px solid rgba(255, 255, 255, 0.95)',
               boxShadow: '0 16px 36px -10px rgba(15, 23, 42, 0.08), 0 4px 12px rgba(0, 0, 0, 0.02)',
             }}
           >
+            <summary className="min-h-11 cursor-pointer text-sm font-semibold text-sky-700">Address and location (optional)</summary>
+            <p className="text-xs text-slate-600">GPS is optional. Coordinates are saved with this home; they are not sent to a reverse-geocoding service. You can enter an address manually.</p>
             <div className="flex items-center justify-between">
               <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#0284c7] font-sans">
                 Location & Coordinates
@@ -416,23 +421,23 @@ export const SetupHomeScreen = ({
                 <MapPin className="w-4 h-4 text-[#0284c7]" />
                 <span>Timezone: <strong>{timezone}</strong></span>
               </div>
-              {latitude && longitude ? (
+              {latitude !== null && longitude !== null ? (
                 <span className="text-[11px] font-mono text-slate-500">
                   {latitude.toFixed(4)}, {longitude.toFixed(4)}
                 </span>
               ) : null}
             </div>
-          </div>
+          </details>
 
           {/* Card 3: Encrypted Wi-Fi Helper (Optional) */}
-          <div 
+          <details
             className="w-full rounded-3xl p-5 shadow-md bg-white space-y-3"
             style={{
               border: '1px solid rgba(255, 255, 255, 0.95)',
               boxShadow: '0 16px 36px -10px rgba(15, 23, 42, 0.08), 0 4px 12px rgba(0, 0, 0, 0.02)',
             }}
           >
-            <h3>
+            <summary className="min-h-11 cursor-pointer text-sm font-semibold text-sky-700">Home Wi-Fi (optional)</summary><h3>
               {canScanWifi ? <button type="button" onClick={openWifiPicker}
                 aria-expanded={showWifiNetworks} aria-controls="home-nearby-wifi"
                 className="flex min-h-11 w-full items-center gap-2 text-left text-xs font-bold uppercase tracking-wider text-sky-700 sm:text-sm">
@@ -442,7 +447,7 @@ export const SetupHomeScreen = ({
               </span>}
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Select your home router and enter its Wi-Fi password to use when adding devices. Most devices need a 2.4 GHz network.
+              Save details for future device setup. This does not connect or reconnect existing devices. Most devices need a 2.4 GHz network. You can set this up later in Settings → Home settings.
             </p>
 
             <div className="space-y-3 pt-1">
@@ -513,12 +518,13 @@ export const SetupHomeScreen = ({
                     type={showWifiPassword ? 'text' : 'password'}
                     value={wifiPassword}
                     onChange={(e) => setWifiPassword(e.target.value)}
-                    placeholder="Encrypted password"
+                    placeholder="Enter Wi-Fi password (optional)"
                     className="w-full px-4 py-2.5 pr-10 rounded-2xl bg-slate-50/70 border border-slate-200 text-slate-900 placeholder:text-slate-400 font-sans text-xs sm:text-sm outline-none focus:border-[#0284c7] focus:bg-white transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowWifiPassword(!showWifiPassword)}
+                    aria-label={showWifiPassword?'Hide Wi-Fi password':'Show Wi-Fi password'}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
                     {showWifiPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -526,7 +532,8 @@ export const SetupHomeScreen = ({
                 </div>
               </div>
             </div>
-          </div>
+            <button type="button" onClick={()=>{setWifiSsid('');setWifiPassword('');setShowWifiPassword(false);setShowWifiNetworks(false);}} className="min-h-11 text-sm font-semibold text-sky-800">Skip Wi-Fi for now</button>
+          </details>
 
           {/* Submit Button */}
           <div className="pt-2 lg:col-span-3 lg:flex lg:justify-end">
@@ -535,7 +542,7 @@ export const SetupHomeScreen = ({
               disabled={isLoading}
               className="w-full lg:w-auto lg:min-w-72 py-4 px-6 rounded-2xl bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold text-sm sm:text-base tracking-wide transition-all duration-200 shadow-md shadow-sky-600/25 active:scale-[0.99] flex items-center justify-center cursor-pointer disabled:opacity-70"
             >
-              Save & Enter Dashboard
+              {isLoading?'Creating home…':'Create home'}
             </button>
           </div>
 

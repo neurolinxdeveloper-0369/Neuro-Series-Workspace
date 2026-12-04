@@ -146,12 +146,13 @@ export const homeService = {
     const result = await db.query(
       `SELECT h.id, h.owner_id, h.name, h.property_type, h.floor_count, h.timezone,
               h.created_at, h.updated_at, NULL AS address_line, NULL AS city,
-              NULL AS latitude, NULL AS longitude, NULL AS default_wifi_ssid
+              NULL AS latitude, NULL AS longitude, NULL AS default_wifi_ssid,
+              m.role AS access_role,m.room_ids AS access_room_ids,m.device_ids AS access_device_ids
        FROM homes h JOIN home_members m ON m.home_id = h.id
        WHERE m.user_id = $1 AND h.owner_id <> $1 ORDER BY h.created_at`,
       [userId]
     );
-    return [...owned, ...result.rows];
+    return [...owned.map(home => ({ ...home, access_role: 'owner' as const, access_room_ids: null, access_device_ids: null })), ...result.rows];
   },
 
   createInvite: async (homeId: string, ownerId: string, email?: string, access?: unknown) => {
@@ -486,7 +487,7 @@ export const homeService = {
    */
   getInvitations: async (homeId: string): Promise<HomeInvitation[]> => {
     const result = await db.query(
-      `SELECT id, home_id, invited_by, email, access_level, status, created_at
+      `SELECT id, home_id, invited_by, email, access_level, role,room_ids,device_ids,expires_at,status, created_at
        FROM home_invitations WHERE home_id = $1 AND status = 'pending' AND expires_at > NOW() ORDER BY created_at DESC`,
       [homeId]
     );

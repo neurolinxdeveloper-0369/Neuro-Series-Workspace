@@ -30,11 +30,11 @@ test('setup QR parsing preserves exact supported network names and never imports
 function fixture(context,overrides={}){
   context.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:Date.parse('2026-12-04T10:00:00Z')});
   let cursor=0,effects=[],tree,dirty=false,approved=false,selected='',valid=true,report=()=>({online:false,lastSeenAt:null});
-  const hooks=[],calls={joins:[],hardware:[],registrations:[],updates:[],added:[]};
-  const props={isOpen:true,refreshRevision:0,homeId:'home-a',activeHome:{id:'home-a',name:'Fixture home'},rooms:[{id:'room-a',home_id:'home-a',name:'Bedroom'}],onClose(){},onDeviceAdded:(...args)=>calls.added.push(args),onRoomAdded(){}};
+  const hooks=[],calls={joins:[],hardware:[],registrations:[],updates:[],added:[],opened:[]};
+  const props={isOpen:true,refreshRevision:0,homeId:'home-a',activeHome:{id:'home-a',name:'Fixture home'},rooms:[{id:'room-a',home_id:'home-a',name:'Bedroom'}],onClose(){},onDeviceAdded:(...args)=>calls.added.push(args),onOpenDevice:device=>calls.opened.push(device),onRoomAdded(){}};
   const react={useState(initial){const index=cursor++;if(!(index in hooks))hooks[index]=typeof initial==='function'?initial():initial;return[hooks[index],value=>{const next=typeof value==='function'?value(hooks[index]):value;if(!Object.is(next,hooks[index])){hooks[index]=next;dirty=true;}}];},useRef(initial){return hooks[cursor++]||=( {current:initial});},useEffect(effect,deps){const index=cursor++,previous=hooks[index];if(!previous||deps.some((value,i)=>value!==previous.deps[i]))effects.push(()=>{previous?.cleanup?.();hooks[index]={deps,cleanup:effect()};});}};
   const icons=Object.fromEntries(['ChevronLeft','Search','MoreVertical','QrCode','Radar','Check','Wifi','X','ChevronRight','Sliders','ToggleRight','Cast','Gauge','Activity','Droplets','Power','Blinds','Waves','Router','Lightbulb','Cpu','HelpCircle','Flashlight','RefreshCw','ImageIcon'].map(name=>[name,name]));
-  const bridge={getSetupScanResults:()=>JSON.stringify([{ssid:'NEURO-TP8-ABCD',level:-40},{ssid:'Home router',level:-60}]),getScanResults:()=>JSON.stringify([{ssid:'Home router',level:-60}]),
+  const bridge={getSetupScanResults:()=>JSON.stringify(overrides.scanResults??[{ssid:'NEURO-TP8-ABCD',level:-40},{ssid:'Home router',level:-60}]),getScanResults:()=>JSON.stringify([{ssid:'Home router',level:-60}]),
     connectToWifi(ssid,password){calls.joins.push({ssid,password});selected=ssid;},getConnectedSsid:()=>approved?selected:'Home router',getSetupConnectionState:()=>approved?'connected':'pending',unbindProcessFromNetwork(){approved=false;},
     httpPostForSsid(ssid,url,body){calls.hardware.push({ssid,url,body:JSON.parse(body)});return JSON.stringify({status:200,body:JSON.stringify({success:true})});}};
   const config={mqttHost:'broker.fixture.test',mqttPort:1883,mqttUsername:'fixture',mqttPassword:'fixture-only'};
@@ -56,6 +56,18 @@ function fixture(context,overrides={}){
   return{props,calls,render,nodes,button,input,text:()=>textOf(tree),approve(){approved=true;},setReport:value=>{report=value;},invalidate(){valid=false;},async advance(ms){context.mock.timers.tick(ms);await settle();render();await settle();render();},async flush(){await settle();render();},unmount(){hooks.forEach(hook=>hook?.cleanup?.());}};
 }
 
+test('ordinary networks remain in a collapsed reference list and never look like successful setup selection',async context=>{
+  const f=fixture(context,{scanResults:[{ssid:'Home router',level:-20},{ssid:'NEURO-TP8-ABCD',level:-90},{ssid:'Guest router',level:-50}]});
+  await f.flush();f.button('Find nearby device').props.onClick();f.render();await f.advance(1000);
+  const details=f.nodes().find(node=>node.type==='details'&&String(JSON.stringify(node.props.children)).includes('Other Wi-Fi networks'));
+  assert.ok(details);assert.notEqual(details.props.open,true);
+  assert.ok(f.button('Select Home router'));assert.ok(f.button('Select Guest router'));assert.ok(f.button('Select NEURO-TP8-ABCD'));
+  f.button('Select Home router').props.onClick();f.render();
+  assert.match(f.text(),/not a Neuro setup network/);assert.equal(f.calls.joins.length,0);assert.equal(f.calls.hardware.length,0);
+  assert.doesNotMatch(JSON.stringify(f.button('Select Home router').props.children),/"type":"Check"/);
+  f.unmount();
+});
+
 test('actual native screen orders hotspot approval, home Wi-Fi and fresh verification before optional details',async context=>{
   const f=fixture(context);await f.flush();
   const primary=f.nodes().filter(node=>node.type==='button').find(node=>f.button('Find nearby device')===node);assert.ok(primary);primary.props.onClick();f.render();
@@ -70,7 +82,8 @@ test('actual native screen orders hotspot approval, home Wi-Fi and fresh verific
   f.setReport(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.advance(1500);
   assert.match(f.text(),/Device connected/);assert.ok(f.input('Device name'));assert.ok(f.input('Room'));assert.equal(f.calls.added.length,1);
   f.input('Device name').props.onChange({target:{value:'Desk panel'}});f.render();f.input('Room').props.onChange({target:{value:''}});f.render();
-  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,null);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);f.unmount();
+  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,null);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
+  f.button('Open device').props.onClick();assert.equal(f.calls.opened.length,1);assert.equal(f.calls.opened[0].custom_name,'Desk panel');f.unmount();
 });
 
 test('changing the active home during approval cancels the old native setup without registration',async context=>{

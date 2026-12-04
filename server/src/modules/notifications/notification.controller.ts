@@ -52,7 +52,7 @@ export async function initializeNotifications() {
 notificationRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {
     const result = await db.query(`
-      SELECT n.id::text, n.device_name, n.kind, n.detail, n.created_at, h.name AS home_name,
+      SELECT n.id::text, n.home_id::text, n.device_id::text, n.device_name, n.kind, n.detail, n.created_at, h.name AS home_name,
              r.notification_id IS NOT NULL AS read
       FROM device_notifications n JOIN homes h ON h.id = n.home_id LEFT JOIN devices d ON d.id = n.device_id
       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = $1

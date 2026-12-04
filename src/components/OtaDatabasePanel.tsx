@@ -138,7 +138,7 @@ export function OtaDatabasePanel({ isActive, onDeleted }: { isActive: boolean; o
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return <section className="ota-card ota-db-panel" aria-labelledby="ota-database-heading">
-    <div className="ota-heading"><div><h2 id="ota-database-heading">Database</h2><p>Browse users, their owned homes and rooms. Review a record’s impact before deleting it.</p></div>
+    <div className="ota-heading"><div><h2 id="ota-database-heading">Database records</h2><p>Browse users, their owned homes and rooms. Shared homes owned by someone else are excluded from this user’s tree. Review a record’s impact before deleting it.</p><p className="ota-muted">Deletion changes service records and access. It does not reset physical devices or erase their Wi-Fi credentials.</p></div>
       <button type="button" disabled={(view === 'records' && loading) || !!previewId} onClick={() => setRevision(value => value + 1)}>Refresh database</button></div>
     <div className="ota-db-views" role="group" aria-label="Database browsing mode">
       <button type="button" aria-pressed={view === 'browse'} disabled={!!previewId} onClick={() => { setView('browse'); setError(''); }}>Browse by user</button>

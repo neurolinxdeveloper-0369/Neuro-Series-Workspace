@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { CheckCircle2, Link, LoaderCircle, QrCode, UserRoundPlus, X } from 'lucide-react';
-import { homeApi } from '../services/home';
+import { homeApi, type Home } from '../services/home';
 import { authStorage } from '../services/auth';
 import { buildHomeInvitationUrl, parseHomeInvitationCode } from '../utils/homeInvitation';
 import { HomeInviteQrScanner } from './HomeInviteQrScanner';
@@ -16,6 +16,8 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [joinedHomeId, setJoinedHomeId] = useState<string | null>(null);
+  const [joinedHome, setJoinedHome] = useState<Home | null>(null);
+  const [openFailed, setOpenFailed] = useState(false);
   const joinedRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   const mountedRef = useRef(false);
@@ -23,6 +25,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const identity = useRef(authStorage.getSessionIdentity());
   const current = () => mountedRef.current && authStorage.isCurrentSession(identity.current);
+  const joinedRole = joinedHome && ['owner','view','control'].includes(joinedHome.access_role || '') ? joinedHome.access_role : undefined;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -75,6 +78,12 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
           if (!current()) return;
           joinedRef.current = id;
           setJoinedHomeId(id);
+          try {
+            const homes = await homeApi.getHomes();
+            if (!current()) return;
+            setJoinedHome(homes.find(home => home.id === id) || null);
+          } catch { if (current()) setNotice('Your membership is saved. Home details could not be loaded yet; Open home will retry.'); }
+          return;
         } catch {
           if (current()) setError('Could not join this home. Check your connection. The invitation may have expired, already been used, or belong to a different account.');
           return;
@@ -84,7 +93,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
       if (!current()) return;
       try { await onJoined(joinedRef.current!); }
       catch {
-        if (current()) setError('You joined this home, but its details could not be loaded. Tap Try loading home to retry.');
+        if (current()) { setOpenFailed(true); setError('You joined this home, but its details could not be loaded. Tap Try loading home to retry.'); }
       }
     } finally {
       busyRef.current = false;
@@ -104,8 +113,11 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
           {joinedHomeId ? (
             <div className="rounded-2xl border border-sky-100 bg-sky-50 p-5 text-center">
               <CheckCircle2 size={36} className="mx-auto text-sky-600" />
-              <h3 className="mt-3 font-bold">You joined this home</h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">{busy ? 'Loading your home details…' : 'Your access is saved. Load the home to continue.'}</p>
+              <h3 className="mt-3 break-words font-bold">{joinedHome ? 'You joined '+joinedHome.name : 'You joined this home'}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">{busy ? 'Loading your home details…' : 'Your membership is saved. Review your access, then open the home.'}</p>
+              {joinedRole && joinedHome && <p className="mt-3 text-sm font-semibold">{joinedRole === 'owner' ? 'Home owner' : joinedRole === 'view' ? 'View only' : 'View and control'}{joinedRole !== 'owner' && (joinedHome.access_room_ids === null && joinedHome.access_device_ids === null ? ' · All rooms and devices' : Array.isArray(joinedHome.access_room_ids) || Array.isArray(joinedHome.access_device_ids) ? ` · ${joinedHome.access_room_ids?.length || 0} rooms + ${joinedHome.access_device_ids?.length || 0} individual devices` : ' · Scope will be shown in the home')}</p>}
+              {!joinedRole && <p className="mt-3 text-sm">The home owner manages which rooms and devices you can view or control.</p>}
+              <p className="mt-2 text-xs text-slate-600">Closing this screen keeps your membership. It does not change the owner’s devices.</p>
             </div>
           ) : <>
             <div role="group" aria-label="Invitation method" className="grid grid-cols-2 gap-1 rounded-2xl bg-sky-50 p-1">
@@ -114,7 +126,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
                 {tab === 'scan' ? <QrCode size={18} /> : <Link size={18} />}{tab === 'scan' ? 'Scan QR' : 'Paste link'}
               </button>)}
             </div>
-            {mode === 'scan' ? <HomeInviteQrScanner onDetected={code => {
+            {mode === 'scan' ? <HomeInviteQrScanner onPaste={() => changeMode('paste')} onDetected={code => {
               setInput(buildHomeInvitationUrl(code)); setMode('paste'); setError(''); setNotice('Invitation scanned. Tap Join home when you are ready.');
             }} /> : (
               <label className="grid gap-2 text-sm font-semibold text-slate-700">
@@ -131,7 +143,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
         <footer className="flex shrink-0 gap-3 border-t border-sky-50 bg-white p-5 pt-4 sm:px-6">
           <button type="button" onClick={onClose} disabled={busy} className="min-h-12 flex-1 rounded-2xl border border-sky-100 bg-white px-4 text-sm font-semibold text-slate-600 disabled:opacity-50">{joinedHomeId ? 'Close' : 'Cancel'}</button>
           {(mode === 'paste' || joinedHomeId) && <button type="submit" disabled={busy || (!joinedHomeId && !input.trim())} className="flex min-h-12 flex-[1.5] items-center justify-center gap-2 rounded-2xl bg-sky-600 px-4 text-sm font-semibold text-white shadow-sm disabled:opacity-50">
-            {busy && <LoaderCircle size={17} className="animate-spin" />}{busy ? (joinedHomeId ? 'Loading…' : 'Joining…') : joinedHomeId ? 'Try loading home' : 'Join home'}
+            {busy && <LoaderCircle size={17} className="animate-spin" />}{busy ? (joinedHomeId ? 'Loading…' : 'Joining…') : joinedHomeId ? openFailed ? 'Try loading home' : 'Open home' : 'Join home'}
           </button>}
         </footer>
       </form>

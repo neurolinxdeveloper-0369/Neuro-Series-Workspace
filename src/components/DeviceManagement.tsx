@@ -85,7 +85,7 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
 
   return (
     <details open={expanded} className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm sm:p-5">
-      <summary className="min-h-8 cursor-pointer font-semibold text-slate-900">Manage device</summary>
+      <summary className="min-h-11 cursor-pointer font-semibold text-slate-900">Manage device</summary>
       <form onSubmit={save} className="mt-3 grid gap-3">
         <label className="grid gap-1.5 font-medium text-slate-800">
           Device name
@@ -117,7 +117,7 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
           <div className="rounded-2xl bg-rose-50 p-4 text-rose-950">
             <p className="break-words font-bold">{device.custom_name || 'Unnamed device'}</p>
             <p className="mt-1 break-all text-xs">{device.device_id || device.id}</p>
-            <p className="mt-3 leading-relaxed">This permanently deletes this device’s registration and saved history. Routines that use it will be disabled. Members will lose access to it.</p>
+            <p className="mt-3 leading-relaxed">This permanently deletes this device’s registration and saved history. Routines that use it will be disabled and their actions for this device removed. Review them in Routines before enabling them again. Members will lose access to it.</p>
             <p className="mt-2 leading-relaxed">Physical hardware is not reset or switched off. It must be added again to use it in the app.</p>
           </div>
           <label className="grid gap-2 font-medium">Type <strong className="break-all">{confirmationValue}</strong> to confirm

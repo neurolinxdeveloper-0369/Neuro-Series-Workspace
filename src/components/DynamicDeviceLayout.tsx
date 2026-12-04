@@ -30,7 +30,7 @@ import {
   RotateCcw,
   Wifi
 } from 'lucide-react';
-import { HARDWARE_ICONS } from '../utils/icons';
+import { HARDWARE_ICONS, hardwareIconLabel, matchesHardwareIcon } from '../utils/icons';
 import { deviceApi } from '../services/device';
 import { realtimeSocket } from '../services/socket';
 import { formatIstTime } from '../utils/time';
@@ -228,6 +228,7 @@ export const TouchPanelLayout = ({
 
   const commandState = useRef<SwitchCommandState | null>(null);
   const [switchErrors, setSwitchErrors] = useState<Record<number, string>>({});
+  const [switchStatuses, setSwitchStatuses] = useState<Record<number, CommandStatus>>({});
   useEffect(() => {
     const initial = Object.fromEntries(switches.map((sw, index) => [String(index + 1), initialSwitches?.[String(index + 1)] ?? sw.state]));
     const controller = new SwitchCommandState(initial, {
@@ -244,6 +245,7 @@ export const TouchPanelLayout = ({
         });
       },
       fail: (channel, reason) => setSwitchErrors(previous => ({ ...previous, [channel]: reason })),
+      status: (channel, status) => setSwitchStatuses(previous => ({ ...previous, [channel]: status })),
     });
     commandState.current = controller;
     return () => { controller.dispose(); if (commandState.current === controller) commandState.current = null; };
@@ -462,9 +464,8 @@ export const TouchPanelLayout = ({
   ];
 
   // Filtered hardware icons from public/ICONS
-  const filteredIcons = HARDWARE_ICONS.filter(f => 
-    !iconSearch || f.toLowerCase().includes(iconSearch.toLowerCase())
-  );
+  const filteredIcons = HARDWARE_ICONS.filter(filename => matchesHardwareIcon(filename, iconSearch));
+  const switchNameId = `switch-name-${configDeviceId || deviceId || modelCode}-${editingIndex}`;
 
   // Group switches into lines matching user's layout specification (3 in line 1, 3 in line 2, 2 in line 3 for 8-gang)
   const getSwitchRows = (totalCount: number): number[][] => {
@@ -616,11 +617,13 @@ export const TouchPanelLayout = ({
 
           {/* Switch Name Input Field */}
           <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2">
-            <label className="text-xs font-bold text-slate-700 block">
+            <label htmlFor={switchNameId} className="text-xs font-bold text-slate-700 block">
               Switch Name
             </label>
             <div className="flex items-center gap-2 bg-slate-50 rounded-2xl border border-slate-200/90 px-3.5 py-2.5 focus-within:border-[#0284c7] focus-within:bg-white focus-within:ring-2 focus-within:ring-sky-100 transition-all">
               <input
+                id={switchNameId}
+                aria-label="Switch name"
                 type="text"
                 value={draftName}
                 onChange={(e) => {
@@ -628,13 +631,14 @@ export const TouchPanelLayout = ({
                   setConflictNotice(null);
                 }}
                 placeholder={`e.g. Switch ${editingIndex + 1}`}
-                className="w-full bg-transparent text-sm text-slate-900 font-sans outline-none placeholder:text-slate-400"
+                className="min-w-0 flex-1 bg-transparent text-sm text-slate-900 font-sans outline-none placeholder:text-slate-400"
               />
               {draftName && (
                 <button
                   type="button"
+                  aria-label="Clear switch name"
                   onClick={() => setDraftName('')}
-                  className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                  className="grid min-h-11 min-w-11 place-items-center text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -716,17 +720,19 @@ export const TouchPanelLayout = ({
               <Search className="w-4 h-4 text-slate-400 flex-shrink-0" />
               <input
                 type="text"
+                aria-label="Search appliance icons"
                 value={iconSearch}
                 onChange={(e) => setIconSearch(e.target.value)}
                 placeholder="Search appliance icons..."
-                className="w-full bg-transparent text-xs text-slate-900 outline-none placeholder:text-slate-400"
+                className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 outline-none placeholder:text-slate-400"
               />
               {iconSearch && (
-                <button type="button" onClick={() => setIconSearch('')} className="p-0.5 text-slate-400 hover:text-slate-600">
+                <button type="button" aria-label="Clear icon search" onClick={() => setIconSearch('')} className="grid min-h-11 min-w-11 place-items-center text-slate-400 hover:text-slate-600">
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
+            {iconSearch.trim() && <p role="status" className="text-xs leading-relaxed text-slate-600">{filteredIcons.length ? `${filteredIcons.length} matching appliance icons.` : `No appliance icons match “${iconSearch.trim()}”. Try fan, light or socket, or clear the search.`} The default power icon is a separate reset option.</p>}
 
             {/* Grid of transparent PNG icons */}
             <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-3 max-h-80 overflow-y-auto p-3 bg-sky-50 rounded-2xl border border-slate-200/80">
@@ -739,7 +745,7 @@ export const TouchPanelLayout = ({
                     ? 'bg-[#0284c7] border-white ring-2 ring-[#0284c7] shadow-[0_0_14px_rgba(2,132,199,0.45)] scale-105'
                     : 'bg-[#0284c7] border-sky-200 hover:bg-[#0377ad]'
                 }`}
-                title="Default Power Icon"
+                title="Use default power icon (reset)" aria-label="Use default power icon (reset)" aria-pressed={!draftIconPath}
               >
                 <Power className="w-7 h-7 text-white" />
               </button>
@@ -756,9 +762,9 @@ export const TouchPanelLayout = ({
                         ? 'bg-[#0284c7] border-white ring-2 ring-[#0284c7] shadow-[0_0_14px_rgba(2,132,199,0.45)] scale-105'
                         : 'bg-[#0284c7] border-sky-200 hover:bg-[#0377ad] hover:border-[#0284c7]'
                     }`}
-                    title={iconName} aria-label={iconName} aria-pressed={isSelected}
+                    title={hardwareIconLabel(iconName)} aria-label={hardwareIconLabel(iconName)} aria-pressed={isSelected}
                   >
-                    <ApplianceIcon filename={iconName} alt={iconName} lazy className="w-full h-full" />
+                    <ApplianceIcon filename={iconName} alt="" lazy className="w-full h-full" />
                     {isSelected && (
                       <div className="absolute top-1 right-1 w-3.5 h-3.5 bg-white rounded-full flex items-center justify-center shadow-xs">
                         <Check className="w-2.5 h-2.5 text-[#0284c7]" strokeWidth={3} />
@@ -878,6 +884,8 @@ export const TouchPanelLayout = ({
                   <span className="text-[11px] sm:text-xs font-semibold text-slate-800 text-center truncate max-w-[85px] px-0.5 select-none leading-tight">
                     {sw.name || `Switch ${idx + 1}`}
                   </span>
+                  <span role="status" className="text-center text-[10px] leading-snug text-slate-600">{switchStatuses[idx + 1] && (isOnline || switchStatuses[idx + 1] !== 'reported') ? commandStatusLabel(switchStatuses[idx + 1]) : typeof initialSwitches?.[String(idx + 1)] === 'boolean' ? `${isOnline ? 'Shown' : 'Last-known'} ${isOn ? 'ON' : 'OFF'}` : 'State unavailable'}</span>
+                  {canControl && allowedChannels.includes(idx + 1) && <button type="button" aria-label={`Edit ${sw.name || `Switch ${idx + 1}`}`} onClick={() => { if (authStorage.isCurrentSession(sessionIdentity)) openCustomizeModal(idx); }} className="min-h-11 rounded-xl px-3 text-xs font-semibold text-sky-800">Edit</button>}
                 </div>
               );
             })}
@@ -890,7 +898,7 @@ export const TouchPanelLayout = ({
       <div className="mt-6 mb-4 rounded-2xl border border-sky-100/70 bg-white/45 px-3 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 font-sans">
         <span className="flex items-center gap-1.5 text-slate-600">
           <Info className="w-3.5 h-3.5 text-[#0284c7]" />
-          <span>{connectionStatusLabel(isOnline)} &bull; Tap to request a change &bull; Long-press to customize</span>
+          <span>{connectionStatusLabel(isOnline)} &bull; {!canControl ? 'View-only access' : !isOnline ? 'Controls unavailable while offline' : 'Tap to request a change · Edit or long-press to customize'}</span>
         </span>
         <span className="whitespace-nowrap font-mono font-bold text-[#0284c7]">
           {switches.filter(s => s.state).length} / {switchCount} shown ON
@@ -1124,21 +1132,26 @@ export const EnergyMeterLayout = ({
       )}
 
       {/* Hero Card: Total Accumulated Energy (kWh / Wh) + Dedicated Reset Action */}
+      <section aria-label="Active power reading" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 sm:p-5">
+        <h3 className="text-sm font-semibold text-emerald-900">Active power</h3>
+        <p className="mt-1 text-3xl font-extrabold text-slate-900">{Number.isFinite(power) ? reading(power, 2) : 'No data'} <span className="text-base font-semibold">W</span></p>
+        <p className="mt-1 text-xs text-slate-600">Last reported power. A zero reading means 0 W; “No data” means no usable reading.</p>
+      </section>
       <div className="bg-sky-50 rounded-2xl p-4 sm:p-5 border border-sky-500/30 shadow-sm space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-sky-700">
               <Sparkles className="w-3.5 h-3.5 text-sky-700" />
-              <span>Total Accumulated Consumption</span>
+              <span>Energy total</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-slate-900">
-                {reading(energyKwh, 4)}
+                {Number.isFinite(energyKwh) ? reading(energyKwh, 4) : 'No data'}
               </span>
               <span className="text-sm sm:text-base font-bold text-sky-700 font-mono">kWh (Units)</span>
             </div>
             <div className="text-xs text-slate-600 font-mono mt-0.5">
-              Reported: <strong className="text-slate-600">{reading(energyWh, 2)} Wh</strong>
+              Reported: <strong className="text-slate-600">{Number.isFinite(energyWh) ? reading(energyWh, 2) + ' Wh' : 'No data'}</strong>
             </div>
           </div>
 
@@ -1157,6 +1170,7 @@ export const EnergyMeterLayout = ({
           </div>
         </div>
       </div>
+      <p role="status" className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">{isOnline ? 'Values are last reported readings; Online describes the connection, not measurement freshness.' : 'Offline — these last reported readings may be stale.'} {typeof device?.energy_reported_at === 'string' && Number.isFinite(Date.parse(device.energy_reported_at)) && Date.parse(device.energy_reported_at) <= Date.now() + 5000 ? 'Last energy report: ' + new Date(device.energy_reported_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST.' : 'Last energy reading time is unavailable.'}</p>
 
       {/* Relay Switch Provisional Control Card (When hasSwitch is true, e.g. EMS1) */}
       {hasSwitch && (
@@ -1206,6 +1220,8 @@ export const EnergyMeterLayout = ({
       )}
 
       {/* 6 Core Required Electrical Metrics */}
+      <details className="rounded-2xl border border-slate-200 bg-white p-3">
+      <summary className="min-h-11 cursor-pointer text-sm font-semibold text-slate-800">Details: electrical readings and reported alerts</summary>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {/* 1. Active Power (W) */}
         <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200 flex flex-col justify-between">
@@ -1304,7 +1320,7 @@ export const EnergyMeterLayout = ({
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
             Hardware Protection & Safety Matrix
           </span>
-          <span className="text-[10px] text-slate-500 font-mono">Real-time Tripping Guard</span>
+          <span className="text-[10px] text-slate-500 font-mono">Last reported alerts</span>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono">
@@ -1374,6 +1390,7 @@ export const EnergyMeterLayout = ({
           Hardware readings · electrical and billing accuracy unverified
         </span>
       </div>
+      </details>
 
       {/* Confirmation Dialog Modal for Hardware Energy Reset */}
       {showResetModal && createPortal(

@@ -122,7 +122,7 @@ test('actual save validation requires a time after OFF opt-in without inventing 
   const start=source.indexOf('  const handleSaveRoutine ='),end=source.indexOf('    setIsSavingRoutine(true);',start);
   assert.ok(start>0&&end>start);const code=stripTypeScriptTypes(source.slice(start,end)+'passed();\n};');
   for(const [enabled,off,allowed]of [[true,'',false],[true,'22:00',true],[false,'',true]]){
-    let passed=false,error='';const context=vm.createContext({homeScope:{checkpoint:()=>({homeId:'fixture'})},isSavingRoutine:false,canManageLocation:true,routineDraftActions:[{}],routineDraftType:'schedule',routineDraftOffEnabled:enabled,routineDraftScheduleOffTime:off,routineDraftScheduleTime:'06:30',routineDraftRepeatDays:[],validateSchedule,setRoutineEditError:value=>{error=value;},passed:()=>{passed=true;}});
+    const checkpoint={homeId:'fixture',generation:1};let passed=false,error='';const context=vm.createContext({homeScope:{checkpoint:()=>checkpoint},homeCheckpoint:checkpoint,inCurrentHome:value=>value===checkpoint,routineDeleteBusy:{current:null},routineSaveBusy:{current:null},isSavingRoutine:false,canManageLocation:true,routineDraftActions:[{}],routineDraftType:'schedule',routineDraftOffEnabled:enabled,routineDraftScheduleOffTime:off,routineDraftScheduleTime:'06:30',routineDraftRepeatDays:[],validateSchedule,setRoutineEditError:value=>{error=value;},passed:()=>{passed=true;}});
     vm.runInContext(code+'\nglobalThis.save=handleSaveRoutine;',context);await context.save();assert.equal(passed,allowed);if(!allowed)assert.match(error,/Choose an OFF time/);
   }
 });

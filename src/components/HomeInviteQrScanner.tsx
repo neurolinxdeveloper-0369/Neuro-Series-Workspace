@@ -7,7 +7,7 @@ import { parseHomeInvitationCode } from '../utils/homeInvitation';
 
 type Phase = 'idle' | 'starting' | 'scanning' | 'reading';
 
-export function HomeInviteQrScanner({ onDetected }: { onDetected: (code: string) => void }) {
+export function HomeInviteQrScanner({ onDetected, onPaste }: { onDetected: (code: string) => void; onPaste?: () => void }) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState('');
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -181,6 +181,7 @@ export function HomeInviteQrScanner({ onDetected }: { onDetected: (code: string)
       </div>
       <p className="text-center text-xs leading-relaxed text-slate-500" aria-live="polite">{phase === 'scanning' ? 'Point the camera at an invitation QR code.' : 'Camera stays off until you start scanning.'}</p>
       {error && <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-sm leading-relaxed text-rose-800">{error}</p>}
+      {error && onPaste && <button type="button" className="min-h-11 rounded-xl bg-sky-50 px-4 font-semibold text-sky-800" onClick={() => { stopCamera(); onPaste(); }}>Paste invitation link instead</button>}
       <div className="flex flex-wrap gap-3">
         {active ? <button type="button" onClick={stopCamera} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-sky-200 bg-white px-4 text-sm font-semibold text-sky-800"><Square size={16} /> Stop camera</button> :
           <button type="button" data-scan-start onClick={() => { void startCamera(); }} disabled={phase === 'reading'} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-semibold text-white disabled:opacity-50"><CameraIcon size={18} /> Start camera</button>}

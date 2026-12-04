@@ -15,6 +15,9 @@ export interface Home {
   timezone: string;
   default_wifi_ssid: string | null;
   has_wifi_configured?: boolean;
+  access_role?: 'owner' | MemberAccess['role'];
+  access_room_ids?: string[] | null;
+  access_device_ids?: string[] | null;
   created_at: string;
   updated_at: string;
 }
@@ -54,6 +57,10 @@ export interface HomeInvitation {
   invited_by: string;
   email: string;
   access_level: string;
+  role?: MemberAccess['role'];
+  room_ids?: string[] | null;
+  device_ids?: string[] | null;
+  expires_at?: string;
   status: string;
   created_at?: string;
 }

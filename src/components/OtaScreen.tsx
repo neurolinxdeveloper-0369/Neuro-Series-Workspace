@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE_URL, WEBSOCKET_URL } from '../services/api';
 import { OTA_TOKEN, otaApi } from '../services/ota';
 import { OtaDatabasePanel } from './OtaDatabasePanel';
+import { otaEligibility, otaSelectionReview } from '../utils/otaSelection';
 import './OtaScreen.css';
 
-interface OtaDevice { id: string; device_id: string; custom_name: string; model_code: string; firmware_version: string | null; is_online: boolean; owner_email: string | null; owner_name: string | null; home_name: string; room_name: string | null }
+interface OtaDevice { id: string; device_id: string; custom_name: string; model_code: string; firmware_version: string | null; is_online: boolean; last_seen_at: string | null; owner_email: string | null; owner_name: string | null; home_name: string; room_name: string | null }
 interface Firmware { id: string; filename: string; model_code: string; version: string; sha256: string; byte_size: number }
 interface OtaJob { id: string; device_id: string; hardware_id: string; custom_name: string; status: string; progress: number; detail: string; filename: string; version: string; created_at: string; updated_at: string; is_online: boolean; last_seen_at: string | null }
-const active = (job: OtaJob) => job.status === 'queued' || job.status === 'downloading';
 const message = (error: unknown) => error instanceof Error ? error.message.replace(/^API Error \[\d+\]:\s*/, '') : 'The request failed. Try again.';
 
 export default function OtaScreen() {
@@ -103,6 +103,9 @@ export default function OtaScreen() {
   };
   const submit = async () => {
     if (!firmware || !selected.length || !confirmed || busy) return;
+    if (!otaSelectionReview(selected, devices, firmware.model_code, jobs).valid) {
+      setConfirmed(false); setError('The selected devices are no longer all eligible. Review the target list and remove unavailable devices before submitting.'); return;
+    }
     setBusy(true); setError(''); setNotice('');
     try {
       await otaApi.request('/ota/jobs', { firmwareId: firmware.id, deviceIds: selected, confirmed: true });
@@ -121,7 +124,10 @@ export default function OtaScreen() {
   };
   const changing = () => { setFirmware(undefined); setConfirmed(false); setSelected([]); };
   const matching = devices.filter(device => [device.custom_name, device.device_id, device.home_name, device.room_name, device.owner_email, device.owner_name].join(' ').toLowerCase().includes(query.toLowerCase()));
-  const available = (device: OtaDevice) => device.is_online && device.model_code === model && !jobs.some(job => job.device_id === device.id && active(job));
+  const targetModel = firmware?.model_code || model;
+  const selectionReview = otaSelectionReview(selected, devices, targetModel, jobs);
+  const reviewKey = JSON.stringify([firmware?.id, selectionReview.targets.map(item => [item.id,item.device?.device_id,item.device?.model_code,item.device?.home_name,item.device?.room_name,item.reason])]);
+  useEffect(() => { setConfirmed(false); }, [reviewKey]);
   const changeTab = (next: 'firmware' | 'database') => {
     if (next === 'database') setDatabaseVisited(true);
     setTab(next);
@@ -150,13 +156,14 @@ export default function OtaScreen() {
           <label className="ota-drop" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); chooseFile(event.dataTransfer.files[0]); }}>Drop a .bin file here or choose a file<input type="file" accept=".bin,application/octet-stream" disabled={busy} onChange={event => chooseFile(event.target.files?.[0])} /><span>{file ? `${file.name} · ${(file.size / 1024).toFixed(1)} KiB` : 'ESP firmware image · maximum 4 MiB'}</span></label>
           <button disabled={busy || !file || !model || !version.trim()} className="ota-primary" onClick={upload}>{busy ? 'Please wait…' : 'Upload firmware'}</button>
           {firmware && <div className="ota-file"><strong>Uploaded: {firmware.filename}</strong><p>{firmware.model_code} · Version {firmware.version}</p><small>SHA-256: {firmware.sha256}</small></div>}
-        </section><section className="ota-card"><h2>2. Submit update</h2><p><strong>{selected.length} devices selected</strong> · Up to 20 per submission</p><p>Only online devices matching the uploaded firmware model can be updated. Keep device power and internet connected until flashing and reboot finish.</p>
-          <label className="ota-confirm"><input type="checkbox" checked={confirmed} disabled={busy || !firmware} onChange={event => setConfirmed(event.target.checked)} />I verified the firmware model and flash compatibility for all selected devices and understand that they will reboot.</label>
-          <button className="ota-primary" disabled={busy || !firmware || !confirmed || !selected.length} onClick={submit}>Submit firmware update</button>
+        </section><section className="ota-card"><h2>2. Review selected devices</h2><p><strong>{selected.length} devices selected</strong> · {selectionReview.eligible} eligible · {selectionReview.blocked.length} unavailable · Up to 20 per submission</p><p>Only online devices matching the uploaded firmware model can be updated. Keep device power and internet connected until flashing and reboot finish.</p>
+          {!!selected.length && <section className="ota-target-review" aria-label="Firmware update target list"><h3>Exact targets for this submission</h3><p>Firmware: {firmware ? `${firmware.filename} · ${firmware.model_code} · ${firmware.version}` : 'Upload firmware before confirming'}</p><ul>{selectionReview.targets.map(item => <li key={item.id}><strong>{item.device?.custom_name || 'Unavailable device'}</strong><small>{item.device?.device_id || item.id} · {item.device?.model_code || 'Model unavailable'}</small>{item.device && <small>{item.device.home_name} / {item.device.room_name || 'Unassigned'}</small>}<span className={item.reason ? 'ota-failed' : 'ota-online'}>{item.reason || 'Eligible'}</span><button type="button" disabled={busy} onClick={() => { setSelected(ids => ids.filter(id => id !== item.id)); setConfirmed(false); }}>Remove target</button></li>)}</ul><button type="button" disabled={busy} onClick={() => { setSelected([]); setConfirmed(false); }}>Clear selection</button></section>}
+          <label className="ota-confirm"><input type="checkbox" checked={confirmed} disabled={busy || !firmware || !selectionReview.valid} onChange={event => setConfirmed(event.target.checked)} />I reviewed this exact target list and verified firmware model and flash compatibility. I understand these devices will reboot.</label>
+          <button className="ota-primary" disabled={busy || !firmware || !confirmed || !selectionReview.valid} onClick={submit}>Submit firmware update</button>
           <p className="ota-muted">MQTT broker acceptance is not device confirmation. Failed firmware may require physical recovery. Updates are never retried automatically.</p>
         </section></div>
         <section className="ota-card"><div className="ota-heading"><h2>Devices ({devices.length})</h2><button disabled={busy} onClick={() => void refresh()}>Refresh list</button></div><label>Search users, homes or devices<input type="search" placeholder="Search name, email, room or device ID" value={query} onChange={event => setQuery(event.target.value)} /></label>
-          <div className="ota-table"><table><thead><tr><th>Select</th><th>Device</th><th>Owner / home</th><th>Model / version</th><th>Status</th></tr></thead><tbody>{matching.map(device => <tr key={device.id}><td><input type="checkbox" aria-label={`Select ${device.device_id}`} disabled={busy || !available(device) || (!selected.includes(device.id) && selected.length >= 20)} checked={selected.includes(device.id)} onChange={event => { setConfirmed(false); setSelected(previous => event.target.checked ? [...previous, device.id] : previous.filter(id => id !== device.id)); }} /></td><td><strong>{device.custom_name}</strong><small>{device.device_id}</small></td><td>{device.owner_name || device.owner_email || 'Account'}<small>{device.owner_email} · {device.home_name} / {device.room_name || 'Unassigned'}</small></td><td>{device.model_code}<small>{device.firmware_version || 'Version not reported'}</small></td><td><span className={device.is_online ? 'ota-online' : 'ota-muted'}>{device.is_online ? 'Online' : 'Offline'}</span>{jobs.some(job => job.device_id === device.id && active(job)) && <small>Update in progress</small>}</td></tr>)}</tbody></table></div>
+          <div className="ota-table"><table><thead><tr><th>Select</th><th>Device</th><th>Owner / home</th><th>Model / version</th><th>Eligibility</th></tr></thead><tbody>{matching.map(device => { const reason = otaEligibility(device, targetModel, jobs); return <tr key={device.id}><td><input type="checkbox" aria-label={`Select ${device.device_id}`} disabled={busy || (!selected.includes(device.id) && (!!reason || selected.length >= 20))} checked={selected.includes(device.id)} onChange={event => { setConfirmed(false); setSelected(previous => event.target.checked ? [...previous, device.id] : previous.filter(id => id !== device.id)); }} /></td><td><strong>{device.custom_name}</strong><small>{device.device_id}</small></td><td>{device.owner_name || device.owner_email || 'Account'}<small>{device.owner_email} · {device.home_name} / {device.room_name || 'Unassigned'}</small></td><td>{device.model_code}<small>{device.firmware_version || 'Version not reported'}</small></td><td><span className={device.is_online ? 'ota-online' : 'ota-muted'}>{device.is_online ? 'Online' : 'Offline'}</span><small>{reason || 'Eligible for the selected model'}</small></td></tr>; })}</tbody></table></div>
           {!matching.length && <p>No devices match this search.</p>}
         </section>
         <section className="ota-card"><div className="ota-heading"><h2>Update history</h2><span className="ota-muted">{live ? 'Live connection' : 'Reconnecting · polling every 2.5 seconds'}{updated && ` · ${updated}`}</span></div>

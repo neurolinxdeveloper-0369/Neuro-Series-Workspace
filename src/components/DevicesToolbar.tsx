@@ -34,6 +34,10 @@ export function DevicesToolbar({ rooms, room, onRoom, search, onSearch, status, 
           className={'min-h-10 shrink-0 whitespace-nowrap rounded-full border px-4 text-xs font-semibold shadow-sm ' + (room === value ? 'border-sky-500 bg-sky-500 text-white' : 'border-sky-100 bg-white/70 text-slate-600')}>{item.name}</button>;
       })}
     </div>
-    {status !== 'all' && <p className="px-1 text-xs font-semibold text-sky-700">Showing {status} devices</p>}
+    <p className="px-1 text-xs text-slate-600">Search devices in this home, within the room and connection filters below.</p>
+    {(room !== 'all' || status !== 'all' || search.trim()) && <div className="flex flex-wrap items-center gap-2 text-xs text-sky-800" role="status">
+      <span>{room === 'all' ? 'All rooms' : rooms.find(item => item.id === room)?.name || 'Selected room'} · {status === 'all' ? 'All connection states' : status === 'online' ? 'Online only' : 'Offline only'}{search.trim() ? ` · Search: ${search.trim()}` : ''}</span>
+      <button type="button" onClick={() => { onRoom('all'); onStatus('all'); onSearch(''); }} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-800">Reset filters</button>
+    </div>}
   </section>;
 }

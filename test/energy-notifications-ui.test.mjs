@@ -191,3 +191,34 @@ test('energy gaps remain distinct from a measured zero in actual history and ove
   assert.match(history.text(),/midnight in IST/);assert.match(history.text(),/Measured zero/);assert.match(history.text(),/0\s+kWh/);history.unmount();
   const card=fixture('EnergyGraphCard',{periods:response.periods});assert.match(card.text(),/No allocated interval/);assert.match(card.text(),/1\.5/);
 });
+
+test('device activity groups dates in IST, puts reported state first, and keeps troubleshooting expandable',async()=>{
+  const f=fixture('HistoryPanel',{kind:'device',id:'fixture',canManage:false,refreshRevision:0,onClose(){}},{get:async()=>({entries:[
+    {id:'a',channel:1,target:false,outcome:'observed',device:'Lamp',created_at:'2026-12-03T18:29:00Z',observed_at:'2026-12-03T18:30:01Z',hardwareId:'fixture-hardware',failure:'History note'},
+    {id:'b',channel:2,target:true,outcome:'sent',created_at:'2026-12-03T18:29:00Z'}]})});
+  await settle();f.render();assert.match(f.text(),/4 Dec 2026.*IST/);assert.match(f.text(),/3 Dec 2026.*IST/);assert.match(f.text(),/Device reported.*OFF/);
+  assert.ok(f.nodes().some(node=>node.type==='summary'&&node.props.children==='Troubleshooting details'));f.unmount();
+});
+test('routine history filters actual mixed results, identifies failed devices, resets empty matches and never labels broker receipt physical success',async()=>{
+  const result=(device,sent,delivery)=>({device,deviceId:device,channel:1,target:'on',sent,delivery});
+  const runs=[{id:'mixed',name:'Evening',created_at:'2026-12-04T12:00:00Z',commands:[],results:[result('Panel',true,'broker_accepted'),result('Offline lamp',false,'not_sent')]},
+    {id:'sent',name:'Morning',created_at:'2026-12-04T06:00:00Z',commands:[],results:[result('Panel',true,'broker_accepted')]}];
+  const f=fixture('HistoryPanel',{kind:'routines',id:'home',canManage:false,refreshRevision:0,onClose(){}},{get:async()=>({runs})});await settle();f.render();assert.match(f.text(),/Partial delivery/);assert.match(f.text(),/Check:\s+Offline lamp/);
+  const filter=f.nodes().find(node=>node.type==='select'&&node.props['aria-label']==='Filter routine history by result');filter.props.onChange({target:{value:'partial'}});f.render();assert.match(f.text(),/Evening/);assert.doesNotMatch(f.text(),/Morning/);
+  filter.props.onChange({target:{value:'not_sent'}});f.render();assert.match(f.text(),/No runs match/);f.nodes().find(node=>node.type==='button'&&node.props.children==='Reset result filter').props.onClick();f.render();assert.match(f.text(),/Morning/);assert.doesNotMatch(f.text(),/physically confirmed|successfully turned/i);f.unmount();
+});
+test('energy history exposes units and IST range with no-data days distinct from measured zero',async()=>{
+  const f=fixture('HistoryPanel',{kind:'energy',id:'meter',canManage:false,refreshRevision:0,onClose(){}},{get:async()=>({periods:[{period:'2026-12-03',kwh:0,samples:0},{period:'2026-12-04',kwh:0,samples:1}],watts:null})});
+  await settle();f.render();assert.match(f.text(),/Energy in kWh/);assert.match(f.text(),/IST \(UTC\+05:30\)/);assert.match(f.text(),/Missing periods are not zero readings/);assert.match(f.text(),/No data/);assert.match(f.text(),/0\s+kWh/);f.unmount();
+});
+test('energy summary excludes explicit no-data rows, counts measured zero and puts lengthy quality text under Details',async()=>{
+  const periods=[{period:'2026-12-02',kwh:0,samples:0},{period:'2026-12-03',kwh:0,samples:1},{period:'2026-12-04',kwh:2.5,samples:4,allocatedSamples:3}];
+  const f=fixture('HistoryPanel',{kind:'energy',id:'meter',canManage:false,refreshRevision:0,onClose(){}},{get:async()=>({periods,watts:null})});
+  await settle();f.render();assert.match(f.text(),/2\.5 kWh allocated across 2 reported day/);assert.doesNotMatch(f.text(),/3 reported day/);
+  const details=f.nodes().find(node=>node.type==='details'&&node.props.children?.some?.(child=>child?.type==='summary'&&child.props.children==='Details about readings'));
+  assert.ok(details);assert.equal(details.props.open,undefined);assert.match(JSON.stringify(details),/Physical meter or billing accuracy/);assert.match(f.text(),/No data/);f.unmount();
+});
+test('known legacy totals remain counted and explicitly unverified rather than being reclassified as missing',async()=>{
+  const f=fixture('HistoryPanel',{kind:'energy',id:'meter',canManage:false,refreshRevision:0,onClose(){}},{get:async()=>({periods:[{period:'2026-12-03',kwh:1.25,samples:0,legacyUnverified:true},{period:'2026-12-04',kwh:0.25}],watts:null})});
+  await settle();f.render();assert.match(f.text(),/1\.5 kWh allocated across 2 reported day/);assert.match(f.text(),/legacy\/unverified/);f.unmount();
+});

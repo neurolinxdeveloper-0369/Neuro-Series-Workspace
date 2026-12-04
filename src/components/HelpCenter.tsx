@@ -1,4 +1,6 @@
 import { Modal } from './Modal';
+import { useState } from 'react';
+import { supportDiagnosticSummary, type SupportDiagnostics } from '../utils/supportDiagnostics';
 
 export type HelpTopic = 'index' | 'account' | 'pairing' | 'devices' | 'sharing' | 'alerts' | 'privacy' | 'contact';
 
@@ -14,10 +16,10 @@ const guides = {
   pairing: {
     title: 'Pair a device',
     steps: [
-      'Select your location, then choose Add Device. Select the model, scan its QR code, or enter its setup code manually.',
-      'Follow the device instructions to activate its setup hotspot, then connect your phone or computer to that hotspot. Enter the name and password for your 2.4 GHz home network.',
+      'Select your home, then choose Add device in the installed mobile app. Use nearby scan on supported Android phones, or choose the supported QR/manual setup path.',
+      'Follow the device instructions to activate its setup hotspot, then connect your phone to that hotspot. Enter the name and password for your 2.4 GHz home network.',
       'Stay on the pairing screen until setup and registration complete. If the hotspot disappears before confirmation, check the device and reconnect to its setup hotspot if it remains unpaired.',
-      'If the browser blocks local device access, use manual hotspot setup or switch to the installed mobile app.',
+      'Web browsing does not complete device setup. Use the installed Android or iOS app and follow its available setup instructions. If confirmation fails, use Check again or Change Wi-Fi details; keep the existing device record.',
     ],
   },
   devices: {
@@ -32,15 +34,15 @@ const guides = {
   sharing: {
     title: 'Invite or join a location',
     steps: [
-      'An owner can open the location?s Invite button, create an invitation, then share the link or QR code. Add an email to restrict the invite to that account.',
-      'Recipients can open the link in a browser or paste the invite code under Menu ? Join a location. An invitation expires after seven days and can be used once.',
-      'Owners can revoke outstanding invitations and remove member access from the invitation screen.',
+      'An owner can choose Share home, review View only or View and control access, then generate a link or QR code. Add an email to restrict the invitation to that account.',
+      'Recipients can open the link or use Menu → Join a home to scan or paste it. An invitation expires after seven days and can be used once.',
+      'Owners can review members, change room/device access, revoke invitations and remove membership from Menu → Home Management → Manage access.',
     ],
   },
   alerts: {
     title: 'Notifications',
     steps: [
-      'Open Menu ? Notifications to see recent device connection changes and protection alerts. Mark individual items or the entire visible list as read.',
+      'Open Menu → Notifications to see recent device connection changes and protection alerts. Mark individual items or the entire visible list as read.',
       'Enable system alerts in Settings to get a notification when the open app detects new activity and the operating system permits it. The in-app list is available after you return.',
       'If system alerts are disabled, check the device or browser notification permissions. A closed app cannot deliver a live push alert in this version.',
     ],
@@ -55,7 +57,16 @@ const guides = {
   },
 } satisfies Record<Exclude<HelpTopic, 'index' | 'contact'>, { title: string; steps: string[] }>;
 
-export function HelpCenter({ topic, onSelect, onClose }: { topic: HelpTopic; onSelect: (topic: HelpTopic) => void; onClose: () => void }) {
+export function HelpCenter({ topic, onSelect, onClose, diagnostics }: { topic: HelpTopic; onSelect: (topic: HelpTopic) => void; onClose: () => void; diagnostics?: SupportDiagnostics }) {
+  const [review, setReview] = useState(false), [copyNotice, setCopyNotice] = useState('');
+  const summary = supportDiagnosticSummary({ ...diagnostics, topic: diagnostics?.topic || topic });
+  async function copySummary() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(summary);
+      setCopyNotice('Summary copied. Share it only if you choose.');
+    } catch { setCopyNotice('Copy the reviewed text from the field.'); }
+  }
   const guide = topic !== 'index' && topic !== 'contact' ? guides[topic] : undefined;
   return (
     <Modal title={guide?.title ?? (topic === 'contact' ? 'Contact support' : 'Help center')} onClose={onClose}>
@@ -75,6 +86,8 @@ export function HelpCenter({ topic, onSelect, onClose }: { topic: HelpTopic; onS
           ) : (
             <div className="space-y-3 text-sm leading-relaxed text-slate-700">
               <p>Include your device model, which step failed, and the error you saw. Keep Wi-Fi passwords and verification codes private.</p>
+              <button type="button" className="min-h-11 rounded-xl bg-sky-50 px-3 font-semibold text-sky-800" onClick={() => { setReview(true); setCopyNotice(''); }}>Review diagnostic summary</button>
+              {review && <section className="rounded-xl border border-sky-100 p-3"><p className="text-xs">Review before copying. Nothing is sent automatically; you choose whether to share it with support.</p><label className="mt-2 block font-semibold">Safe diagnostic summary<textarea readOnly value={summary} rows={7} className="mt-2 w-full rounded-lg border border-slate-300 p-2 text-xs" /></label><button type="button" className="mt-2 min-h-11 font-semibold text-sky-800" onClick={() => void copySummary()}>Copy reviewed summary</button>{copyNotice && <p role="status">{copyNotice}</p>}</section>}
               <a href="https://wa.me/917995558994" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center rounded-xl bg-sky-700 px-3 font-semibold text-white">Open WhatsApp support</a>
             </div>
           )}

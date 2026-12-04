@@ -1,7 +1,12 @@
 import { validateSchedule } from '../server/src/modules/routines/schedule';
+import { getControllableRelayChannels } from '../server/src/config/device-models';
 import { scheduleEditorPayload, scheduleTimeInputValue } from './utils/scheduleEditor';
 import { nextScheduleActionLabel } from './utils/schedulePreview';
 import { ScheduleTimeFields } from './components/ScheduleTimeFields';
+import { RoutineActionPicker } from './components/RoutineActionPicker';
+import { matchesRoutineDraftAction, updateRoutineDraftAction } from './utils/routineDraftActions';
+import { FormDialog } from './components/FormDialog';
+import { Modal } from './components/Modal';
 import { RoutinesScreen } from './components/RoutinesScreen';
 import { SceneRunResults, SceneRetryReview } from './components/SceneRunResults';
 import { SceneRunController, sceneRunFailure } from './utils/sceneRunController';
@@ -80,7 +85,7 @@ import { deviceApi, type Device, type ManagedDevice } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
 import { realtimeSocket } from './services/socket';
 import { routineApi, type SmartRoutine, type RoutineAction, type SceneRunResult } from './services/routine';
-import { formatIstTime, formatIstDate } from './utils/time';
+import { formatIstTime, formatIstDate, formatIstDateTime } from './utils/time';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
 
@@ -93,10 +98,10 @@ export function App() {
   const session = useSessionLifecycle();
   const logoutMessage = session.token && session.logoutStatus
     ? session.logoutStatus.state === 'confirmed'
-      ? 'Your previous session was signed out on the server. Your current sign-in is unchanged.'
+      ? 'Previous session signed out.'
       : session.logoutStatus.state === 'pending'
-        ? 'Confirming server sign-out for your previous session. Your current sign-in is unchanged.'
-        : 'Server sign-out for your previous session is unconfirmed; it may remain usable until it expires. Your current sign-in is unchanged.'
+        ? 'Signing out your previous session…'
+        : 'Previous server sign-out is unconfirmed; that session may remain usable until it expires.'
     : session.logoutStatus?.message;
   return <>
     <AccountWorkspace key={session.identity} session={session} />
@@ -107,7 +112,6 @@ export function App() {
         {session.logoutStatus.state !== 'pending' && <button type="button" className="min-h-11 rounded-xl bg-slate-100 px-3 font-semibold" onClick={() => authApi.dismissLogoutStatus()}>Dismiss</button>}
       </div>
     </aside>}
-    {!session.token && !session.logoutStatus && ['expired', 'invalid'].includes(session.endedReason || '') && <p role="status" className="pointer-events-none fixed inset-x-3 top-[calc(var(--safe-inset-top)+0.75rem)] z-[110] mx-auto max-w-lg rounded-2xl border border-sky-200 bg-white p-3 text-center text-sm text-slate-800 shadow-sm">Your session ended. Sign in again to continue.</p>}
   </>;
 }
 
@@ -196,6 +200,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const [newRoomName, setNewRoomName] = useState('');
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
   const [createRoomError, setCreateRoomError] = useState('');
+  const createRoomBusy = useRef<symbol | null>(null);
 
   // Smart Routines & Automations State (Saves scenes / group control & time schedules)
   const [routines, setRoutines] = useState<SmartRoutine[]>([]);
@@ -238,6 +243,11 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const homeScope = useRef(new HomeRequestScope()).current;
   const sceneRunner = useRef(new SceneRunController()).current;
   const homesFetch = useRef(0);
+  const notificationOpenRequest = useRef(0);
+  const lockState = useRef(biometricLock.locked);
+  useLayoutEffect(() => { lockState.current = biometricLock.locked; notificationOpenRequest.current++; }, [biometricLock.locked]);
+  const currentTab = useRef(activeTab);
+  useLayoutEffect(() => { currentTab.current = activeTab; }, [activeTab]);
   const deniedHomes = useRef(new Set<string>());
   const [loadState, setLoadState] = useState(() => homeLoadState());
   const homeCheckpoint = homeScope.checkpoint();
@@ -246,12 +256,15 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   const activateHome = useCallback((home: UserHome | null) => {
     if (!authStorage.isCurrentSession(sessionIdentity)) return;
+    notificationOpenRequest.current++;
     const changed = homeScope.select(home?.id ?? null);
     currentHomeId.current = home?.id;
     activeHomeRef.current = home;
     setActiveHome(home);
     if (home) homeStorage.setActiveHomeId(home.id); else homeStorage.clearActiveHomeId();
     if (!changed) return;
+    routineDeleteBusy.current = null; routineSaveBusy.current = null; createRoomBusy.current = null;
+    setIsDeletingRoutine(false); setRoutineExitReview(null); setRoutineDraftTouched(false);
     sceneRunner.cancel(); setSceneResult(null); setSceneRetry(null); setSceneRetryReview(false); setSceneUnconfirmed(false); setRoutineRunError('');
     roomSelectionHome.current = null;
     setRooms([]); setDevices([]); setRoutines([]); setSelectedDeviceForControl(null);
@@ -537,6 +550,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   // Settings Screen State
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const openSettings = () => { notificationOpenRequest.current++; setIsSettingsOpen(true); };
+  const openAssistant = () => { notificationOpenRequest.current++; setIsAiAssistantOpen(true); };
 
   // Exactly 5 Menu Items
   const navItems = [
@@ -549,6 +564,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   // Guard actions requiring user authentication
   const handleProtectedAction = (action?: () => void) => {
+    notificationOpenRequest.current++;
     if (!isSignedIn || !authStorage.isCurrentSession(sessionIdentity)) {
       setIsSignInOpen(true);
     } else {
@@ -565,7 +581,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const handleCreateRoom = async (name: string) => {
     const trimmed = name.trim();
     const context = homeScope.checkpoint();
-    if (!trimmed || isCreatingRoom || !context.homeId || !canManageLocation) return;
+    if (!trimmed || isCreatingRoom || createRoomBusy.current || !context.homeId || !canManageLocation || !inCurrentHome(homeCheckpoint)) return;
+    const work = Symbol('room creation'); createRoomBusy.current = work;
     setCreateRoomError('');
     setIsCreatingRoom(true);
     try {
@@ -581,14 +598,30 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     } catch {
       if (inCurrentHome(context)) setCreateRoomError('Could not create this room. Check your access and connection, then retry.');
     } finally {
-      if (inCurrentHome(context)) setIsCreatingRoom(false);
+      if (createRoomBusy.current === work) { createRoomBusy.current = null; if (inCurrentHome(context)) setIsCreatingRoom(false); }
     }
   };
 
   const [routineEditError, setRoutineEditError] = useState('');
   const [isSavingRoutine, setIsSavingRoutine] = useState(false);
+  const routineSaveBusy = useRef<symbol | null>(null);
+  const [routineDraftTouched, setRoutineDraftTouched] = useState(false);
+  const [routineExitReview, setRoutineExitReview] = useState<'discard' | 'delete' | null>(null);
+  const routineDeleteBusy = useRef<symbol | null>(null);
+  const [isDeletingRoutine, setIsDeletingRoutine] = useState(false);
+  const requestCloseRoutine = () => {
+    if (isSavingRoutine || routineSaveBusy.current || routineDeleteBusy.current) return;
+    if (routineDraftTouched) setRoutineExitReview('discard');
+    else setIsRoutineModalOpen(false);
+  };
+  const resumeRoutineEditing = () => {
+    setRoutineExitReview(null);
+    const checkpoint = homeScope.checkpoint();
+    requestAnimationFrame(() => { if (inCurrentHome(checkpoint)) document.getElementById('routine-name')?.focus({ preventScroll: true }); });
+  };
 
   const handleOpenCreateRoutine = (initialType: 'scene' | 'schedule' = 'scene') => {
+    setRoutineDraftTouched(false); setRoutineExitReview(null);
     setEditingRoutine(null);
     setRoutineEditError('');
     setRoutineDraftName('');
@@ -604,6 +637,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   };
 
   const handleOpenEditRoutine = (routine: SmartRoutine) => {
+    setRoutineDraftTouched(false); setRoutineExitReview(null);
     const isSchedule = routine.type === 'schedule';
     setRoutineEditError('');
     setEditingRoutine(routine);
@@ -621,7 +655,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   const handleSaveRoutine = async () => {
     const context = homeScope.checkpoint();
-    if (isSavingRoutine || !context.homeId || !canManageLocation) return;
+    if (isSavingRoutine || routineSaveBusy.current || routineDeleteBusy.current || !context.homeId || !canManageLocation || !inCurrentHome(homeCheckpoint)) return;
     setRoutineEditError('');
     if (!routineDraftActions.length) {
       setRoutineEditError('Choose at least one device action.');
@@ -633,6 +667,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     }
     const scheduleError = validateSchedule({ type: routineDraftType, scheduleTime: routineDraftScheduleTime, scheduleOffTime: routineDraftScheduleOffTime, repeatDays: routineDraftRepeatDays });
     if (scheduleError) { setRoutineEditError(scheduleError); return; }
+    const work = Symbol('routine save'); routineSaveBusy.current = work;
     setIsSavingRoutine(true);
     const isSchedule = routineDraftType === 'schedule';
     const finalName = routineDraftName.trim() || (isSchedule ? 'Timed Schedule' : 'Custom Scene');
@@ -674,21 +709,29 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     } catch {
       if (inCurrentHome(context)) setRoutineEditError('Could not save this routine. Check your connection and try again.');
     } finally {
-      if (inCurrentHome(context)) setIsSavingRoutine(false);
+      if (routineSaveBusy.current === work) { routineSaveBusy.current = null; if (inCurrentHome(context)) setIsSavingRoutine(false); }
     }
   };
 
   const handleDeleteRoutine = async (id: string) => {
     const context = homeScope.checkpoint();
-    if (!context.homeId || !canManageLocation) return;
+    if (!context.homeId || !canManageLocation || isSavingRoutine || routineSaveBusy.current || routineDeleteBusy.current || !inCurrentHome(homeCheckpoint)) return;
+    const work = Symbol('routine deletion');
+    routineDeleteBusy.current = work; setIsDeletingRoutine(true); setRoutineEditError('');
     try {
       if (!await routineApi.deleteRoutine(id)) throw new Error('Could not delete this routine');
       if (!inCurrentHome(context)) return;
       homeScope.invalidate('routines');
       setRoutines(previous => previous.filter(item => item.id !== id));
       setIsRoutineModalOpen(false);
+      setRoutineExitReview(null);
     } catch {
       if (inCurrentHome(context)) setRoutineEditError('Could not delete this routine. Check your connection and try again.');
+    } finally {
+      if (routineDeleteBusy.current === work) {
+        routineDeleteBusy.current = null;
+        if (inCurrentHome(context)) setIsDeletingRoutine(false);
+      }
     }
   };
 
@@ -848,7 +891,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           }}
         >
           <div className="px-3 py-1.5 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-            My Locations
+            My homes
           </div>
           <div className="max-h-52 overflow-y-auto space-y-1">
             {homes.map((h) => {
@@ -878,6 +921,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
           <button
             onClick={() => {
+              notificationOpenRequest.current++;
               setIsHomeDropdownOpen(false);
               setAllowSetupHomeClose(true);
               setIsSetupHomeOpen(true);
@@ -885,7 +929,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             className="w-full flex items-center gap-2 px-3 py-2.5 rounded-2xl text-left text-xs sm:text-sm font-bold text-[#0284c7] hover:bg-sky-50 transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" strokeWidth={2.4} />
-            <span>+ Add Another Location</span>
+            <span>+ Add another home</span>
           </button>
         </div>
       )}
@@ -908,7 +952,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setIsAiAssistantOpen(true);
+            openAssistant();
             setIsPlusMenuOpen(false);
             setIsDotsMenuOpen(false);
             setIsHomeDropdownOpen(false);
@@ -1201,7 +1245,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     </header>
   );
   const renderCompactDeviceCard = (dev: any, roomLabel: string) => (
-    <HomeDeviceCard key={dev.id} device={dev} roomName={roomLabel} list={deviceView === 'list'} onOpen={() => setSelectedDeviceForControl(dev)} />
+    <HomeDeviceCard key={dev.id} device={dev} roomName={roomLabel} list={deviceView === 'list'} onOpen={() => { notificationOpenRequest.current++; setSelectedDeviceForControl(dev); }} />
   );
 
   const homeUpdated = (home: UserHome) => {
@@ -1236,12 +1280,34 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     if (currentHomeId.current) { void loadDevices(currentHomeId.current); void loadRoutines(currentHomeId.current); }
   };
 
+  const openNotificationDevice = async ({ homeId, deviceId }: { homeId: string; deviceId: string }) => {
+    if (!inCurrentHome(homeCheckpoint) || biometricLock.locked) return;
+    const targetHome = homesRef.current.find(home => home.id === homeId);
+    if (!targetHome) { setScopeNotice('This home is no longer available to your account.'); return; }
+    setShowNotifications(false); setHistoryView(undefined); setRecoveryOpen(false);
+    if (currentHomeId.current !== homeId) activateHome(targetHome);
+    const request = homeScope.checkpoint();
+    const generation = ++notificationOpenRequest.current;
+    const current = () => generation === notificationOpenRequest.current && inCurrentHome(request) && !lockState.current && currentTab.current === 'devices';
+    setActiveTab('devices'); setDeviceRoomFilter('all'); setDeviceStatusFilter('all'); setDeviceSearch('');
+    try {
+      const listed = await deviceApi.getDevicesByHome(homeId);
+      if (!current()) return;
+      const found = listed.find(device => device.home_id === homeId && (device.id === deviceId || device.device_id === deviceId));
+      if (found) setSelectedDeviceForControl(found);
+      else setScopeNotice('This device is no longer available in the selected home.');
+    } catch {
+      if (current()) setScopeNotice('Could not open the device. Check your connection and try again.');
+    }
+  };
+
   const canGoBack = Boolean(sceneRetryReview || sceneResult || helpTopic || showNotifications || historyView || recoveryOpen || isSignInOpen ||
     isHomeManagementOpen || isSettingsOpen || isSetupHomeOpen || isJoinOpen || isInviteMemberOpen || isAddDeviceOpen || isCatalogOpen ||
     isAiAssistantOpen || isRoutineModalOpen || isCreateRoomOpen || selectedDeviceForControl || isSearchOpen ||
     isHomeDropdownOpen || isPlusMenuOpen || isDotsMenuOpen || activeTab !== 'home');
   const goBack = () => {
     if (biometricLock.locked) return false;
+    notificationOpenRequest.current++;
     if (sceneRetryReview) setSceneRetryReview(false);
     else if (sceneResult) setSceneResult(null);
     else if (helpTopic) setHelpTopic(undefined);
@@ -1263,7 +1329,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       if (allowSetupHomeClose) setIsSetupHomeOpen(false);
       else return false;
     } else if (isSettingsOpen) setIsSettingsOpen(false);
-    else if (isRoutineModalOpen) setIsRoutineModalOpen(false);
+    else if (routineExitReview) { if (!routineDeleteBusy.current) resumeRoutineEditing(); }
+    else if (isRoutineModalOpen) requestCloseRoutine();
     else if (isCreateRoomOpen) setIsCreateRoomOpen(false);
     else if (selectedDeviceForControl) {
       const dismiss = document.querySelector<HTMLButtonElement>('[data-device-dismiss]');
@@ -1360,12 +1427,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   <button
                     onClick={() => {
                       setIsDotsMenuOpen(false);
-                      setIsSettingsOpen(true);
+                      openSettings();
                     }}
                     className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                   >
                     <SlidersHorizontal className="w-4 h-4 text-slate-600" strokeWidth={2.2} />
-                    <span>Location Settings</span>
+                    <span>Home settings</span>
                   </button>
 
 
@@ -1422,7 +1489,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         {isSignedIn && homesLoadFailed && (
           <div role="alert" className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white p-4 text-sm text-slate-800 shadow-sm">
             <p>Could not load your homes. Check your connection and try again.</p>
-            <button type="button" onClick={() => void loadHomes()} className="mt-2 min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white">Retry loading locations</button>
+            <button type="button" onClick={() => void loadHomes()} className="mt-2 min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white">Retry loading homes</button>
           </div>
         )}
 
@@ -1438,10 +1505,18 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           <div className="mt-4 flex justify-center gap-3"><button type="button" onClick={() => { setAllowSetupHomeClose(true); setIsSetupHomeOpen(true); }} className="min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white">Create home</button><button type="button" onClick={() => setIsJoinOpen(true)} className="min-h-11 rounded-xl bg-sky-50 px-4 font-semibold text-sky-800">Join home</button></div>
         </section>}
 
-        {activeTab === 'home' && canShowHomeData && (
+        {!isSignedIn && ['home', 'devices'].includes(activeTab) && <section className="w-full max-w-lg shrink-0 rounded-3xl border border-white bg-white/90 p-6 shadow-sm">
+          <h1 className="text-2xl font-extrabold text-slate-900">Welcome to Neuro Touch</h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-600">Sign in to see your homes and control your devices.</p>
+          <button type="button" onClick={() => setIsSignInOpen(true)} className="mt-5 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white">Sign in to control your home</button>
+          <button type="button" onClick={() => setActiveTab('explore')} className="mt-3 min-h-11 w-full font-semibold text-sky-800">Browse Explore · view only</button>
+        </section>}
+
+        {activeTab === 'home' && isSignedIn && canShowHomeData && (
           <>
             {isSignedIn && activeRoomTab === 'all' ? (
               <SmartHomeOverview rooms={rooms} devices={devices} homeName={activeHome?.name || 'Home'}
+                onAddDevice={canManageLocation ? () => handleManageAction(() => setIsAddDeviceOpen(true)) : undefined}
                 onOpenDevices={() => {
                   setDeviceRoomFilter('all');
                   setDeviceStatusFilter('all');
@@ -1449,7 +1524,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   setActiveTab('devices');
                 }}
                 onExplore={() => setIsCatalogOpen(true)}
-                onAssistant={canManageLocation ? () => setIsAiAssistantOpen(true) : undefined} />
+                onAssistant={canManageLocation ? openAssistant : undefined} />
             ) : (<>
             {/* Real-time Clock View & User Details */}
             {(!isSignedIn || rooms.length === 0) && renderRealTimeHeader()}
@@ -1478,9 +1553,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             )}
 
             </>)}
-            {isSignedIn && <div className="w-full max-w-sm shrink-0 sm:max-w-md md:max-w-2xl lg:max-w-5xl">{renderQuickControls()}</div>}
+            {isSignedIn && devices.length > 0 && <div className="w-full max-w-sm shrink-0 sm:max-w-md md:max-w-2xl lg:max-w-5xl">{renderQuickControls()}</div>}
             {/* When NO devices exist in home, show the Quick Devices onboarding card */}
-            {devices.length === 0 && isSignedIn && !canManageLocation ? <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">No devices are shared with you in this home. Ask the owner to add devices or update your access.</p> : devices.length === 0 ? (
+            {devices.length === 0 && isSignedIn && !canManageLocation ? <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">No devices are shared with you in this home. Ask the owner to add devices or update your access.</p> : devices.length === 0 ? activeRoomTab === 'all' ? null : (
               <QuickDevicesCard
                 isLoggedIn={isSignedIn}
                 onAddDevice={() => handleManageAction(() => setIsAddDeviceOpen(true))}
@@ -1550,7 +1625,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           </>
         )}
 
-        {activeTab === 'devices' && canShowHomeData && (
+        {activeTab === 'devices' && isSignedIn && canShowHomeData && (
           <>
             <DevicesToolbar rooms={rooms} room={deviceRoomFilter} onRoom={setDeviceRoomFilter}
               search={deviceSearch} onSearch={setDeviceSearch} status={deviceStatusFilter} onStatus={setDeviceStatusFilter}
@@ -1592,7 +1667,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                             <p className="text-xs text-slate-500">No devices match these filters.</p>
                             <button
                               type="button"
-                              onClick={() => { setDeviceSearch(''); setDeviceStatusFilter('all'); }}
+                              onClick={() => { setDeviceSearch(''); setDeviceStatusFilter('all'); setDeviceRoomFilter('all'); }}
                               className="mt-2 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold bg-[#0284c7] text-white hover:bg-sky-600 transition-colors cursor-pointer"
                             >
                               Clear filters
@@ -1627,7 +1702,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           </>
         )}
 
-        {activeTab === 'explore' && <ExploreScreen />}
+        {activeTab === 'explore' && <>{!isSignedIn && <p className="w-full max-w-3xl rounded-xl bg-white p-3 text-sm text-slate-600">Browse only. Sign in to create routines or control a home.</p>}<ExploreScreen onBrowseDevices={() => setIsCatalogOpen(true)} /></>}
 
         {activeTab === 'routines' && activeHome && !canManageLocation && <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">Routines are managed by the home owner.</p>}
         {activeTab === 'routines' && activeHome && canManageLocation && loadState.routines.loaded && <>
@@ -1645,12 +1720,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             rooms={rooms}
             onExplore={() => setActiveTab('explore')}
             onBrowse={() => setIsCatalogOpen(true)}
-            onAssistant={isSignedIn && canManageLocation ? () => setIsAiAssistantOpen(true) : undefined}
+            onAssistant={isSignedIn && canManageLocation ? openAssistant : undefined}
             onJoin={() => {
               setIsJoinOpen(true);
               if (!isSignedIn) setIsSignInOpen(true);
             }}
-            onSettings={() => setIsSettingsOpen(true)}
+            onSettings={openSettings}
             onHomeManagement={() => handleProtectedAction(() => { if (homesLoadFailed) { setScopeNotice('Reload your homes before opening Home Management.'); void loadHomes(false); } else setIsHomeManagementOpen(true); })}
             onHelp={() => setHelpTopic('index')}
             onNotifications={isSignedIn ? () => setShowNotifications(true) : undefined}
@@ -1696,6 +1771,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             <div key={item.id} className="relative flex items-center justify-center group flex-shrink-0">
               <button
                 onClick={() => {
+                  notificationOpenRequest.current++;
                   if (!isSignedIn && item.id === 'routines') {
                     setIsSignInOpen(true);
                   } else {
@@ -1775,12 +1851,20 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       </nav>
 
       {/* Global Syncing Loader */}
-      {isInitializing && <NeuroLoader message="Syncing Smart Workspace..." />}
+      {isInitializing && <NeuroLoader message="Syncing Smart Workspace..." onRetry={() => { void loadHomes(); }} onCancel={() => {
+        homesFetch.current++;
+        (['rooms', 'devices', 'routines'] as const).forEach(resource => {
+          homeScope.invalidate(resource);
+          updateLoadState(resource, { loading: false, error: 'Loading stopped. Retry to refresh this home’s ' + resource + '.' });
+        });
+        setIsInitializing(false); setHomesLoadFailed(true);
+      }} />}
 
       {/* 8. Full-Screen Neuro Touch Account Authentication */}
       <SignInScreen
         onHelp={setHelpTopic}
         invitationCode={inviteCode}
+        sessionEnded={!session.token && ['expired', 'invalid'].includes(session.endedReason || '')}
         isOpen={isSignInOpen}
         onClose={() => setIsSignInOpen(false)}
       />
@@ -1825,6 +1909,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {/* 10. Dedicated Setup Your Home Onboarding Screen */}
       <SetupHomeScreen
+        onCheckHomes={() => { void loadHomes(); }}
         isOpen={isSetupHomeOpen}
         allowClose={allowSetupHomeClose}
         onClose={() => setIsSetupHomeOpen(false)}
@@ -1873,6 +1958,10 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {/* 13. Add Device Screen Flow */}
       <AddDeviceScreen
+        onOpenDevice={device => {
+          if (!inCurrentHome(homeCheckpoint) || device.home_id !== currentHomeId.current) return;
+          setSelectedDeviceForControl(devices.find(current => current.id === device.id) || device);
+        }}
         refreshRevision={refreshRevision}
         isOpen={isAddDeviceOpen || isCatalogOpen}
         catalogOnly={isCatalogOpen}
@@ -1914,21 +2003,22 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {/* 14. Create Room Modal (Direct DB persistence via homeApi.createRoom) */}
       {isCreateRoomOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in select-none">
-          <div className="bg-white rounded-[32px] w-full max-w-sm max-h-[85dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-white/80 space-y-4">
+        <FormDialog labelledBy="create-room-title" onClose={() => { if (!isCreatingRoom) setIsCreateRoomOpen(false); }}>
+          <div className="mx-auto bg-white rounded-[32px] w-full max-w-sm max-h-[85dvh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-white/80 space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-2xl bg-sky-50 text-[#0284c7] flex items-center justify-center border border-sky-100">
                   <FolderPlus className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900">Create New Room</h3>
+                  <h3 id="create-room-title" className="text-base font-extrabold text-slate-900">Create room</h3>
                   <p className="text-[11px] text-slate-400">Add a space to {activeHome?.name || 'your home'}</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCreateRoomOpen(false)}
+                aria-label="Close create room"
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -1937,10 +2027,11 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
             <div>
               {createRoomError && <p role="alert" className="mb-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{createRoomError}</p>}
-              <label className="text-xs font-bold text-slate-700 block mb-1.5">
+              <label htmlFor="new-room-name" className="text-xs font-bold text-slate-700 block mb-1.5">
                 Room Name
               </label>
               <input
+                id="new-room-name"
                 type="text"
                 value={newRoomName}
                 onChange={(e) => setNewRoomName(e.target.value)}
@@ -1989,13 +2080,13 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               </button>
             </div>
           </div>
-        </div>
+        </FormDialog>
       )}
 
       {/* 15. Create / Edit Routine Modal (Scene & Time Schedule Automations) */}
-      {isRoutineModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in select-none">
-          <div role="dialog" aria-modal="true" aria-labelledby="routine-editor-title" className="bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 max-h-[92vh] flex flex-col justify-between overflow-hidden">
+      {isRoutineModalOpen && canManageLocation && (
+        <FormDialog labelledBy="routine-editor-title" onClose={requestCloseRoutine}>
+          <div className="bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 max-h-[92dvh] flex flex-col justify-between overflow-hidden">
             {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -2011,8 +2102,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               </div>
               <button
                 type="button"
-                onClick={() => setIsRoutineModalOpen(false)}
+                onClick={requestCloseRoutine}
                 aria-label="Close routine editor"
+                disabled={isSavingRoutine || isDeletingRoutine}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -2020,13 +2112,14 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             </div>
 
             {/* Scrollable Form Body */}
-            <div className="overflow-y-auto space-y-4 py-3 pr-1 flex-1">
+            <fieldset disabled={isSavingRoutine || isDeletingRoutine} className="min-h-0 overflow-y-auto space-y-4 border-0 p-0 py-3 pr-1 flex-1" onChangeCapture={() => setRoutineDraftTouched(true)} onClickCapture={event => { if ((event.target as HTMLElement).closest('button')) setRoutineDraftTouched(true); }}>
               {/* Routine Name */}
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
+                <label htmlFor="routine-name" className="text-xs font-bold text-slate-700 block mb-1">
                   Routine Name
                 </label>
                 <input
+                  id="routine-name"
                   type="text"
                   value={routineDraftName}
                   onChange={(e) => setRoutineDraftName(e.target.value)}
@@ -2216,7 +2309,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   return (
                     <div className="space-y-3">
                       {targetDevices.map(dev => {
-                        const endpoints = (dev.endpoints ?? []).filter((endpoint: { endpoint_type: string }) => endpoint.endpoint_type === 'RELAY') as { endpoint_index: number; name: string }[];
+                        const endpoints = getControllableRelayChannels(dev.model_code, dev.endpoints);
                         if (!endpoints.length) return null;
                         return (
                           <div key={dev.id} className="bg-slate-50 rounded-2xl p-3 border border-slate-200/80 space-y-2">
@@ -2225,46 +2318,19 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                               <span className="text-[10px] font-mono text-slate-400">{dev.model_code || 'TP8'}</span>
                             </div>
 
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                               {endpoints.map(endpoint => {
-                                const ch = ['EMS1', 'EMS3'].includes(dev.model_code) ? 1 : endpoint.endpoint_index;
-                                const swName = endpoint.name || `Switch ${ch}`;
+                                const ch = endpoint.channel;
+                                const swName = dev.endpoints?.find((registered: { endpoint_index: number }) => registered.endpoint_index === endpoint.endpointIndex)?.name || `Switch ${ch}`;
                                 const existingAction = routineDraftActions.find(
-                                  a => a.deviceId === dev.id && a.channel === ch
+                                  action => matchesRoutineDraftAction(action, dev, ch)
                                 );
-                                const currentState = existingAction ? (existingAction.targetState ? 'ON' : 'OFF') : 'SKIP';
-
-                                return (
-                                  <div key={ch} className="bg-white rounded-xl p-1.5 border border-slate-200/90 flex items-center justify-between">
-                                    <span className="text-[11px] font-semibold text-slate-700 truncate pr-1">{swName}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (currentState === 'SKIP') {
-                                          setRoutineDraftActions(prev => [
-                                            ...prev,
-                                            { deviceId: dev.id, deviceName: dev.custom_name, channel: ch, switchName: swName, targetState: true }
-                                          ]);
-                                        } else if (currentState === 'ON') {
-                                          setRoutineDraftActions(prev => prev.map(a =>
-                                            a.deviceId === dev.id && a.channel === ch ? { ...a, targetState: false } : a
-                                          ));
-                                        } else {
-                                          setRoutineDraftActions(prev => prev.filter(a => !(a.deviceId === dev.id && a.channel === ch)));
-                                        }
-                                      }}
-                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-all ${
-                                        currentState === 'ON'
-                                          ? 'bg-emerald-500 text-white'
-                                          : currentState === 'OFF'
-                                          ? 'bg-rose-500 text-white'
-                                          : 'bg-slate-100 text-slate-400 hover:text-slate-600'
-                                      }`}
-                                    >
-                                      {currentState}
-                                    </button>
-                                  </div>
-                                );
+                                return <RoutineActionPicker key={ch} deviceName={dev.custom_name} switchName={swName}
+                                  value={existingAction ? existingAction.targetState ? 'on' : 'off' : 'skip'} disabled={isSavingRoutine}
+                                  onChange={value => {
+                                    if (isSavingRoutine || !canManageLocation || !inCurrentHome(homeCheckpoint)) return;
+                                    setRoutineDraftActions(previous => updateRoutineDraftAction(previous, dev, ch, swName, value));
+                                  }} />;
                               })}
                             </div>
                           </div>
@@ -2274,15 +2340,17 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   );
                 })()}
               </div>
-            </div>
+            </fieldset>
 
             {/* Footer Actions */}
+            <p aria-live="polite" className="shrink-0 pt-3 text-xs font-semibold text-slate-700">Selected actions: {routineDraftActions.filter(action => action.targetState).length} ON, {routineDraftActions.filter(action => !action.targetState).length} OFF. Saving does not run these actions.</p>
             {routineEditError && <p role="alert" className="px-4 py-2 text-sm text-rose-800">{routineEditError}</p>}
             <div className="flex items-center gap-2.5 pt-3 border-t border-slate-100 flex-shrink-0">
               {editingRoutine && (
                 <button
                   type="button"
-                  onClick={() => handleDeleteRoutine(editingRoutine.id)}
+                  onClick={() => { setRoutineEditError(''); setRoutineExitReview('delete'); }}
+                  disabled={isSavingRoutine || isDeletingRoutine}
                   className="p-2.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors cursor-pointer"
                   title="Delete Routine"
                 >
@@ -2291,7 +2359,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               )}
               <button
                 type="button"
-                onClick={() => setIsRoutineModalOpen(false)}
+                onClick={requestCloseRoutine}
+                disabled={isSavingRoutine || isDeletingRoutine}
                 className="flex-1 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
               >
                 Cancel
@@ -2299,7 +2368,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 type="button"
                 onClick={handleSaveRoutine}
-                disabled={isSavingRoutine}
+                disabled={isSavingRoutine || isDeletingRoutine}
                 className="flex-1 py-2.5 rounded-full bg-[#0284c7] hover:bg-sky-600 text-white text-xs font-bold shadow-md transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
@@ -2307,13 +2376,26 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               </button>
             </div>
           </div>
-        </div>
+        </FormDialog>
       )}
+
+      {isRoutineModalOpen && canManageLocation && routineExitReview && <Modal title={routineExitReview === 'delete' ? 'Delete routine?' : 'Discard unsaved changes?'} onClose={() => { if (!routineDeleteBusy.current) resumeRoutineEditing(); }}>
+        <p className="text-sm leading-relaxed">{routineExitReview === 'delete' ? `Delete “${editingRoutine?.name || 'this routine'}” and its saved actions? This will stop future scheduled requests. Devices stay registered, and their current states will not change.` : 'Your changes have not been saved. Keep editing to retain them.'}</p>
+        {routineEditError && <p role="alert" className="mt-3 text-sm text-rose-800">{routineEditError}</p>}
+        <div className="mt-4 flex flex-wrap gap-3">
+          <button type="button" disabled={isDeletingRoutine} onClick={resumeRoutineEditing} className="min-h-11 rounded-xl bg-slate-100 px-4 font-semibold">Keep editing</button>
+          <button type="button" disabled={isDeletingRoutine} onClick={() => {
+            if (routineExitReview === 'delete' && editingRoutine) void handleDeleteRoutine(editingRoutine.id);
+            else { setRoutineExitReview(null); setIsRoutineModalOpen(false); }
+          }} className="min-h-11 rounded-xl bg-rose-700 px-4 font-semibold text-white disabled:opacity-50">{isDeletingRoutine ? 'Deleting…' : routineExitReview === 'delete' ? 'Delete routine' : 'Discard changes'}</button>
+        </div>
+      </Modal>}
 
       {/* 16. Dedicated Full Screen Layout for Hardware Device Control ("New Screen") */}
       {selectedDeviceForControl && (() => {
         const devRoom = rooms.find(r => r.id === selectedDeviceForControl.room_id);
         const roomLabel = devRoom ? devRoom.name : 'Unassigned';
+        const deviceOnline = isDeviceOnline(selectedDeviceForControl);
 
         return (
           <div
@@ -2344,17 +2426,17 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               {/* Right Side: Online Status Badge */}
               <div className="flex items-center flex-shrink-0 pl-1">
                 <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 shadow-xs whitespace-nowrap ${
-                  selectedDeviceForControl.is_online !== false
+                  deviceOnline
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     : 'bg-rose-50 text-rose-700 border-rose-200'
                 }`}>
                   <span className={`w-1.5 h-1.5 rounded-full ${
-                    selectedDeviceForControl.is_online !== false
+                    deviceOnline
                       ? 'bg-emerald-500 animate-pulse'
                       : 'bg-rose-400'
                   }`} />
-                  <span>{selectedDeviceForControl.is_online !== false ? 'Online' : 'Offline'}</span>
-                  {selectedDeviceForControl.is_online !== false && typeof selectedDeviceForControl.rssi === 'number' && (
+                  <span>{deviceOnline ? 'Online' : 'Offline'}</span>
+                  {deviceOnline && Number.isFinite(selectedDeviceForControl.rssi) && (
                     <span className="text-[10px] text-emerald-600/90 font-mono">({selectedDeviceForControl.rssi} dBm)</span>
                   )}
                 </span>
@@ -2371,7 +2453,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               </div>
 
               {/* Total Scenes & Schedulers Count (Accurately distinguishes Scenes and Schedulers) */}
-              {(() => {
+              {canManageLocation && (() => {
                 const devRoomId = selectedDeviceForControl.room_id;
                 const devId = selectedDeviceForControl.device_id || selectedDeviceForControl.id;
 
@@ -2428,8 +2510,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               {/* Dynamic Switch Controls (Without nested white background card) */}
               <div className="w-full">
                 <p className="mb-2 text-sm text-slate-700">
-                  {selectedDeviceForControl.last_seen_at ? 'Last seen ' + new Date(selectedDeviceForControl.last_seen_at).toLocaleString() : 'No connection reported yet'}
+                  {Number.isFinite(Date.parse(selectedDeviceForControl.last_seen_at)) ? 'Last seen ' + formatIstDateTime(selectedDeviceForControl.last_seen_at, false) : 'No connection reported yet'}
                 </p>
+                <details className="mb-3 rounded-xl border border-sky-100 bg-white/70 p-3 text-sm">
+                  <summary className="min-h-11 cursor-pointer font-semibold">Device diagnostics</summary>
+                  <dl className="space-y-2 break-all text-xs text-slate-600"><div><dt className="font-semibold">Hardware ID</dt><dd>{selectedDeviceForControl.device_id || 'Unavailable'}</dd></div><div><dt className="font-semibold">Model</dt><dd>{selectedDeviceForControl.model_code || 'Unavailable'}</dd></div><div><dt className="font-semibold">Firmware</dt><dd>{selectedDeviceForControl.firmware_version || 'Unavailable'}</dd></div></dl>
+                </details>
                 {!isDeviceOnline(selectedDeviceForControl) && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Device offline. Readings shown are the last reported values; controls are unavailable until it reconnects.</p>}
                 <div className="mb-3 flex flex-wrap gap-2">
                   <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('device')}>Device activity</button>
@@ -2500,8 +2586,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           setSceneRetryReview(false); void handleRunRoutine(sceneRetry);
         }} />}
 
-      {helpTopic && <HelpCenter topic={helpTopic} onSelect={setHelpTopic} onClose={() => setHelpTopic(undefined)} />}
-      {showNotifications && isSignedIn && <NotificationCenter notifications={notifications} onClose={() => setShowNotifications(false)} />}
+      {helpTopic && <HelpCenter topic={helpTopic} onSelect={setHelpTopic} onClose={() => setHelpTopic(undefined)} diagnostics={{appVersion: import.meta.env.VITE_BUILD_REVISION, topic: helpTopic, errorCode: homesLoadFailed ? 'HOME_LOAD_UNAVAILABLE' : loadState.devices.error ? 'DEVICE_LOAD_UNAVAILABLE' : undefined}} />}
+      {showNotifications && isSignedIn && <NotificationCenter notifications={notifications} onClose={() => setShowNotifications(false)} onOpenDevice={target => { void openNotificationDevice(target); }} onOpenSettings={() => { setShowNotifications(false); openSettings(); }} />}
 
       {historyView === 'routines' && activeHome && canManageLocation &&
         <HistoryPanel refreshRevision={refreshRevision} key={activeHome.id} kind="routines" id={activeHome.id} canManage onClose={() => setHistoryView(undefined)} />}
