@@ -9,6 +9,7 @@ import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.servic
 import { ProvisioningError, provisioningFailure, validateProvisioningInput } from './provisioning.policy.js';
 import { getDeviceModel, getRelayControl, getControllableRelayChannels, registeredEndpointProfile } from '../../config/device-models.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
+import type { PoolClient } from 'pg';
 
 export class SwitchDisplayConfigError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -546,7 +547,9 @@ class DeviceService {
     channel: number,
     action: 'on' | 'off' | 'toggle',
     runId?: string,
-    actorId?: string
+    actorId?: string,
+    beforePublish?: () => void,
+    queryable: Pick<PoolClient, 'query'> = db
   ): Promise<{
     deviceId: string;
     deviceRecordId: string;
@@ -561,7 +564,7 @@ class DeviceService {
       throw new SwitchCommandError('INVALID_ACTION', 'not_sent', 'Invalid switch command');
     }
     // 1. Resolve the control channel from the registered device capabilities.
-    const devRes = await db.query(
+    const devRes = await queryable.query(
       `SELECT d.id,d.device_id,d.model_code,d.switches,d.is_online,d.last_seen_at,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('endpoint_index',e.endpoint_index,'endpoint_type',e.endpoint_type)) FROM device_endpoints e WHERE e.device_id=d.device_id),'[]'::jsonb) AS endpoints
        FROM devices d WHERE (d.id::text=$1 OR d.device_id=$1) LIMIT 1`,
@@ -590,23 +593,28 @@ class DeviceService {
     else targetState = !currentVal;
 
     // 2. Publish to EMQX MQTT using official hardware specification
-    const { rows } = await db.query(
+    const { rows } = await queryable.query(
       'INSERT INTO device_activity (device_id, run_id, channel, target) VALUES ($1, $2, $3, $4) RETURNING id',
       [device.id, runId ?? null, channel, targetState]
     ).catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE', 'not_sent', 'The command could not be prepared. Please try again.'); });
     try {
       if (!isOnline) throw new Error('Device offline');
-      if (actorId && !await findOwnedDevice(actorId,device.id,true,true)) throw new SwitchCommandError('DEVICE_UNAVAILABLE','not_sent','Device control access is no longer available.');
+      if (actorId) {
+        const allowed = await findOwnedDevice(actorId,device.id,true,true,queryable)
+          .catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE','not_sent','Device access could not be checked before publication.'); });
+        if (!allowed) throw new SwitchCommandError('DEVICE_UNAVAILABLE','not_sent','Device control access is no longer available.');
+      }
+      beforePublish?.();
       await emqxService.sendSwitchCommand(deviceId, channel, targetState);
     } catch (error) {
       const delivery = error instanceof SwitchCommandError ? error.delivery : !isOnline ? 'not_sent' : error instanceof SwitchPublishError ? error.delivery : 'unconfirmed';
       const code = error instanceof SwitchCommandError ? error.code : !isOnline ? 'DEVICE_OFFLINE' : delivery === 'not_sent' ? 'BROKER_UNAVAILABLE' : 'COMMAND_UNCONFIRMED';
       const reason = error instanceof SwitchCommandError ? error.message : !isOnline ? 'Device offline' : delivery === 'not_sent' ? 'The broker is unavailable. No command was sent.' : 'The broker did not confirm the command. It may still reach the device.';
-      try { await db.query('UPDATE device_activity SET status=$3,failure=$2 WHERE id=$1', [rows[0].id, reason, delivery === 'unconfirmed' ? 'unconfirmed' : 'failed']); } catch { /* preserve delivery uncertainty even if audit storage fails */ }
+      try { await queryable.query('UPDATE device_activity SET status=$3,failure=$2 WHERE id=$1', [rows[0].id, reason, delivery === 'unconfirmed' ? 'unconfirmed' : 'failed']); } catch { /* preserve delivery uncertainty even if audit storage fails */ }
       throw new SwitchCommandError(code, delivery, reason);
     }
     let historySaved = true;
-    try { await db.query("UPDATE device_activity SET status = 'sent' WHERE id = $1", [rows[0].id]); } catch { historySaved = false; }
+    try { await queryable.query("UPDATE device_activity SET status = 'sent' WHERE id = $1", [rows[0].id]); } catch { historySaved = false; }
 
     // Confirmed state comes from firmware telemetry. This response describes the requested command.
     const updatedSwitches = { ...currentSwitches };

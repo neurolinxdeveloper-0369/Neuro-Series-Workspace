@@ -5,9 +5,9 @@ import { ArrowLeft, X, Loader2, AlertCircle, Mail, RotateCw, CheckCircle2 } from
 import { getAssetUrl } from '../utils/assets';
 import { authStorage, authApi, type UserProfile } from '../services/auth';
 import { NeuroLoader } from './NeuroLoader';
-import { ApiError } from '../services/api';
 import { useGoogleSignIn } from '../hooks/useGoogleSignIn';
 import { cooldownSeconds, editOtp, emptyOtp, normalizeSignInIdentifier, signInIdentityKey, type SignInMethod } from '../utils/otpInput';
+import { signInFailure } from '../utils/signInFailure';
 
 // Brand-accurate WhatsApp SVG Icon
 const WhatsAppIcon = ({ className = "w-5 h-5" }: { className?: string }) => (
@@ -133,9 +133,9 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
     update(values => ({ ...values, [key]: Math.max(values[key] || 0, deadline) })); setNow(Date.now());
   };
   const requestFailed = (failure: unknown, key: string, verify = false) => {
-    if (failure instanceof ApiError && failure.status === 429) setCooldown(key, boundedSeconds(failure.retryAfterSeconds, 60), verify);
-    setErrorMessage(failure instanceof Error ? failure.message : 'The request failed. Check your connection and try again.');
-    setOtpInvalid(verify && failure instanceof ApiError && [400, 401].includes(failure.status));
+    const guidance = signInFailure(failure, authMethod, verify);
+    if (guidance.retryAfterSeconds) setCooldown(key, guidance.retryAfterSeconds, verify);
+    setErrorMessage(guidance.message); setOtpInvalid(guidance.invalidCode);
   };
   const remember = (method: SignInMethod, value: string, selected: boolean) => {
     if (!saveRememberedIdentifier(method, value, selected) && selected) { setRememberId(false); setErrorMessage('This browser cannot remember your ID. You can still sign in.'); }
@@ -164,7 +164,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
     try {
       const result = target.method === 'email' ? await authApi.sendEmailOtp(target.identifier) : await authApi.sendWhatsAppOtp(target.identifier);
       if (!isCurrent(requestId)) return;
-      if (!result.success) { setErrorMessage(result.message || 'Could not send the verification code.'); return; }
+      if (!result.success) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
       setChallenge({ ...target, expiresAt: Date.now() + boundedSeconds(result.expiresInSeconds, target.method === 'email' ? 600 : 300) * 1000 });
       setCooldown(target.key, boundedSeconds(result.resendAfterSeconds, 60)); clearOtp(); setStep('otp'); setFocusTick(value => value + 1);
       setSuccessMessage(`A 6-digit verification code was sent ${target.method === 'email' ? 'to' : 'via WhatsApp to'} ${target.identifier}.`);
@@ -203,7 +203,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
         : await authApi.verifyWhatsAppOtp(target.identifier, code, undefined, { persistSession: false });
       if (!isCurrent(requestId)) return;
       if (result.success && result.user && result.token) { authStorage.setSession(result.token, result.user); completeSignIn(result.user); }
-      else { setErrorMessage(result.error || 'Invalid or expired verification code.'); setOtpInvalid(true); }
+      else { requestFailed({ status: 400 }, target.key, true); }
     } catch (failure) { if (isCurrent(requestId)) requestFailed(failure, target.key, true); }
     finally { finish(requestId); }
   }
@@ -215,7 +215,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
     try {
       const result = target.method === 'email' ? await authApi.sendEmailOtp(target.identifier) : await authApi.sendWhatsAppOtp(target.identifier);
       if (!isCurrent(requestId)) return;
-      if (!result.success) { setErrorMessage(result.message || 'Could not resend the verification code.'); return; }
+      if (!result.success) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
       setChallenge({ ...target, expiresAt: Date.now() + boundedSeconds(result.expiresInSeconds, target.method === 'email' ? 600 : 300) * 1000 });
       setCooldown(target.key, boundedSeconds(result.resendAfterSeconds, 60)); clearOtp(); setFocusTick(value => value + 1);
       setSuccessMessage(`A new code was sent ${target.method === 'email' ? 'to' : 'via WhatsApp to'} ${target.identifier}. Use the newest code.`);

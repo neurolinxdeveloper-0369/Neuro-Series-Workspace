@@ -232,3 +232,16 @@ test('legacy failed results remain unconfirmed and a missing final history resul
   const pending = fixture('HistoryPanel', { run: { results: null, commands: [{ id: '1', device: 'Panel', channel: 1, target: false, outcome: 'sent' }] } }, 'RoutineRunDetails');
   assert.match(pending.text(), /Broker accepted — awaiting telemetry/); assert.match(pending.text(), /Run outcome has not been recorded yet/);
 });
+
+test('missed schedules, uncertain earlier claims and coverage gaps stay separate from physical action outcomes', () => {
+  for (const [event_code, expected] of [['SCHEDULE_WINDOW_MISSED',/event was skipped/],['SCHEDULE_RESULT_UNCONFIRMED',/Some commands may have arrived/],['SCHEDULE_COVERAGE_GAP',/Earlier events or schedule revisions cannot be reconstructed/]]) {
+    const f=fixture('HistoryPanel',{run:{event_code,event_detail:{from:'2026-11-20T01:30:00Z',to:'2026-11-20T01:31:00Z',actionCount:3},results:event_code==='SCHEDULE_RESULT_UNCONFIRMED'?null:[],commands:[]}},'RoutineRunDetails');
+    assert.match(f.text(),expected);assert.doesNotMatch(f.text(),/Broker accepted command|Matching state reported/);
+    if(event_code==='SCHEDULE_WINDOW_MISSED')assert.match(f.text(),/3 configured switch command\(s\) skipped/);
+  }
+});
+
+test('later matching telemetry does not rewrite an uncertain delivery result or imply a current physical state',()=>{
+  const f=fixture('HistoryPanel',{run:{results:[action(0,'unconfirmed')],commands:[{id:'1',hardwareId:'panel-0',channel:1,target:true,outcome:'observed',observed_at:'2026-11-20T01:30:10Z'}]}},'RoutineRunDetails');
+  assert.match(f.text(),/Command delivery unconfirmed/);assert.match(f.text(),/Matching state reported/);assert.match(f.text(),/Reported/);assert.doesNotMatch(f.text(),/physically on|now on|currently on/i);
+});

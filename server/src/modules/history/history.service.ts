@@ -13,6 +13,8 @@ export async function initializeHistory() {
       results JSONB
     );
     CREATE INDEX IF NOT EXISTS routine_history_home ON routine_history(home_id, created_at DESC);
+    ALTER TABLE routine_history ADD COLUMN IF NOT EXISTS event_code TEXT;
+    ALTER TABLE routine_history ADD COLUMN IF NOT EXISTS event_detail JSONB;
     CREATE TABLE IF NOT EXISTS device_activity (
       id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
       device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -64,23 +66,37 @@ export async function initializeHistory() {
     ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS first_report_at TIMESTAMPTZ;
     ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS last_report_at TIMESTAMPTZ;
     ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS timestamped_samples INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS unallocated_kwh NUMERIC NOT NULL DEFAULT 0;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS gaps INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS allocated_samples INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS quality_flags JSONB NOT NULL DEFAULT '["legacy_unverified"]'::jsonb;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_measured_at TIMESTAMPTZ;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_quality TEXT;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_counter_at TIMESTAMPTZ;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_counter_time_verified BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_counter_discontinuous BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_chronology_at TIMESTAMPTZ;
+    CREATE TABLE IF NOT EXISTS energy_readings (
+      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      device_id UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      event_key TEXT NOT NULL,
+      measured_at TIMESTAMPTZ,
+      received_at TIMESTAMPTZ NOT NULL,
+      counter_kwh NUMERIC(12,4) NOT NULL,
+      interval_start_at TIMESTAMPTZ,
+      interval_end_at TIMESTAMPTZ NOT NULL,
+      delta_kwh NUMERIC(12,4) NOT NULL,
+      allocated_kwh NUMERIC(12,4) NOT NULL,
+      unallocated_kwh NUMERIC(12,4) NOT NULL,
+      quality TEXT NOT NULL,
+      UNIQUE(device_id,event_key)
+    );
+    CREATE INDEX IF NOT EXISTS energy_readings_device_time ON energy_readings(device_id,interval_end_at DESC,id DESC);
     CREATE OR REPLACE FUNCTION record_energy_reading() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-    DECLARE delta NUMERIC;
     BEGIN
       IF NEW.model_code NOT IN ('EM1','EMS1','EM3','EMS3') THEN RETURN NEW; END IF;
-      IF NEW.energy_reported_at IS NOT NULL AND (NEW.energy_reported_at IS DISTINCT FROM OLD.energy_reported_at
-        OR NEW.energy_kwh IS DISTINCT FROM OLD.energy_kwh OR NEW.energy_counter_baseline IS DISTINCT FROM OLD.energy_counter_baseline) THEN
-        delta := CASE WHEN COALESCE(OLD.energy_counter_baseline, OLD.energy_kwh) IS NOT NULL
-          THEN GREATEST(NEW.energy_counter_baseline - COALESCE(OLD.energy_counter_baseline, OLD.energy_kwh), 0) ELSE 0 END;
-        INSERT INTO energy_usage (device_id,day,kwh,samples,first_report_at,last_report_at,timestamped_samples)
-          VALUES (NEW.id, (NEW.energy_reported_at AT TIME ZONE 'Asia/Kolkata')::date, delta, 1,
-            NEW.energy_reported_at,NEW.energy_reported_at,CASE WHEN NEW.energy_time_verified THEN 1 ELSE 0 END)
-          ON CONFLICT(device_id, day) DO UPDATE SET kwh = energy_usage.kwh + EXCLUDED.kwh,
-            samples = energy_usage.samples + 1,
-            first_report_at=LEAST(energy_usage.first_report_at,EXCLUDED.first_report_at),
-            last_report_at=GREATEST(energy_usage.last_report_at,EXCLUDED.last_report_at),
-            timestamped_samples=energy_usage.timestamped_samples+EXCLUDED.timestamped_samples;
-      END IF;
+      -- Energy aggregation is written with the deduplicated measured-time ledger,
+      -- not inferred from an arbitrary update of the latest snapshot columns.
       IF NEW.power IS NOT NULL AND NEW.power IS DISTINCT FROM OLD.power THEN
         UPDATE energy_thresholds SET above = NEW.power >= watts
           WHERE device_id = NEW.id AND above IS DISTINCT FROM (NEW.power >= watts);

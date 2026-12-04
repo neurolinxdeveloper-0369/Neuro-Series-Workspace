@@ -1,14 +1,20 @@
 import http from 'node:http';
 import https from 'node:https';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { buildRevision, deploymentRevisionStatus } from '../server/src/config/build-info.ts';
 
 export function deploymentWebhookUrl(raw, revision) {
   const release = buildRevision(revision);
   if (release === 'development') throw new Error('A full release revision is required.');
-  const url = new URL(raw);
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Use an HTTPS stack webhook without credentials or a fragment.');
+  if (typeof raw !== 'string' || !raw.trim()) throw new Error('Set the managed PORTAINER_WEBHOOK_URL secret before deployment.');
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('Set a valid managed deployment webhook.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.hostname.endsWith('.')) throw new Error('Use an HTTPS stack webhook without credentials or a fragment.');
+  if (!/^\/api\/stacks\/webhooks\/[A-Za-z0-9-]+$/.test(url.pathname)) throw new Error('Use a dedicated stack deployment webhook.');
+  // The former repository fallback is retired. Retain only a non-reversible
+  // fingerprint so copying it into the managed secret cannot reactivate it.
+  if (createHash('sha256').update(url.pathname.toLowerCase()).digest('hex') === '6093c34e7b2a2c239666d7ac232eac7ccdfc1381cead552c87751a99eaaa768c') throw new Error('Rotate the exposed deployment webhook before deployment.');
   // Portainer's generic tag parameter affects every image, including DB/EMQX.
   url.searchParams.delete('tag');
   url.searchParams.set('NEURO_IMAGE_TAG', release);

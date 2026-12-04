@@ -132,6 +132,21 @@ test('meter reset is explicit, synchronous and never zeros readings on a broker 
   pending.resolve(receipt()); await settle(); f.render(); assert.match(f.text(), /12\.5000/); assert.match(f.text(), /Waiting for the next meter reading/);
 });
 
+test('meter metrics distinguish missing or malformed values from real numeric zero on initial and refreshed snapshots', () => {
+  for (const invalid of [undefined,null,'','  ',false,true,[],[0],{},Infinity,'Infinity','0x00']) {
+    const record=device('EM1',{power:invalid,energy_kwh:invalid,energy_wh:invalid});
+    const f=fixture('EnergyMeterLayout',{modelCode:'EM1',device:record});
+    assert.doesNotMatch(f.text(),/(?<![\d.])0\.(?:0000|00)(?!\d)/,'invalid initial value '+String(invalid));
+    f.props.device={...record,power:12.5,energy_kwh:12.5,energy_wh:12500};f.render();assert.match(f.text(),/12\.5000/);
+    f.props.device={...record,power:invalid ?? null,energy_kwh:invalid ?? null,energy_wh:invalid ?? null};f.render();
+    assert.doesNotMatch(f.text(),/(?<![\d.])0\.(?:0000|00)(?!\d)|12\.5000/,'invalid refreshed value '+String(invalid));f.unmount();
+  }
+  for(const value of [0,'0',' 0.00 ']) {
+    const f=fixture('EnergyMeterLayout',{modelCode:'EM1',device:device('EM1',{power:value,energy_kwh:value,energy_wh:value})});
+    assert.match(f.text(),/0\.0000/);assert.match(f.text(),/0\.00/);f.unmount();
+  }
+});
+
 test('touch panel dispatches independent registered channels immediately and rejects unsupported/read-only targets', async () => {
   const pending = deferred(); const base = { switchCount: 4, modelCode: 'TP4', deviceId: 'fixture-TP4', initialSwitches: { '1': false, '2': false }, switchReportedAt: { '1': iso(-1000), '2': iso(-1000) }, lastSeenAt: iso(), allowedChannels: [1,2], isOnline: true, canControl: true };
   const f = fixture('TouchPanelLayout', base, { controlSwitch: () => pending.promise }); const old = button(f, 'Request Switch 1 on'); old.props.onClick(); button(f, 'Request Switch 2 on').props.onClick(); button(f, 'Request Switch 3 on').props.onClick(); assert.equal(f.calls.length, 2); assert.deepEqual(f.calls.map(call => call.args[1]), [1,2]);

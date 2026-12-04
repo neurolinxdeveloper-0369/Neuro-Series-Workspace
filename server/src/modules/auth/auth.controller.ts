@@ -25,7 +25,8 @@ authRouter.post('/logout', async (req,res) => {
 const failure = (res: Response, error: unknown) => {
   const issue: AuthError = authUnavailable(error);
   if (issue.retryAfterSeconds) res.setHeader('Retry-After', String(issue.retryAfterSeconds));
-  return res.status(issue.status).json({success:false,error:issue.message,...(issue.retryAfterSeconds ? {retryAfterSeconds:issue.retryAfterSeconds} : {})});
+  const code = issue.code || (issue.status === 429 ? 'AUTH_RATE_LIMITED' : issue.status >= 500 ? 'AUTH_UNAVAILABLE' : issue.status === 409 ? 'GOOGLE_EMAIL_VERIFICATION_REQUIRED' : 'AUTH_INVALID_INPUT');
+  return res.status(issue.status).json({success:false,error:issue.message,code,...(issue.retryAfterSeconds ? {retryAfterSeconds:issue.retryAfterSeconds} : {})});
 };
 
 authRouter.post('/google', async (req, res) => {

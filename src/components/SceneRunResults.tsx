@@ -17,7 +17,8 @@ const reasons: Record<string, string> = {
 };
 
 function deliveryOf(action: SceneActionResult): SceneActionResult['delivery'] {
-  if (action.delivery === 'broker_accepted' && action.sent === true) return 'broker_accepted';
+  if (action.hardwareConfirmed !== false) return 'unconfirmed';
+  if (action.delivery === 'broker_accepted' && action.sent === true && action.hardwareConfirmed === false) return 'broker_accepted';
   return action.delivery === 'not_sent' && action.sent === false ? 'not_sent' : 'unconfirmed';
 }
 
@@ -52,7 +53,7 @@ export function SceneRunResults({ sceneName, result, onClose, onHistory }: {
           const accepted = delivery === 'broker_accepted';
           const unknown = delivery === 'unconfirmed';
           const Icon = accepted ? CheckCircle2 : unknown ? CircleHelp : XCircle;
-          const reason = action.code && reasons[action.code] || (accepted ? '' : unknown ? reasons.COMMAND_UNCONFIRMED : 'This command was not sent. Check the device and its connection.');
+          const reason = action.code && Object.hasOwn(reasons,action.code) ? reasons[action.code] : (accepted ? '' : unknown ? reasons.COMMAND_UNCONFIRMED : 'This command was not sent. Check the device and its connection.');
           return <li className={`scene-action-result ${accepted ? 'is-accepted' : unknown ? 'is-unconfirmed' : 'is-not-sent'}`} key={`${action.index}:${action.deviceId}:${action.channel}`}>
             <div className="scene-action-topline"><h4>{action.device || 'Device'}</h4><span className={`scene-action-target ${action.target === 'on' ? 'is-on' : ''}`}>{action.target === 'on' ? 'ON' : 'OFF'}</span></div>
             <p className="scene-action-switch">{action.switchName || `Switch ${action.channel}`}<span> · Channel {action.channel}</span></p>

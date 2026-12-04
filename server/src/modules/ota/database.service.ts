@@ -141,6 +141,7 @@ async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string,
     (SELECT count(*)::int FROM auth_identities WHERE user_id=$4::uuid) AS identities`, [arrays(devices, 'device_id'), deviceIds, homeIds, userId])).rows[0];
   const label = String(record.full_name || record.name || record.custom_name || record.id);
   const warnings = ['This permanently removes database records. It does not factory-reset or stop physical hardware, revoke shared MQTT credentials, or disconnect it from Wi-Fi/MQTT. Commands already sent to hardware cannot be recalled.'];
+  if (devices.length) warnings.push('Raw energy measurements for deleted devices are also removed, including unallocated and unverified intervals.');
   if (kind === 'users') warnings.push('All homes owned by this user are removed, including their rooms, devices, routines and sharing access. Homes owned by other people are kept; this user loses membership in them.', 'The user can create a new, empty account by signing in again. This is account deletion, not a sign-in ban.');
   if (kind === 'rooms') warnings.push('Devices in this room remain registered but become unassigned. Room-scoped routines are disabled and their room assignment is cleared.');
   if (disabledRoutines.length) warnings.push('Surviving routines that refer to deleted records will be disabled for review; deleted-device actions are removed.');

@@ -63,6 +63,7 @@ export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canM
       <label className="routines-room-filter"><Filter size={17} /><select value={roomFilter} aria-label="Filter routines by room" onChange={event => onRoomFilter(event.target.value)}><option value="all">All rooms</option>{rooms.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label>
     </header>
     <div role="group" aria-label="Routine filters" className="routines-filter-chips">{tabs.map(({ value, label, count, Icon }) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{Icon && <Icon size={13} />}{label} ({count})</button>)}</div>
+    <p className="mb-3 text-xs leading-relaxed text-slate-600">Scenes run when you tap Run. Schedules use their saved minute; missed events are skipped. Review Routine history for skipped events, uncertain results and any gaps in monitoring.</p>
     {roomFilter !== 'all' && <p className="routines-room-label">{rooms.find(room => room.id === roomFilter)?.name || 'Selected room'}</p>}
     {error && <p role="alert" className="routine-action-error">{error}</p>}
     <div className="routines-list">

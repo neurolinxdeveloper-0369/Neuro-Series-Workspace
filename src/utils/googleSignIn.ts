@@ -1,6 +1,23 @@
 export const GOOGLE_REDIRECT_URI = 'https://neurolinx.in/neuro-series/';
 export const GOOGLE_SIGNIN_EVENT = 'neuro-google-signin';
 export const GOOGLE_EMAIL_VERIFICATION_MESSAGE = 'Please sign in with an email verification code for this address.';
+const googleFailureMessages = {
+  google_signin_failed: 'Google sign-in could not be verified. Start Google sign-in again or choose another sign-in method.',
+  email_verification_required: GOOGLE_EMAIL_VERIFICATION_MESSAGE,
+  google_busy: 'Google sign-in is busy. Please wait before trying again, or choose another sign-in method.',
+  google_unavailable: 'Google sign-in is temporarily unavailable. Try again later or choose another sign-in method.',
+  google_connection_failed: 'Could not reach Google sign-in. Check your internet connection and try again.',
+};
+export type GoogleFailureKind = keyof typeof googleFailureMessages;
+export function googleFailureKind(failure: unknown): GoogleFailureKind {
+  const issue = failure && typeof failure === 'object' ? failure as { status?: number; name?: string; message?: string } : {};
+  if (issue.status === 409) return 'email_verification_required';
+  if (issue.status === 429) return 'google_busy';
+  if (typeof issue.status === 'number' && issue.status >= 500) return 'google_unavailable';
+  if (['TypeError', 'AbortError', 'TimeoutError'].includes(issue.name || '') || typeof issue.message === 'string' && /^(The request timed out\.|Could not connect\.)/.test(issue.message)) return 'google_connection_failed';
+  return 'google_signin_failed';
+}
+export const googleFailureMessage = (kind: GoogleFailureKind) => googleFailureMessages[kind];
 const pendingKey = 'neuro_google_pending_v1';
 const errorKey = 'neuro_google_signin_error';
 const randomPart = /^[A-Za-z0-9_-]{43}$/;
@@ -49,7 +66,7 @@ export function googleAuthorizationUrl(clientId: string, state: string) {
   url.search = new URLSearchParams({ client_id: clientId, redirect_uri: GOOGLE_REDIRECT_URI, response_type: 'token', scope: 'openid profile email', prompt: 'select_account', state }).toString();
   return url.toString();
 }
-export function parseGoogleNativeCallback(value: string): { code?: string; error?: string; state: string } | null {
+export function parseGoogleNativeCallback(value: string): { code?: string; error?: GoogleFailureKind; state: string } | null {
   try {
     if (value.length > 1024) return null;
     const url = new URL(value);
@@ -59,7 +76,7 @@ export function parseGoogleNativeCallback(value: string): { code?: string; error
     const code = url.searchParams.get('code'); const error = url.searchParams.get('error');
     if (url.searchParams.size !== 2) return null;
     if (code && randomPart.test(code) && !error) return { code, state };
-    if (['google_signin_failed', 'email_verification_required'].includes(error || '') && !code) return { error: error!, state };
+    if (error && Object.hasOwn(googleFailureMessages, error) && !code) return { error: error as GoogleFailureKind, state };
     return null;
   } catch { return null; }
 }

@@ -117,6 +117,12 @@ test('untrusted raw reasons stay hidden and contradictory acknowledgements remai
   assert.doesNotMatch(f.text(), /do-not-render/); assert.match(f.text(), /This command was not sent/); assert.equal(count(f, 'scene-count-accepted'), '0 Accepted'); assert.equal(count(f, 'scene-count-unconfirmed'), '1 Unconfirmed');
 });
 
+test('unknown prototype-like codes and an unsupported physical-confirmation claim cannot become accepted action rows',()=>{
+  const f=resultFixture([action(0,'not_sent',{code:'__proto__',reason:'private-untrusted-detail'}),action(1,'broker_accepted',{hardwareConfirmed:true})]);
+  assert.equal(count(f,'scene-count-accepted'),'0 Accepted');assert.equal(count(f,'scene-count-unconfirmed'),'1 Unconfirmed');
+  assert.match(f.text(),/This command was not sent/);assert.doesNotMatch(f.text(),/private-untrusted-detail/);
+});
+
 test('result actions only dismiss or open history; no automatic whole-scene retry is offered', () => {
   let closed = 0; let history = 0;
   const f = resultFixture([action(0, 'not_sent')], { onClose: () => { closed++; }, onHistory: () => { history++; } });

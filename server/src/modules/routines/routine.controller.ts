@@ -31,7 +31,7 @@ routineRouter.get('/history/:homeId', async (req: AuthenticatedRequest, res, nex
     const homeId = String(req.params.homeId);
     if (!await ownsHome(req.user!.id, homeId)) return res.status(404).json({ error: 'Location not found' });
     const runs = await db.query(`
-      SELECT r.id, r.name, r.created_at, r.scheduled_at, r.results,
+      SELECT r.id, r.name, r.created_at, r.scheduled_at, r.results,r.event_code,r.event_detail,
            COALESCE((SELECT jsonb_agg(to_jsonb(detail) ORDER BY detail.id)
              FROM (SELECT a.id, a.device_id AS "deviceId",d.device_id AS "hardwareId",d.custom_name AS device, a.channel, a.target, a.failure, a.observed_at,a.created_at, ${activityOutcome}
                    FROM device_activity a JOIN devices d ON d.id = a.device_id WHERE a.run_id = r.id) detail

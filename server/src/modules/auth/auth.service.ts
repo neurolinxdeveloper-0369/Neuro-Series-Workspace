@@ -20,13 +20,17 @@ function googleClientFor(signal: AbortSignal) {
   return client;
 }
 
-function googleFailure(error: unknown, signal: AbortSignal, message: string): AuthError {
-  if (error instanceof AuthError) return error;
+function googleFailure(error: unknown, signal: AbortSignal): AuthError {
+  if (error instanceof AuthError) {
+    if (error.status === 429) return new AuthError('Google sign-in is busy. Please wait and try again.', 429, error.retryAfterSeconds, 'AUTH_RATE_LIMITED');
+    if (error.status >= 500) return new AuthError('Google sign-in is temporarily unavailable. Try again later or choose another sign-in method.', 503, undefined, 'GOOGLE_UNAVAILABLE');
+    return new AuthError('Google sign-in could not be verified. Start Google sign-in again.', 400, undefined, 'GOOGLE_VERIFICATION_FAILED');
+  }
   const issue = error as { response?: { status?: number; headers?: Record<string, string> }; code?: string; name?: string } | null;
-  if (issue?.response?.status === 429) return new AuthError('Google sign-in is busy. Please try again shortly.', 429, boundedRetryAfter(issue.response.headers?.['retry-after'] ?? null));
+  if (issue?.response?.status === 429) return new AuthError('Google sign-in is busy. Please wait and try again.', 429, boundedRetryAfter(issue.response.headers?.['retry-after'] ?? null), 'AUTH_RATE_LIMITED');
   if (signal.aborted || issue?.name === 'AbortError' || issue?.name === 'TimeoutError' || (issue?.response?.status ?? 0) >= 500 ||
-    ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(issue?.code ?? '')) return new AuthError('Google sign-in is temporarily unavailable. Please try again.', 503);
-  return new AuthError(message);
+    ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(issue?.code ?? '')) return new AuthError('Google sign-in is temporarily unavailable. Try again later or choose another sign-in method.', 503, undefined, 'GOOGLE_UNAVAILABLE');
+  return new AuthError('Google sign-in could not be verified. Start Google sign-in again.', 400, undefined, 'GOOGLE_VERIFICATION_FAILED');
 }
 
 function googleEmailIdentity(value: unknown, verified: unknown, hostedDomain: unknown) {
@@ -99,10 +103,11 @@ export class AuthService {
 
   private async failOtp(table: OtpTable, id: string, failure: unknown): Promise<never> {
     const error = authUnavailable(failure, 'Code delivery could not be confirmed. Try again later.');
-    const retry = error.status === 429 ? Math.max(60, boundedRetryAfter(String(error.retryAfterSeconds || 60))) : null;
+    const limited = error.status === 429;
+    const retry = limited ? Math.max(60, boundedRetryAfter(String(error.retryAfterSeconds || 60))) : 60;
     await db.query(`UPDATE ${table} SET verified=true,retry_after=CASE WHEN $2::int IS NULL THEN NULL ELSE clock_timestamp()+$2*INTERVAL '1 second' END
       WHERE id=$1 AND delivered=false`, [id, retry]).catch(error => { throw authUnavailable(error); });
-    throw new AuthError(error.message, error.status, retry ?? error.retryAfterSeconds);
+    throw new AuthError(limited ? 'Please wait before requesting another code.' : 'Code delivery could not be confirmed. Wait for the resend timer, then try again or choose another sign-in method.', limited ? 429 : 503, retry, limited ? 'AUTH_RATE_LIMITED' : 'AUTH_DELIVERY_UNAVAILABLE');
   }
 
   private async profileSession(client: PoolClient, userId: string) {
@@ -214,23 +219,29 @@ export class AuthService {
     const phone = normalizePhone(rawPhone);
     const otp = randomInt(100000, 1000000).toString();
     const id = await this.storeOtp('phone_otps', 'phone_number', phone, otp, 5);
-    let messageId: string | undefined;
     try {
       const sent = await openwaService.sendOtp(phone, otp, 5);
       if (sent.success !== true) throw new AuthError('WhatsApp delivery could not be confirmed. Try again later.', 503);
-      messageId = sent.messageId;
     } catch (error) { return this.failOtp('phone_otps', id, error); }
     await this.activateOtp('phone_otps', 'phone_number', phone, id, 5);
-    return { success: true, message: 'Verification code sent to your WhatsApp', phoneNumber: phone, messageId, resendAfterSeconds: 60, expiresInSeconds: 300 };
+    return { success: true, message: 'Verification code sent to your WhatsApp', phoneNumber: phone, resendAfterSeconds: 60, expiresInSeconds: 300 };
   }
 
   private async verifyOtp(table: OtpTable, column: OtpColumn, provider: 'email' | 'whatsapp', identity: string, otp: string, name?: string) {
+    let failureCode = 'OTP_INVALID';
     const session = await authTransaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [table + ':' + identity]);
       const match = await client.query(`SELECT id FROM ${table} WHERE ${column}=$1 AND otp=$2 AND delivered=true AND verified=false
         AND expires_at>clock_timestamp() AND attempts<5 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [identity, otp]);
       if (!match.rowCount) {
-        await client.query(`UPDATE ${table} SET attempts=attempts+1 WHERE ${column}=$1 AND delivered=true AND verified=false AND expires_at>clock_timestamp() AND attempts<5`, [identity]);
+        const latest = (await client.query(`SELECT attempts,expires_at<=clock_timestamp() AS expired FROM ${table}
+          WHERE ${column}=$1 AND delivered=true AND verified=false ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [identity])).rows[0];
+        if (latest?.expired) failureCode = 'OTP_EXPIRED';
+        else if (latest?.attempts >= 5) failureCode = 'OTP_ATTEMPTS_EXHAUSTED';
+        else {
+          const attempts = await client.query(`UPDATE ${table} SET attempts=attempts+1 WHERE ${column}=$1 AND delivered=true AND verified=false AND expires_at>clock_timestamp() AND attempts<5 RETURNING attempts`, [identity]);
+          if (attempts.rows.some(row => row.attempts >= 5)) failureCode = 'OTP_ATTEMPTS_EXHAUSTED';
+        }
         return null;
       }
       await client.query(`UPDATE ${table} SET verified=true WHERE id=$1`, [match.rows[0].id]);
@@ -241,7 +252,9 @@ export class AuthService {
         ON CONFLICT(provider,provider_key) DO UPDATE SET last_login=clock_timestamp()`, [userId, provider, identity]);
       return this.profileSession(client, userId);
     });
-    if (!session) throw new AuthError('Invalid or expired verification code');
+    if (!session) throw new AuthError(failureCode === 'OTP_EXPIRED' ? 'This verification code has expired. Request a new code when the resend timer ends.'
+      : failureCode === 'OTP_ATTEMPTS_EXHAUSTED' ? 'Too many incorrect codes. Request a new code when the resend timer ends.'
+      : 'That verification code is not valid. Check the newest code and try again.', 400, undefined, failureCode);
     return session;
   }
 
@@ -293,7 +306,7 @@ export class AuthService {
         fullName = payload.name || 'Neuro Series User';
         avatarUrl = payload.picture || null;
       } catch (err: unknown) {
-        throw googleFailure(err, googleSignal, 'Google ID token verification failed');
+        throw googleFailure(err, googleSignal);
       }
     } else if (accessToken) {
       try {
@@ -325,7 +338,7 @@ export class AuthService {
         fullName = info.name || 'Neuro Series User';
         avatarUrl = info.picture || null;
       } catch (err: unknown) {
-        throw googleFailure(err, googleSignal, 'Google access token verification failed');
+        throw googleFailure(err, googleSignal);
       }
     } else {
       throw new Error('Either idToken or accessToken is required for Google Sign-In');

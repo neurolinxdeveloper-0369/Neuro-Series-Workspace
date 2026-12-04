@@ -254,7 +254,9 @@ deviceRouter.get('/:id/energy', async (req, res, next) => {
       `SELECT to_char(date_trunc(CASE WHEN $2 THEN 'month' ELSE 'day' END, u.day::timestamp),
             CASE WHEN $2 THEN 'YYYY-MM' ELSE 'YYYY-MM-DD' END) AS period, SUM(u.kwh)::float AS kwh,
             SUM(u.samples)::int AS samples, MIN(u.first_report_at) AS "firstReportedAt",
-            MAX(u.last_report_at) AS "lastReportedAt", SUM(u.timestamped_samples)::int AS "timestampedSamples"
+            MAX(u.last_report_at) AS "lastReportedAt", SUM(u.timestamped_samples)::int AS "timestampedSamples",
+            SUM(u.unallocated_kwh)::float AS "unallocatedKwh",SUM(u.gaps)::int AS gaps,SUM(u.allocated_samples)::int AS "allocatedSamples",
+            BOOL_OR(u.quality_flags ? 'legacy_unverified') AS "legacyUnverified"
          FROM energy_usage u JOIN devices d ON d.id = u.device_id
          WHERE d.device_id = $1 AND u.day >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date -
             CASE WHEN $2 THEN INTERVAL '11 months' + (EXTRACT(DAY FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) - 1) * INTERVAL '1 day'
@@ -265,10 +267,14 @@ deviceRouter.get('/:id/energy', async (req, res, next) => {
       'SELECT t.watts::float FROM energy_thresholds t JOIN devices d ON d.id = t.device_id WHERE d.device_id = $1',
       [req.params.id]
     );
-    const freshness = (await db.query('SELECT energy_reported_at,energy_time_verified FROM devices WHERE device_id=$1', [req.params.id])).rows[0];
+    const freshness = (await db.query('SELECT energy_reported_at,energy_measured_at,energy_time_verified,energy_quality FROM devices WHERE device_id=$1', [req.params.id])).rows[0];
+    const gaps=await db.query(`SELECT r.interval_start_at AS "startAt",r.interval_end_at AS "endAt",r.unallocated_kwh::float AS kwh,r.quality AS reason
+      FROM energy_readings r JOIN devices d ON d.id=r.device_id WHERE d.device_id=$1 AND r.quality NOT IN ('measured_interval','out_of_order')
+      ORDER BY r.interval_end_at DESC,r.id DESC LIMIT 20`,[req.params.id]);
     res.json({ periods: result.rows, watts: thresholds.rows[0]?.watts ?? null,
       lastReportedAt: freshness?.energy_reported_at ?? null, sourceTimeVerified: freshness?.energy_time_verified === true,
-      refreshedAt: new Date().toISOString() });
+      measuredAt:freshness?.energy_measured_at??null,quality:freshness?.energy_quality??null,gaps:gaps.rows,
+      maximumDelayHours:24,physicalMeterValidated:false,refreshedAt: new Date().toISOString() });
   } catch (error) { next(error); }
 });
 

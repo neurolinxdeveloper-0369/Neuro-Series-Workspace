@@ -1,10 +1,12 @@
-import { dueScheduleTargets, sameScheduleMinute, validateSchedule } from './schedule.js';
+import { dueScheduleTargets, validateSchedule } from './schedule.js';
 import { findOwnedDevice, ownsHome } from '../homes/home.access.js';
 import { db } from '../../config/database.js';
 import { deviceService, SwitchCommandError } from '../devices/device.service.js';
 import { GatePulseError } from '../devices/gate-pulse.js';
 import { SceneExecutionError, sceneReasons, type SceneActionResult, type SceneDispatchResult } from './scene-execution.js';
 import { executeManualScene } from './scene-run.service.js';
+import { assertScheduledRevision, scheduledDispatch } from './scheduled-dispatch.js';
+import { schedulerCheckpoint, auditExpiredSchedules, finishSchedulerAudit, scheduleRunId } from './scheduler-audit.js';
 import type { RoutineRecord, CreateRoutineDTO, UpdateRoutineDTO } from './routine.types.js';
 
 export const routineService = {
@@ -37,6 +39,14 @@ export const routineService = {
         scheduled_minute TIMESTAMPTZ NOT NULL,
         target_state BOOLEAN NOT NULL,
         PRIMARY KEY (routine_id, scheduled_minute, target_state)
+      );
+      ALTER TABLE routine_executions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'claimed';
+      ALTER TABLE routine_executions ADD COLUMN IF NOT EXISTS run_id UUID;
+      ALTER TABLE routine_executions ADD COLUMN IF NOT EXISTS reason_code TEXT;
+      CREATE TABLE IF NOT EXISTS routine_scheduler_checkpoint (
+        singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK(singleton),
+        last_checked_minute TIMESTAMPTZ NOT NULL,
+        audited_through_minute TIMESTAMPTZ NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_routines_home_id ON routines(home_id);
       CREATE INDEX IF NOT EXISTS idx_routines_user_id ON routines(user_id);
@@ -284,14 +294,10 @@ export const routineService = {
       try {
         const requireCurrent = async () => {
           const current = await routineService.getRoutineById(routine.id, userId);
-          if (!current || (scheduledAt ? !current.is_active || current.type !== 'schedule' : current.type !== 'scene' || current.is_active !== routine.is_active) ||
+          if (scheduledAt) { assertScheduledRevision(current ?? undefined, routine, scheduledAt, override!, clock()); return; }
+          if (!current || current.type !== 'scene' || current.is_active !== routine.is_active ||
               JSON.stringify(current.actions) !== JSON.stringify(routine.actions) ||
-              current.room_id !== routine.room_id || current.home_id !== routine.home_id || current.user_id !== routine.user_id ||
-              (scheduledAt && (current.schedule_time !== routine.schedule_time || current.schedule_off_time !== routine.schedule_off_time ||
-                JSON.stringify(current.repeat_days) !== JSON.stringify(routine.repeat_days) ||
-                (routine.schedule_revision !== undefined && current.schedule_revision !== routine.schedule_revision) ||
-                new Date(current.updated_at).getTime() !== new Date(routine.updated_at).getTime() ||
-                !sameScheduleMinute(scheduledAt, clock()) || !dueScheduleTargets(current, clock()).includes(override!)))) {
+              current.room_id !== routine.room_id || current.home_id !== routine.home_id || current.user_id !== routine.user_id) {
             throw new SceneExecutionError(sceneReasons.ROUTINE_CHANGED, 409, 'ROUTINE_CHANGED');
           }
         };
@@ -299,13 +305,16 @@ export const routineService = {
         const resolved = await routineService.validateActions(userId, routine.home_id, [action]);
         if (scheduledAt) await requireCurrent();
         commandStarted = true;
-        const command = await deviceService.controlSwitch(resolved.get(action.deviceId)?.id ?? action.deviceId, action.channel, target, runId);
+        const identifier = resolved.get(action.deviceId)?.id ?? action.deviceId;
+        const command = scheduledAt
+          ? await scheduledDispatch(routine, scheduledAt, override!, clock, (client, guard) => deviceService.controlSwitch(identifier, action.channel, target, runId, userId, guard, client))
+          : await deviceService.controlSwitch(identifier, action.channel, target, runId, userId);
         executedActions++;
         return { ...base, sent: true, delivery: 'broker_accepted', ...(command?.historySaved === false ? { code: 'HISTORY_UNAVAILABLE', reason: sceneReasons.HISTORY_UNAVAILABLE } : {}) };
       } catch (error) {
         failedActions++;
         const code = error instanceof SwitchCommandError || error instanceof SceneExecutionError ? error.code : error instanceof GatePulseError ? 'GATE_BUSY' : commandStarted ? 'COMMAND_UNCONFIRMED' : 'DATABASE_UNAVAILABLE';
-        const delivery = error instanceof SwitchCommandError ? error.delivery : commandStarted && !(error instanceof GatePulseError) ? 'unconfirmed' : 'not_sent';
+        const delivery = error instanceof SwitchCommandError ? error.delivery : commandStarted && !(error instanceof GatePulseError) && !(error instanceof SceneExecutionError) ? 'unconfirmed' : 'not_sent';
         return { ...base, sent: false, delivery, code, reason: sceneReasons[code] ?? sceneReasons.COMMAND_UNCONFIRMED };
       }
     };
@@ -315,7 +324,7 @@ export const routineService = {
     if (scheduledAt) for (const [index, action] of actions.entries()) results.push(await execute(action, index));
     else results.push(...await Promise.all(actions.map(execute)));
     let historySaved = !results.some(result => result.code === 'HISTORY_UNAVAILABLE');
-    try { await db.query('UPDATE routine_history SET results = $2::jsonb WHERE id = $1', [runId, JSON.stringify(results)]); } catch { historySaved = false; }
+    try { await db.query('UPDATE routine_history SET results = $2::jsonb,event_code=NULL,event_detail=NULL WHERE id = $1', [runId, JSON.stringify(results)]); } catch { historySaved = false; }
     return { success: executedActions > 0 && failedActions === 0, runId, outcome: failedActions === 0 && executedActions > 0 ? 'sent' : executedActions > 0 ? 'partial' : 'failed',
       executedActions, failedActions, results, hardwareConfirmed: false, historySaved };
   },
@@ -338,25 +347,37 @@ export const routineService = {
   /** One tick, also shared by restarted/parallel workers. Claimed minutes are never replayed. */
   runSchedulerTick: async (clock: () => Date = () => new Date()): Promise<void> => {
     const now = clock();
+    if (!Number.isFinite(now.getTime())) return;
     const scheduledMinute = new Date(Math.floor(now.getTime() / 60000) * 60000);
+    const checkpoint = await schedulerCheckpoint(scheduledMinute);
+    if (checkpoint.clockRegressed) return;
     const result = await db.query<RoutineRecord>("SELECT *,updated_at::text AS schedule_revision FROM routines WHERE is_active = true AND type = 'schedule' ORDER BY id");
     for (const routine of result.rows) {
       for (const target of dueScheduleTargets(routine, now)) {
-        if (!sameScheduleMinute(scheduledMinute, clock())) return;
+        const runId = scheduleRunId(routine.id, scheduledMinute, target);
         // Binding the claim to the selected revision closes edit/disable races
         // between the scan and claim. The durable key also spans process restarts.
-        const claim = await db.query(`INSERT INTO routine_executions(routine_id,scheduled_minute,target_state)
-          SELECT id,$2,$3 FROM routines WHERE id=$1 AND is_active=true AND type='schedule'
+        const claim = await db.query(`INSERT INTO routine_executions(routine_id,scheduled_minute,target_state,run_id)
+          SELECT id,$2,$3,$12::uuid FROM routines WHERE id=$1 AND is_active=true AND type='schedule'
           AND updated_at::text=$4 AND schedule_time IS NOT DISTINCT FROM $5 AND schedule_off_time IS NOT DISTINCT FROM $6
           AND repeat_days=$7::jsonb AND actions=$8::jsonb AND room_id IS NOT DISTINCT FROM $9
           AND user_id IS NOT DISTINCT FROM $10::uuid AND home_id IS NOT DISTINCT FROM $11::uuid
           ON CONFLICT DO NOTHING`, [routine.id,scheduledMinute,target,routine.schedule_revision,routine.schedule_time,routine.schedule_off_time,
-            JSON.stringify(routine.repeat_days),JSON.stringify(routine.actions),routine.room_id,routine.user_id,routine.home_id]);
+            JSON.stringify(routine.repeat_days),JSON.stringify(routine.actions),routine.room_id,routine.user_id,routine.home_id,runId]);
         if (!claim.rowCount) continue;
-        const outcome = await routineService.dispatchActions(routine,target,scheduledMinute,undefined,clock);
-        if (!outcome.success) console.warn('Scheduled routine did not complete',routine.id,outcome.outcome);
+        try {
+          const outcome = await routineService.dispatchActions(routine,target,scheduledMinute,runId,clock);
+          await db.query('UPDATE routine_executions SET status=$4,reason_code=$5 WHERE routine_id=$1 AND scheduled_minute=$2 AND target_state=$3', [routine.id,scheduledMinute,target,outcome.historySaved ? 'completed' : 'unconfirmed',outcome.results.find(action => action.code?.startsWith('SCHEDULE_'))?.code ?? (outcome.historySaved ? null : 'HISTORY_UNAVAILABLE')]);
+          if (!outcome.success) console.warn('Scheduled routine did not complete',routine.id,outcome.outcome);
+        } catch {
+          // The durable claim remains. It is never blindly replayed after a
+          // failed result write or a process crash.
+          console.warn('Scheduled routine result is unavailable',routine.id);
+        }
       }
     }
+    await auditExpiredSchedules(result.rows, checkpoint.auditedThrough, scheduledMinute);
+    await finishSchedulerAudit(scheduledMinute);
   },
 
   startSchedulerEngine: (): void => {

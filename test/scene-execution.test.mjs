@@ -42,7 +42,10 @@ test('scene API preserves permission errors and rejects legacy, malformed or inf
     { ...valid, executedActions: 2 }, { ...valid, outcome: 'sent' }, { ...valid, hardwareConfirmed: true },
     { ...valid, results: [] }, { ...valid, results: [valid.results[0], valid.results[0]] },
     { ...valid, results: [{ ...valid.results[0], sent: false }] },
-    { ...valid, results: [{ ...valid.results[0], channel: 0 }] }];
+    { ...valid, results: [{ ...valid.results[0], channel: 0 }] },
+    { ...valid, results: [{ ...valid.results[0], channel: 13 }] },
+    { ...valid, results: [{ ...valid.results[0], index: 1 }] },
+    { ...valid, replayed: 'false' }];
   for (const candidate of candidates) await assert.rejects(apiFixture(async () => candidate).routineApi.runRoutine('scene', 'request-a'));
 });
 

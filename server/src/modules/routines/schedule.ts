@@ -28,6 +28,27 @@ interface ScheduledRoutine {
   type: string; is_active: boolean; schedule_time: string | null; schedule_off_time: string | null; repeat_days: string[];
 }
 
+export const MISSED_SCHEDULE_LOOKBACK_MS = 7 * 86400000;
+
+/** Enumerate expired windows only; never use these candidates to send commands. */
+export function missedScheduleWindows(routine: ScheduledRoutine, from: Date, until: Date): Array<{ minute: Date; target: boolean }> {
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(until.getTime()) || from >= until) return [];
+  const start = Math.max(from.getTime(), until.getTime() - MISSED_SCHEDULE_LOOKBACK_MS);
+  const offset = 330 * 60000;
+  const firstDay = Math.floor((start + offset) / 86400000);
+  const lastDay = Math.floor((until.getTime() + offset) / 86400000);
+  const on = parseScheduleTime(routine.schedule_time), off = parseScheduleTime(routine.schedule_off_time);
+  const results: Array<{ minute: Date; target: boolean }> = [];
+  for (let day = firstDay; day <= lastDay; day++) for (const value of new Set([on, off])) {
+    if (value === null) continue;
+    const at = day * 86400000 - offset + value * 60000;
+    if (at < start || at >= until.getTime()) continue;
+    const minute = new Date(at);
+    for (const target of dueScheduleTargets(routine, minute)) results.push({ minute, target });
+  }
+  return results.sort((a, b) => a.minute.getTime() - b.minute.getTime());
+}
+
 export function dueScheduleTargets(routine: ScheduledRoutine, now: Date): boolean[] {
   if (routine.type !== 'schedule' || !routine.is_active || !Number.isFinite(now.getTime()) || validateSchedule({ type: routine.type,
     scheduleTime: routine.schedule_time, scheduleOffTime: routine.schedule_off_time, repeatDays: routine.repeat_days })) return [];

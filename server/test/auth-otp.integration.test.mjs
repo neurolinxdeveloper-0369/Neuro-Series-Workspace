@@ -122,6 +122,50 @@ test('OTP delivery, cooldowns, validation and verification remain atomic with mo
       assert.equal(claims.filter(result=>result.status==='fulfilled').length,1);assert.equal(claims.find(result=>result.status==='fulfilled').value.user.phone_number,phone);
     });
 
+    await context.test('email and WhatsApp HTTP failures distinguish invalid, expired and exhausted codes without echoing codes', async () => {
+      const phone='9194'+String(BigInt('0x'+suffix)%100000000n).padStart(8,'0');phones.push(phone);
+      for (const target of [
+        {table:'email_otps',column:'email',identity:email('classified-code'),path:'/verify-otp',field:'email'},
+        {table:'phone_otps',column:'phone_number',identity:phone,path:'/whatsapp/verify-otp',field:'phoneNumber'},
+      ]) {
+        await db.query(`INSERT INTO ${target.table}(${target.column},otp,expires_at) VALUES($1,'345678',clock_timestamp()+INTERVAL '5 minutes')`,[target.identity]);
+        for (const kind of ['invalid','expired','exhausted']) {
+          if (kind==='expired') await db.query(`UPDATE ${target.table} SET expires_at=clock_timestamp()-INTERVAL '1 second' WHERE ${target.column}=$1`,[target.identity]);
+          if (kind==='exhausted') await db.query(`UPDATE ${target.table} SET expires_at=clock_timestamp()+INTERVAL '5 minutes',attempts=5 WHERE ${target.column}=$1`,[target.identity]);
+          const response=await request(target.path,{[target.field]:target.identity,otp:kind==='invalid'?'112233':'345678'}),body=await response.json();
+          assert.equal(response.status,400);assert.equal(body.code,kind==='invalid'?'OTP_INVALID':kind==='expired'?'OTP_EXPIRED':'OTP_ATTEMPTS_EXHAUSTED');
+          assert.equal(JSON.stringify(body).includes('345678'),false);assert.equal(JSON.stringify(body).includes('112233'),false);
+          assert.match(body.error,kind==='invalid'?/newest code/:kind==='expired'?/expired.*new code/:/Too many.*new code/);
+        }
+        assert.equal((await db.query(`SELECT attempts FROM ${target.table} WHERE ${target.column}=$1`,[target.identity])).rows[0].attempts,5);
+      }
+    });
+
+    await context.test('delivery outages have safe503 guidance and retry hints; public WhatsApp ACK hides provider IDs', async () => {
+      const phone='9193'+String(BigInt('0x'+suffix)%100000000n).padStart(8,'0');phones.push(phone);
+      const secret='private-provider-credential-and-code-123456';
+      mailHandler=async()=>{throw new AuthError(secret,503);};openwaService.sendOtp=async()=>{throw new AuthError(secret,503);};
+      for (const [path,body] of [['/send-otp',{email:email('classified-delivery')}],['/whatsapp/send-otp',{phoneNumber:phone}]]) {
+        const response=await request(path,body),result=await response.json();
+        assert.equal(response.status,503);assert.equal(result.code,'AUTH_DELIVERY_UNAVAILABLE');assert.equal(result.retryAfterSeconds,60);assert.equal(response.headers.get('Retry-After'),'60');
+        assert.match(result.error,/resend timer/);assert.equal(JSON.stringify(result).includes(secret),false);
+      }
+      const other='9192'+String(BigInt('0x'+suffix)%100000000n).padStart(8,'0');phones.push(other);
+      openwaService.sendOtp=async()=>({success:true,messageId:secret});
+      const accepted=await request('/whatsapp/send-otp',{phoneNumber:other}),body=await accepted.json();
+      assert.equal(accepted.status,200);assert.equal(body.success,true);assert.equal(Object.hasOwn(body,'messageId'),false);assert.equal(JSON.stringify(body).includes(secret),false);
+    });
+
+    await context.test('Google HTTP invalid credential, upstream429 and outage retain distinct safe guidance', async () => {
+      for (const [providerStatus,status,code] of [[401,400,'GOOGLE_VERIFICATION_FAILED'],[429,429,'AUTH_RATE_LIMITED'],[503,503,'GOOGLE_UNAVAILABLE']]) {
+        OAuth2Client.prototype.verifyIdToken=async()=>{throw Object.assign(new Error('private-provider-token-123456'),{response:{status:providerStatus,headers:{'retry-after':'90'}}});};
+        const response=await request('/google',{idToken:'fixture-google-token'}),body=await response.json();
+        assert.equal(response.status,status);assert.equal(body.code,code);assert.equal(JSON.stringify(body).includes('private-provider-token'),false);
+        assert.match(body.error,status===400?/Start Google sign-in again/:status===429?/wait/:/temporarily unavailable/);
+        if(status===429)assert.equal(response.headers.get('Retry-After'),'90');
+      }
+    });
+
     await context.test('OpenWA requires positive ACK and one abort budget; 429 is never retried', async () => {
       let payload={messageId:'fixture-message'}; let status=200; let calls=0;
       globalThis.fetch=async(url,options)=>{assert.ok(String(url).startsWith('https://gateway.invalid/api/'));assert.ok(options.signal);calls++;return new Response(JSON.stringify(payload),{status,headers:{'Retry-After':'90'}});};

@@ -1,9 +1,9 @@
 export class AuthError extends Error {
-  constructor(message: string, public status = 400, public retryAfterSeconds?: number) { super(message); }
+  constructor(message: string, public status = 400, public retryAfterSeconds?: number, public code?: string) { super(message); }
 }
 
 export const authUnavailable = (error: unknown, message = 'Sign-in is temporarily unavailable. Please try again.'): AuthError =>
-  error instanceof AuthError ? error : new AuthError(message, 503);
+  error instanceof AuthError ? error : new AuthError(message, 503, undefined, 'AUTH_UNAVAILABLE');
 
 export function boundedRetryAfter(value: string | null, fallback = 60): number {
   if (!value) return fallback;

@@ -917,6 +917,13 @@ interface EnergyMeterProps {
   canResetEnergy?: boolean;
 }
 
+const meterNumber = (value: unknown): number => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
+  if (typeof value !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return Number.NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+};
+
 export const EnergyMeterLayout = ({ 
   isThreePhase = false, 
   hasSwitch = false, 
@@ -940,17 +947,17 @@ export const EnergyMeterLayout = ({
   const [requestedRelay, setRequestedRelay] = useState<boolean | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; relayRequest.current = null; }; }, []);
   // Missing telemetry remains unknown until the meter reports it.
-  const [voltage, setVoltage] = useState<number>(Number(device?.voltage ?? Number.NaN));
-  const [current, setCurrent] = useState<number>(Number(device?.current ?? Number.NaN));
-  const [power, setPower] = useState<number>(Number(device?.power ?? Number.NaN));
-  const [apparentPower, setApparentPower] = useState<number>(Number(device?.apparent_power ?? Number.NaN));
-  const [reactivePower, setReactivePower] = useState<number>(Number(device?.reactive_power ?? Number.NaN));
-  const [powerFactor, setPowerFactor] = useState<number>(Number(device?.power_factor ?? Number.NaN));
-  const [frequency, setFrequency] = useState<number>(Number(device?.frequency ?? Number.NaN));
-  const [energyKwh, setEnergyKwh] = useState<number>(Number(device?.energy_kwh ?? Number.NaN));
-  const [energyWh, setEnergyWh] = useState<number>(Number(device?.energy_wh ?? Number.NaN));
+  const [voltage, setVoltage] = useState<number>(meterNumber(device?.voltage));
+  const [current, setCurrent] = useState<number>(meterNumber(device?.current));
+  const [power, setPower] = useState<number>(meterNumber(device?.power));
+  const [apparentPower, setApparentPower] = useState<number>(meterNumber(device?.apparent_power));
+  const [reactivePower, setReactivePower] = useState<number>(meterNumber(device?.reactive_power));
+  const [powerFactor, setPowerFactor] = useState<number>(meterNumber(device?.power_factor));
+  const [frequency, setFrequency] = useState<number>(meterNumber(device?.frequency));
+  const [energyKwh, setEnergyKwh] = useState<number>(meterNumber(device?.energy_kwh));
+  const [energyWh, setEnergyWh] = useState<number>(meterNumber(device?.energy_wh));
   const [relayOn, setRelayOn] = useState<boolean>(Boolean(device?.relay ?? device?.switches?.['1'] ?? initialSwitches?.['1'] ?? false));
-  const [rssi, setRssi] = useState<number>(Number(device?.rssi ?? Number.NaN));
+  const [rssi, setRssi] = useState<number>(meterNumber(device?.rssi));
   const [tripReason, setTripReason] = useState<string>(String(device?.trip_reason ?? ''));
   const [alerts, setAlerts] = useState<{
     message?: string;
@@ -971,18 +978,18 @@ export const EnergyMeterLayout = ({
   // Sync state when device prop updates
   useEffect(() => {
     if (!device) return;
-    if (device.voltage !== undefined) setVoltage(Number(device.voltage ?? Number.NaN));
-    if (device.current !== undefined) setCurrent(Number(device.current ?? Number.NaN));
-    if (device.power !== undefined) setPower(Number(device.power ?? Number.NaN));
-    if (device.apparent_power !== undefined) setApparentPower(Number(device.apparent_power ?? Number.NaN));
-    if (device.reactive_power !== undefined) setReactivePower(Number(device.reactive_power ?? Number.NaN));
-    if (device.power_factor !== undefined) setPowerFactor(Number(device.power_factor ?? Number.NaN));
-    if (device.frequency !== undefined) setFrequency(Number(device.frequency ?? Number.NaN));
-    if (device.energy_kwh !== undefined) setEnergyKwh(Number(device.energy_kwh ?? Number.NaN));
-    if (device.energy_wh !== undefined) setEnergyWh(Number(device.energy_wh ?? Number.NaN));
+    if (device.voltage !== undefined) setVoltage(meterNumber(device.voltage));
+    if (device.current !== undefined) setCurrent(meterNumber(device.current));
+    if (device.power !== undefined) setPower(meterNumber(device.power));
+    if (device.apparent_power !== undefined) setApparentPower(meterNumber(device.apparent_power));
+    if (device.reactive_power !== undefined) setReactivePower(meterNumber(device.reactive_power));
+    if (device.power_factor !== undefined) setPowerFactor(meterNumber(device.power_factor));
+    if (device.frequency !== undefined) setFrequency(meterNumber(device.frequency));
+    if (device.energy_kwh !== undefined) setEnergyKwh(meterNumber(device.energy_kwh));
+    if (device.energy_wh !== undefined) setEnergyWh(meterNumber(device.energy_wh));
     if (typeof device.relay === 'boolean') setRelayOn(device.relay);
     else if (typeof device.switches?.['1'] === 'boolean') setRelayOn(device.switches['1']);
-    if (device.rssi !== undefined) setRssi(Number(device.rssi ?? Number.NaN));
+    if (device.rssi !== undefined) setRssi(meterNumber(device.rssi));
     if (device.trip_reason !== undefined) setTripReason(String(device.trip_reason));
     if (device.alerts) setAlerts(device.alerts);
   }, [device]);
@@ -1363,7 +1370,7 @@ export const EnergyMeterLayout = ({
           Grid Frequency: <strong className="text-slate-900">{reading(frequency, 2)} Hz</strong> (Nominal 50.00 Hz)
         </span>
         <span className="text-[11px] text-slate-500">
-          IEC 62053-21 Class 1.0 Metering Accuracy
+          Hardware readings · electrical and billing accuracy unverified
         </span>
       </div>
 

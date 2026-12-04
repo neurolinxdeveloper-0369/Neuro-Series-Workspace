@@ -38,7 +38,7 @@ services:
       - API_PUBLIC_BASE_URL=${API_PUBLIC_BASE_URL:-https://neurolinx.in/neuro-series/api}
       - MQTT_PUBLIC_HOST=${MQTT_PUBLIC_HOST:-api.neurolinx.in}
       - MQTT_PUBLIC_PORT=${MQTT_PUBLIC_PORT:-1887}
-      - DATABASE_URL=postgresql://neurolinx_admin:${POSTGRES_PASSWORD:-NeurolinxDb2026!}@smart-workspace-db:5432/neurolinx_smart_workspace
+      - DATABASE_URL=${DATABASE_URL:?Set the managed database URL with its password URL-encoded before deployment}
       - MQTT_USERNAME=${MQTT_USERNAME:-}
       - OTA_ACCESS_CODE_HASH=${OTA_ACCESS_CODE_HASH:-}
       - OTA_PUBLIC_BASE_URL=${OTA_PUBLIC_BASE_URL:-https://neurolinx.in/neuro-series/api/ota}
@@ -47,7 +47,7 @@ services:
       - MQTT_USE_LEGACY_COMMAND_TOPICS=${MQTT_USE_LEGACY_COMMAND_TOPICS:-false}
       - MQTT_DEVICE_PASSWORD=${MQTT_DEVICE_PASSWORD:-}
       - OPENWA_API_KEY=${OPENWA_API_KEY:-}
-      - JWT_SECRET=${JWT_SECRET:-neuro_jwt_secret_key_2026_neurolinx}
+      - JWT_SECRET=${JWT_SECRET:?Set a managed JWT_SECRET before deployment}
       - GOOGLE_WEB_CLIENT_ID=${GOOGLE_WEB_CLIENT_ID:-}
       - GOOGLE_ANDROID_CLIENT_ID=${GOOGLE_ANDROID_CLIENT_ID:-}
       - GOOGLE_IOS_CLIENT_ID=${GOOGLE_IOS_CLIENT_ID:-}
@@ -72,7 +72,7 @@ services:
     environment:
       POSTGRES_DB: neurolinx_smart_workspace
       POSTGRES_USER: neurolinx_admin
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-NeurolinxDb2026!}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a managed POSTGRES_PASSWORD before deployment}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -93,7 +93,7 @@ services:
     environment:
       - EMQX_NODE__NAME=emqx@127.0.0.1
       - EMQX_DASHBOARD__DEFAULT_USERNAME=admin
-      - EMQX_DASHBOARD__DEFAULT_PASSWORD=${EMQX_DASHBOARD_PASSWORD:-NeuroSeriesEmqx2026!}
+      - EMQX_DASHBOARD__DEFAULT_PASSWORD=${EMQX_DASHBOARD_PASSWORD:?Set a managed EMQX_DASHBOARD_PASSWORD before deployment}
     volumes:
       - emqx_data:/opt/emqx/data
       - emqx_log:/opt/emqx/log

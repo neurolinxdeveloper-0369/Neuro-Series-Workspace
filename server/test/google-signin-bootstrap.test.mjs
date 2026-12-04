@@ -124,3 +124,17 @@ test('hosted native409 uses only the allowlisted error enum and cold native call
   assert.equal(native.helper.readGoogleTransaction(), null);
   assert.equal(native.helper.consumeGoogleSignInError(), native.helper.GOOGLE_EMAIL_VERIFICATION_MESSAGE);
 });
+
+test('web and native Google callbacks preserve safe busy/outage classifications without provider details', async () => {
+  for (const [status,kind,copy] of [[429,'google_busy',/busy.*wait/],[503,'google_unavailable',/temporarily unavailable/]]) {
+    const web=harness(),webProof=await web.helper.createGoogleTransaction(false);web.helper.saveGoogleTransaction(webProof);web.fail(status);
+    web.window.location.hash='#access_token=synthetic-google-token&state='+webProof.state;await web.runtime.bootstrapGoogleSignIn();
+    assert.match(web.helper.consumeGoogleSignInError(),copy);assert.equal(web.commits.length,0);assert.equal(web.window.location.hash,'');assert.equal(web.helper.readGoogleTransaction(),null);
+    const hosted=harness(),proof=await hosted.helper.createGoogleTransaction(true);hosted.fail(status);
+    hosted.window.location.hash='#access_token=synthetic-google-token&state='+proof.state;await hosted.runtime.bootstrapGoogleSignIn();
+    const returning=hosted.runtime.getGoogleNativeReturn(),url=new URL(returning.url);assert.equal(url.searchParams.get('error'),kind);assert.deepEqual([...url.searchParams.keys()].sort(),['error','state']);assert.match(returning.message,copy);
+    assert.equal(returning.url.includes('synthetic-google-token'),false);assert.equal(returning.url.includes('Synthetic safe provider error'),false);assert.equal(returning.url.includes(proof.verifier),false);
+    const native=harness(true);native.helper.saveGoogleTransaction(proof);native.setLaunch(returning.url);await native.runtime.bootstrapGoogleSignIn();
+    assert.match(native.helper.consumeGoogleSignInError(),copy);assert.equal(native.requests.length,0);assert.equal(native.commits.length,0);
+  }
+});

@@ -36,6 +36,10 @@ export const sceneReasons: Record<string, string> = {
   BROKER_UNAVAILABLE: 'The broker is unavailable. No command was sent.',
   DATABASE_UNAVAILABLE: 'The command could not be prepared. Please try again.',
   HISTORY_UNAVAILABLE: 'The broker accepted the command, but its history could not be saved.',
+  SCHEDULE_WINDOW_MISSED: 'The scheduled minute ended before this command could be sent. It was skipped, without catch-up.',
+  SCHEDULE_CHANGED: 'The schedule was edited, paused or removed before this command could be sent. It was skipped.',
+  SCHEDULE_RESULT_UNCONFIRMED: 'This earlier scheduled request has no complete result. Some commands may have arrived; it will not be sent again automatically.',
+  SCHEDULE_COVERAGE_GAP: 'Scheduler history is incomplete for this interval. Earlier events or schedule revisions cannot be reconstructed. No catch-up commands were sent.',
 };
 export function sceneRequestId(value: unknown): string {
   if (typeof value !== 'string' || value.length !== 36 || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) throw new SceneExecutionError('Provide a valid scene request ID.', 400, 'INVALID_SCENE_REQUEST');

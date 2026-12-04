@@ -50,9 +50,9 @@ test('owner can invite, grant access to one home, and revoke membership', {
     const [owner, member, other] = ids;
     await db.query("INSERT INTO email_otps (email, otp, expires_at) VALUES ($1, $2, NOW() + INTERVAL '10 minutes')", [addresses[0], '102938']);
     for (let attempt = 0; attempt < 5; attempt++) {
-      await assert.rejects(authService.verifyEmailOtp(addresses[0], '493821'), /Invalid or expired/);
+      await assert.rejects(authService.verifyEmailOtp(addresses[0], '493821'), error => error.code === (attempt === 4 ? 'OTP_ATTEMPTS_EXHAUSTED' : 'OTP_INVALID'));
     }
-    await assert.rejects(authService.verifyEmailOtp(addresses[0], '102938'), /Invalid or expired/);
+    await assert.rejects(authService.verifyEmailOtp(addresses[0], '102938'), error => error.code === 'OTP_ATTEMPTS_EXHAUSTED');
     await db.query("INSERT INTO email_otps (email, otp, expires_at) VALUES ($1, $2, NOW() + INTERVAL '10 minutes')", [addresses[1], '102938']);
     const verification = await Promise.allSettled([
       authService.verifyEmailOtp(addresses[1], '102938'),
@@ -285,10 +285,15 @@ test('owner can invite, grant access to one home, and revoke membership', {
     await deviceService.handleTelemetryUpdate(meter.deviceId, { energy_kwh: 10.4, power: 130 });
     await deviceService.handleTelemetryUpdate(meter.deviceId, { energy_kwh: 0, power: 130 });
     const energy = (await (await request(owner, '/devices/' + meter.deviceId + '/energy?period=month')).json());
-    assert.equal(energy.periods[0].kwh, 0.4);
+    // Legacy frames have no measurement time. Retain the counter increase
+    // without attributing it to a day using the server's receipt clock.
+    assert.equal(energy.periods[0].kwh, 0);
+    assert.equal(energy.periods[0].unallocatedKwh, 0.4);
+    assert.ok(energy.periods[0].gaps > 0);
     assert.equal(energy.watts, 100);
     const daily = await (await request(owner, '/devices/' + meter.deviceId + '/energy?period=day')).json();
-    assert.equal(daily.periods[0].kwh, 0.4);
+    assert.equal(daily.periods[0].kwh, 0);
+    assert.equal(daily.periods[0].unallocatedKwh, 0.4);
     const alertFeed = (await (await request(owner, '/notifications')).json()).notifications;
     assert.equal(alertFeed.filter(item => item.detail?.includes('configured limit')).length, 1);
 

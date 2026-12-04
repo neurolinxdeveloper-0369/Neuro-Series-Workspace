@@ -2125,7 +2125,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               {/* Time Schedule Options (if schedule selected) */}
               {routineDraftType === 'schedule' && (
                 <div className="bg-sky-50/70 rounded-2xl p-3.5 border border-sky-100 space-y-3">
-                  <p className="text-xs leading-relaxed text-slate-600">Saving or enabling this schedule waits for the selected ON/OFF times. It does not switch devices immediately.</p>
+                  <p className="text-xs leading-relaxed text-slate-600">Saving or enabling this schedule waits for the selected ON/OFF times. It does not switch devices immediately. Missed minutes are skipped; review Routine history for skipped events and gaps in monitoring.</p>
                   <div className="flex items-center justify-between pb-1 border-b border-sky-100">
                     <div>
                       <span className="text-xs font-bold text-slate-800 block">Switch State Schedule (IST)</span>

@@ -55,8 +55,8 @@ test('scheduled off overrides an on action and the failure count is accurate', a
   assert.deepEqual(outcome.results.map(result => result.target), ['off', 'off']);
   assert.equal(outcome.results[0].delivery, 'broker_accepted'); assert.equal(outcome.hardwareConfirmed, false);
   assert.deepEqual(send.mock.calls.map(call => call.arguments), [
-    ['panel', 1, 'off', 'test-run'],
-    ['offline', 1, 'off', 'test-run'],
+    ['panel', 1, 'off', 'test-run', owner],
+    ['offline', 1, 'off', 'test-run', owner],
   ]);
 });
 

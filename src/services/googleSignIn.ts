@@ -1,19 +1,19 @@
 import { App as NativeApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
-import { api, ApiError } from './api';
+import { api } from './api';
 import { authApi, authStorage, type AuthResponse } from './auth';
-import { clearGoogleTransaction, GOOGLE_EMAIL_VERIFICATION_MESSAGE, GOOGLE_SIGNIN_EVENT, isNativeGoogleState, parseGoogleNativeCallback, queueGoogleSignInError, readGoogleTransaction } from '../utils/googleSignIn';
+import { clearGoogleTransaction, GOOGLE_SIGNIN_EVENT, googleFailureKind, googleFailureMessage, type GoogleFailureKind, isNativeGoogleState, parseGoogleNativeCallback, queueGoogleSignInError, readGoogleTransaction } from '../utils/googleSignIn';
 
 let nativeListenerInstalled = false;
 let nativeReturn: { url: string; failed: boolean; message?: string } | null = null;
 const inFlight = new Set<string>();
 const failureMessage = 'Google sign-in could not be completed. Please start sign-in again.';
 export function getGoogleNativeReturn() { return nativeReturn; }
-function returnToNative(values: { code?: string; error?: string; state: string }) {
+function returnToNative(values: { code?: string; error?: GoogleFailureKind; state: string }) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
-  nativeReturn = { url: `in.neurolinx.neuroseries://auth?${params}`, failed: !!values.error, ...(values.error === 'email_verification_required' ? { message: GOOGLE_EMAIL_VERIFICATION_MESSAGE } : {}) };
+  nativeReturn = { url: `in.neurolinx.neuroseries://auth?${params}`, failed: !!values.error, ...(values.error ? { message: googleFailureMessage(values.error) } : {}) };
   try { window.location.assign(nativeReturn.url); } catch { /* A visible return link supplies the required user gesture. */ }
 }
 
@@ -38,7 +38,7 @@ export async function completeGoogleNativeCallback(value: string, bootstrap = fa
   } catch (error) {
     if (readGoogleTransaction()?.state !== pending.state) return false;
     clearGoogleTransaction(pending.state);
-    const message = callback.error === 'email_verification_required' || error instanceof ApiError && error.status === 409 ? GOOGLE_EMAIL_VERIFICATION_MESSAGE : failureMessage;
+    const message = googleFailureMessage(callback.error || googleFailureKind(error));
     if (bootstrap) queueGoogleSignInError(message); else notify({ error: message });
     return false;
   } finally {
@@ -71,11 +71,11 @@ async function completeHostedRedirect(): Promise<void> {
     authStorage.setSession(result.token, result.user);
     clearGoogleTransaction(pending.state);
   } catch (error) {
-    const emailRequired = error instanceof ApiError && error.status === 409;
+    const kind = googleFailureKind(error);
     if (nativeState) {
-      returnToNative({ error: emailRequired ? 'email_verification_required' : 'google_signin_failed', state });
+      returnToNative({ error: kind, state });
     } else if (pending?.state === state) clearGoogleTransaction(state);
-    if (!nativeState) queueGoogleSignInError(emailRequired ? GOOGLE_EMAIL_VERIFICATION_MESSAGE : failureMessage);
+    if (!nativeState) queueGoogleSignInError(googleFailureMessage(kind));
   }
 }
 

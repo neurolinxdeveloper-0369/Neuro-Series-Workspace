@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { authApi, authStorage, GOOGLE_WEB_CLIENT_ID, type UserProfile } from '../services/auth';
-import { ApiError } from '../services/api';
-import { clearGoogleTransaction, consumeGoogleSignInError, createGoogleTransaction, GOOGLE_SIGNIN_EVENT, googleAuthorizationUrl, readGoogleTransaction, saveGoogleTransaction } from '../utils/googleSignIn';
+import { clearGoogleTransaction, consumeGoogleSignInError, createGoogleTransaction, GOOGLE_SIGNIN_EVENT, googleAuthorizationUrl, googleFailureKind, googleFailureMessage, readGoogleTransaction, saveGoogleTransaction } from '../utils/googleSignIn';
 
 interface GoogleOptions {
   isOpen: boolean; onSuccess: (user: UserProfile) => void; onError: (message: string) => void; onLoading: (loading: boolean) => void;
@@ -86,9 +85,7 @@ export function useGoogleSignIn(options: GoogleOptions) {
               authStorage.setSession(response.token, response.user);
               active.current = false; setPending(false); actions.current.onLoading(false); actions.current.onSuccess(response.user);
             } catch (error) {
-              fail(error instanceof ApiError && error.status === 409
-                ? error.message.replace(/^API Error \[409\]:\s*/, '')
-                : 'Google sign-in could not be verified. Check your connection and try again.');
+              fail(googleFailureMessage(googleFailureKind(error)));
             }
           })(); },
         }).requestAccessToken({ prompt: 'select_account' });

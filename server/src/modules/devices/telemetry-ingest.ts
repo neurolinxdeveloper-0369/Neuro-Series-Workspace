@@ -2,12 +2,15 @@ import { db } from '../../config/database.js';
 import { getDeviceModel } from '../../config/device-models.js';
 import { markObserved } from '../history/history.service.js';
 import { socketManager } from '../websocket/socket.server.js';
-import { finiteMetric, nextEnergyBaseline, normalizeReadings, normalizeSwitches, telemetryTiming, type TelemetryMetadata } from './telemetry.js';
+import { energyTiming,maximumEnergyDelayMs } from '../history/energy-policy.js';
+import { persistEnergyReading } from '../history/energy-ingest.js';
+import { finiteMetric, normalizeReadings, normalizeSwitches, telemetryTiming, type TelemetryMetadata } from './telemetry.js';
 
 /** Reports are serialized across connections and replicas, including their history. */
 export async function persistDeviceReport(deviceId: string, data: Record<string, any>, kind: 'heartbeat' | 'telemetry', metadata: TelemetryMetadata = {}) {
   const timing = telemetryTiming(data, metadata);
-  if (!timing || !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId)) return;
+  const meterTiming = kind === 'telemetry' ? energyTiming(data,metadata) : null;
+  if ((!timing && !meterTiming) || !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId)) return;
   const switches = kind === 'telemetry' ? normalizeSwitches(data.switches ?? data.payload ?? data.state ?? data) : {};
   const readings = kind === 'telemetry' ? normalizeReadings(data.readings) : [];
   const metrics: Record<string, number> = {};
@@ -23,36 +26,37 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
     if (metrics.energy_kwh === undefined && metrics.energy_wh !== undefined) metrics.energy_kwh = metrics.energy_wh / 1000;
     if (typeof data.relay === 'boolean' && switches['1'] === undefined) switches['1'] = data.relay;
   }
+  const energyCounter = metrics.energy_kwh,energyWh=metrics.energy_wh;
+  delete metrics.energy_kwh;delete metrics.energy_wh;
   const rssi = finiteMetric(data.rssi, 256, true);
   const uptime = finiteMetric(data.uptime_sec, 2147483647);
   const tripReason = kind === 'telemetry' && typeof data.trip_reason === 'string' && data.trip_reason.length <= 255 ? data.trip_reason : null;
   const alerts = kind === 'telemetry' && data.alerts && typeof data.alerts === 'object' && !Array.isArray(data.alerts)
     ? Object.fromEntries(Object.entries(data.alerts).filter(([key, value]) => /^[A-Za-z0-9_-]{1,64}$/.test(key) && typeof value === 'boolean').slice(0, 64)) : null;
-  if (!Object.keys(switches).length && !readings.length && !Object.keys(metrics).length && typeof data.online !== 'boolean' && rssi === null && uptime === null && tripReason === null && !Object.keys(alerts ?? {}).length) return;
+  if ((!timing && (energyCounter === undefined || !meterTiming)) || !Object.keys(switches).length && !readings.length && !Object.keys(metrics).length && energyCounter === undefined && typeof data.online !== 'boolean' && rssi === null && uptime === null && tripReason === null && !Object.keys(alerts ?? {}).length) return;
   const client = await db.connect();
   let broadcast: Record<string, unknown> | undefined;
   try {
     await client.query('BEGIN');
     const stored = (await client.query('SELECT * FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
     if (!stored) { await client.query('ROLLBACK'); return; }
+    const meter = ['EM1','EMS1','EM3','EMS3'].includes(stored.model_code) && energyCounter !== undefined && meterTiming && Date.parse(meterTiming.at) >= Date.now()-maximumEnergyDelayMs
+      ? await persistEnergyReading(client,stored,energyCounter,energyWh,meterTiming) : null;
     const sourceTimes = stored.telemetry_source_at ?? {};
     const streamTimes = stored.telemetry_stream_at ?? {};
     const previousSource = Date.parse(sourceTimes[kind] ?? '');
-    const eventTime = Date.parse(timing.reportedAt);
-    const sourceTime = Date.parse(timing.sourceReportedAt ?? timing.reportedAt);
+    const eventTime = timing ? Date.parse(timing.reportedAt) : NaN;
+    const sourceTime = timing ? Date.parse(timing.sourceReportedAt ?? timing.reportedAt) : NaN;
     const recent: string[] = Array.isArray(stored.telemetry_recent_ids) ? stored.telemetry_recent_ids : [];
-    const identity = timing.messageId ? kind + ':' + timing.messageId : undefined;
+    const identity = timing?.messageId ? kind + ':' + timing.messageId : undefined;
     // An explicitly old event must not refresh liveness, counters, history or alerts.
-    if (eventTime < Date.now() - 12000 || eventTime < Date.parse(streamTimes[kind] ?? '') || timing.sourceTimestamp && sourceTime <= previousSource || identity && recent.includes(identity)) {
-      await client.query('ROLLBACK'); return;
-    }
+    const live = timing && !(eventTime < Date.now() - 12000 || eventTime < Date.parse(streamTimes[kind] ?? '') || timing.sourceTimestamp && sourceTime <= previousSource || identity && recent.includes(identity));
+    if (live) {
     if (timing.sourceTimestamp) sourceTimes[kind] = timing.sourceReportedAt;
     streamTimes[kind] = timing.reportedAt;
     const ids = identity ? [...recent, identity].slice(-128) : recent;
     const reportSwitches = Object.fromEntries(Object.entries(switches).filter(([channel]) => getDeviceModel(stored.model_code)?.relayControls.some(control => control.channel === Number(channel)) || stored.model_code === 'GATE' && channel === '1'));
     const hasSwitchReport = Object.keys(reportSwitches).length > 0;
-    const energy = metrics.energy_kwh;
-    const baseline = energy === undefined ? stored.energy_counter_baseline : nextEnergyBaseline(stored.energy_counter_baseline ?? stored.energy_kwh, energy, timing.sourceTimestamp);
     const isOnline = eventTime < new Date(stored.last_seen_at ?? 0).getTime() ? stored.is_online === true : typeof data.online === 'boolean' ? data.online : true;
     const report = (await client.query(
       `UPDATE devices SET switches=COALESCE(switches,'{}'::jsonb)||$2::jsonb,
@@ -66,14 +70,12 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
         frequency=COALESCE(($8::jsonb->>'frequency')::numeric,frequency),energy_kwh=COALESCE(($8::jsonb->>'energy_kwh')::numeric,energy_kwh),
         energy_wh=COALESCE(($8::jsonb->>'energy_wh')::numeric,energy_wh),
         relay=COALESCE(($2::jsonb->>'1')::boolean,relay),trip_reason=COALESCE($9,trip_reason),alerts=COALESCE($10::jsonb,alerts),
-        energy_counter_baseline=$11,energy_reported_at=CASE WHEN $12 THEN $4::timestamptz ELSE energy_reported_at END,
-        energy_time_verified=CASE WHEN $12 THEN $13 ELSE energy_time_verified END,
         energy_data=COALESCE(energy_data,'{}'::jsonb)||$8::jsonb,
-        telemetry_reported_at=CASE WHEN $14='telemetry' THEN $4::timestamptz ELSE telemetry_reported_at END,
-        telemetry_source_at=$15::jsonb,telemetry_recent_ids=$16::text[],telemetry_stream_at=$17::jsonb,
+        telemetry_reported_at=CASE WHEN $11='telemetry' THEN $4::timestamptz ELSE telemetry_reported_at END,
+        telemetry_source_at=$12::jsonb,telemetry_recent_ids=$13::text[],telemetry_stream_at=$14::jsonb,
         last_seen_at=GREATEST(last_seen_at,$4::timestamptz),updated_at=clock_timestamp()
         WHERE id=$1 RETURNING last_seen_at,switches_reported_at,switch_reported_at,energy_reported_at,energy_time_verified`,
-      [stored.id, JSON.stringify(reportSwitches), hasSwitchReport, timing.reportedAt, isOnline, rssi, uptime === null ? null : Math.floor(uptime), JSON.stringify(metrics), tripReason, alerts === null ? null : JSON.stringify(alerts), baseline, energy !== undefined, timing.sourceTimestamp, kind, JSON.stringify(sourceTimes), ids, JSON.stringify(streamTimes)]
+      [stored.id, JSON.stringify(reportSwitches), hasSwitchReport, timing.reportedAt, isOnline, rssi, uptime === null ? null : Math.floor(uptime), JSON.stringify(metrics), tripReason, alerts === null ? null : JSON.stringify(alerts), kind, JSON.stringify(sourceTimes), ids, JSON.stringify(streamTimes)]
     )).rows[0];
     for (const [channel, state] of Object.entries(reportSwitches)) {
       const mapping = getDeviceModel(stored.model_code)?.relayControls.find(control => control.channel === Number(channel));
@@ -85,13 +87,18 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
        FROM jsonb_to_recordset($2::jsonb) AS r(channel int,value jsonb,unit text)
        WHERE e.device_id=$1 AND e.endpoint_index=r.channel AND e.endpoint_type IN ('SENSOR','PHASE')`, [deviceId, JSON.stringify(readings), timing.reportedAt]);
     if (hasSwitchReport) await markObserved(deviceId, reportSwitches, timing.reportedAt, client);
-    await client.query('COMMIT');
     broadcast = { deviceId, switches: reportSwitches, readings, is_online: isOnline, last_seen_at: report.last_seen_at,
       ...(rssi !== null ? { rssi } : {}), ...(uptime !== null ? { uptime_sec: uptime } : {}),
       ...(hasSwitchReport ? { switches_reported_at: report.switches_reported_at, switch_reported_at: report.switch_reported_at, relay: reportSwitches['1'] } : {}),
-      ...metrics, ...(energy !== undefined ? { energy_reported_at: report.energy_reported_at, energy_time_verified: report.energy_time_verified } : {}),
+      ...metrics,...meter,
       ...(tripReason !== null ? { trip_reason: tripReason } : {}), ...(alerts !== null ? { alerts } : {}) };
+    } else if (meter) {
+      // An old measurement updates history/counters only, never live power, liveness or command evidence.
+      broadcast = {deviceId,last_seen_at:stored.last_seen_at,is_online:stored.is_online === true,...meter};
+    }
+    await client.query('COMMIT');
   } catch {
+    broadcast = undefined;
     await client.query('ROLLBACK').catch(() => {});
     console.error('Could not persist device report.');
   } finally { client.release(); }

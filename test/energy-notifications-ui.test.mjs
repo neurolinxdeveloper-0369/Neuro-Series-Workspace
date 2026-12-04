@@ -171,3 +171,12 @@ test('energy card defaults to an honest empty state and only renders supplied fi
   const f = fixture('EnergyGraphCard', { periods: [{ period: 'Real period', kwh: 2.5 }, { period: 'Invalid', kwh: Infinity }] });
   assert.match(f.text(), /Real period/); assert.match(f.text(), /2.5\s+kWh/); assert.doesNotMatch(f.text(), /Invalid/);
 });
+
+test('energy gaps remain distinct from a measured zero in actual history and overview renders', async () => {
+  const response={periods:[{period:'Gap day',kwh:0,unallocatedKwh:1.5,gaps:2,allocatedSamples:0},{period:'Measured zero',kwh:0,gaps:0,allocatedSamples:1}],
+    watts:100,measuredAt:'2026-12-04T00:00:00Z',sourceTimeVerified:true,gaps:[{startAt:'2026-12-03T18:29:59Z',endAt:'2026-12-03T18:30:01Z',kwh:1.5,reason:'cross_day_interval'}]};
+  const history=fixture('HistoryPanel',{kind:'energy',id:'meter',onClose(){}},{get:async()=>response});
+  await settle();history.render();assert.match(history.text(),/No allocated interval/);assert.match(history.text(),/1\.5.*unallocated|unallocated.*1\.5/i);
+  assert.match(history.text(),/midnight in IST/);assert.match(history.text(),/Measured zero/);assert.match(history.text(),/0\s+kWh/);history.unmount();
+  const card=fixture('EnergyGraphCard',{periods:response.periods});assert.match(card.text(),/No allocated interval/);assert.match(card.text(),/1\.5/);
+});

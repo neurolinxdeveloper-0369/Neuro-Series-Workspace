@@ -1,19 +1,17 @@
 import dotenv from 'dotenv';
 import { serverConnectionEnvironment } from './connection-environment.js';
+import { databaseUrlForRuntime, requireJwtSecret } from './secret-policy.js';
 dotenv.config();
 const connectionEnvironment = serverConnectionEnvironment(process.env);
 
-const jwtSecret = process.env.JWT_SECRET;
-if (!jwtSecret || Buffer.byteLength(jwtSecret) < 32) {
-  throw new Error('Set JWT_SECRET to a randomly generated secret of at least 32 bytes');
-}
+const jwtSecret = requireJwtSecret(process.env.JWT_SECRET);
 
 export const ENV = {
   NODE_ENV: process.env.NODE_ENV || 'development',
   APP_ENV: connectionEnvironment.environment,
   API_PUBLIC_BASE_URL: connectionEnvironment.apiBaseUrl,
   PORT: parseInt(process.env.PORT || '3056', 10),
-  DATABASE_URL: process.env.DATABASE_URL || 'postgresql://localhost:5439/neurolinx_smart_workspace',
+  DATABASE_URL: databaseUrlForRuntime(process.env),
   JWT_SECRET: jwtSecret,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '30d',
 
