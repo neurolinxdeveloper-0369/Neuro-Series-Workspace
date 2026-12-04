@@ -1,12 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../services/api';
+import { authStorage } from '../services/auth';
 import { Modal } from './Modal';
 
 type Outcome = 'sent' | 'pending' | 'observed' | 'unconfirmed' | 'failed' | 'reported';
 type Command = { id: string; deviceId?: string; hardwareId?: string; channel: number; target: boolean; outcome: Outcome; created_at?: string; observed_at?: string; failure?: string; device?: string };
 type RunAction = { index?: number; deviceId?: string; device?: string; channel?: number; switchName?: string; target?: 'on' | 'off' | boolean; sent: boolean; delivery?: 'broker_accepted' | 'not_sent' | 'unconfirmed'; hardwareConfirmed?: boolean; code?: string; reason?: string };
 type Run = { id: string; name: string; created_at: string; scheduled_at?: string; results: RunAction[] | null; commands: Command[] };
-type Energy = { periods: { period: string; kwh: number }[]; watts: number | null };
+type Energy = { periods: { period: string; kwh: number; samples?: number }[]; watts: number | null; lastReportedAt?: string | null; sourceTimeVerified?: boolean; refreshedAt?: string };
 
 const labels: Record<Outcome, string> = {
   pending: 'Awaiting broker acknowledgement', sent: 'Broker accepted — awaiting telemetry', observed: 'Matching state reported',
@@ -14,7 +15,7 @@ const labels: Record<Outcome, string> = {
 };
 
 function when(date: string) {
-  return new Date(date).toLocaleString();
+  return Number.isFinite(Date.parse(date)) ? new Date(date).toLocaleString() : 'Time unavailable';
 }
 
 function CommandList({ commands, showTarget = true }: { commands: Command[]; showTarget?: boolean }) {
@@ -68,30 +69,55 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const path = '/devices/' + encodeURIComponent(id);
+  const scopeKey = kind + ':' + id + ':' + period;
+  const [loadedScope, setLoadedScope] = useState('');
+  const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
+  const mounted = useRef(true);
+  const latest = useRef({ scopeKey, canManage, revision: 0 });
+  if (latest.current.scopeKey !== scopeKey) latest.current = { scopeKey, canManage, revision: latest.current.revision + 1 };
+  latest.current.canManage = canManage;
+  const scopeRevision = latest.current.revision;
+  const saveWork = useRef<number | null>(null);
+  const dirtyThreshold = useRef(false);
+  const thresholdKey = kind + ':' + id;
+  const thresholdScope = useRef(thresholdKey);
+  if (thresholdScope.current !== thresholdKey) { thresholdScope.current = thresholdKey; dirtyThreshold.current = false; }
+  const current = () => mounted.current && latest.current.scopeKey === scopeKey && latest.current.revision === scopeRevision && authStorage.isCurrentSession(sessionIdentity);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { setSaving(false); }, [scopeKey]);
+  const visibleCommands = loadedScope === scopeKey ? commands : [];
+  const visibleRuns = loadedScope === scopeKey ? runs : [];
+  const visibleEnergy = loadedScope === scopeKey ? energy : undefined;
 
   useEffect(() => {
     let active = true;
     async function load() {
       setLoading(true);
       setError('');
+      setMessage('');
       try {
         if (kind === 'device') {
           const response = await api.get<{ entries: Command[] }>(path + '/activity');
-          if (active) setCommands(response.entries);
+          if (!Array.isArray(response.entries)) throw new Error('Invalid history response');
+          if (active && current()) { setCommands(response.entries); setLoadedScope(scopeKey); }
         } else if (kind === 'routines') {
           const response = await api.get<{ runs: Run[] }>('/routines/history/' + encodeURIComponent(id));
-          if (active) setRuns(response.runs);
+          if (!Array.isArray(response.runs)) throw new Error('Invalid history response');
+          if (active && current()) { setRuns(response.runs); setLoadedScope(scopeKey); }
         } else {
           const response = await api.get<Energy>(path + '/energy?period=' + period);
-          if (active) {
+          if (!Array.isArray(response.periods) || response.periods.some(point => !point || typeof point.period !== 'string' || !Number.isFinite(point.kwh) || point.kwh < 0)
+            || response.watts !== null && (!Number.isFinite(response.watts) || response.watts <= 0)) throw new Error('Invalid energy response');
+          if (active && current()) {
             setEnergy(response);
-            setWatts(response.watts === null ? '' : String(response.watts));
+            setLoadedScope(scopeKey);
+            if (!dirtyThreshold.current) setWatts(response.watts === null ? '' : String(response.watts));
           }
         }
       } catch {
-        if (active) setError('Could not load history. Try refreshing.');
+        if (active && current()) setError('Could not refresh history. Any previously loaded records may be out of date. Try refreshing.');
       } finally {
-        if (active) setLoading(false);
+        if (active && current()) setLoading(false);
       }
     }
     void load();
@@ -100,31 +126,37 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (saveWork.current === scopeRevision || !current() || !latest.current.canManage || kind !== 'energy' || loadedScope !== scopeKey) return;
     const value = watts.trim() ? Number(watts) : null;
     if (value !== null && (!Number.isFinite(value) || value <= 0 || value > 1e9)) {
       setError('Enter a positive number of watts.');
       return;
     }
+    saveWork.current = scopeRevision;
     setSaving(true);
     setError('');
     setMessage('');
     try {
-      await api.put(path + '/energy-threshold', { watts: value });
+      const response = await api.put<{ success: boolean }>(path + '/energy-threshold', { watts: value });
+      if (!current() || !latest.current.canManage) return;
+      if (response.success !== true) throw new Error('Missing threshold acknowledgement');
+      dirtyThreshold.current = false;
       setMessage(value === null ? 'Threshold removed.' : 'Threshold saved.');
     } catch {
-      setError('Threshold could not be saved.');
+      if (current()) setError('Threshold could not be saved.');
     } finally {
-      setSaving(false);
+      if (saveWork.current === scopeRevision) saveWork.current = null;
+      if (current()) setSaving(false);
     }
   }
 
-  const maxKwh = Math.max(0.001, ...(energy?.periods ?? []).map(point => point.kwh));
+  const maxKwh = Math.max(0.001, ...(visibleEnergy?.periods ?? []).map(point => point.kwh));
 
   return <Modal title={kind === 'device' ? 'Device activity' : kind === 'routines' ? 'Routine history' : 'Energy history'} onClose={onClose}>
     <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={() => setRevision(value => value + 1)} className="min-h-11 rounded-lg bg-slate-100 px-3 text-sm font-semibold">Refresh</button>
+      <button type="button" disabled={saving} onClick={() => setRevision(value => value + 1)} className="min-h-11 rounded-lg bg-slate-100 px-3 text-sm font-semibold">Refresh</button>
       {kind === 'energy' && (['day', 'month'] as const).map(value =>
-        <button key={value} type="button" aria-pressed={value === period} onClick={() => setPeriod(value)}
+        <button key={value} type="button" disabled={saving} aria-pressed={value === period} onClick={() => setPeriod(value)}
           className="min-h-11 rounded-lg border border-slate-200 px-3 text-sm font-semibold aria-pressed:bg-sky-100">
           {value === 'day' ? 'Daily' : 'Monthly'}
         </button>
@@ -133,30 +165,33 @@ export function HistoryPanel({ kind, id, canManage, onClose, refreshRevision }: 
     {loading && <p role="status" className="py-3 text-sm">Loading…</p>}
     {error && <p role="alert" className="py-2 text-sm text-rose-800">{error}</p>}
     {kind === 'device' && <>
-      {!loading && !error && !commands.length && <p className="py-3 text-sm">No recorded commands yet.</p>}
-      <CommandList commands={commands} />
+      {!loading && !error && !visibleCommands.length && <p className="py-3 text-sm">No recorded commands yet.</p>}
+      <p className="mt-3 text-xs text-slate-600">Past reports describe the state at their recorded time. They do not confirm the current state.</p>
+      <CommandList commands={visibleCommands} />
     </>}
     {kind === 'routines' && <>
-      {!loading && !error && !runs.length && <p className="py-3 text-sm">No routine runs recorded for this location yet.</p>}
-      {runs.map(run => <details key={run.id} className="my-2 rounded-xl border border-slate-200 p-3">
+      {!loading && !error && !visibleRuns.length && <p className="py-3 text-sm">No routine runs recorded for this location yet.</p>}
+      {visibleRuns.map(run => <details key={run.id} className="my-2 rounded-xl border border-slate-200 p-3">
         <summary className="cursor-pointer text-sm font-semibold">{run.name} · {run.scheduled_at ? 'Scheduled' : 'Manual'} · {when(run.scheduled_at ?? run.created_at)}</summary>
         <RoutineRunDetails run={run} />
       </details>)}
     </>}
     {kind === 'energy' && <>
-      <p className="my-3 text-sm text-slate-600">Observed increases in the meter’s cumulative energy counter, grouped in IST. The first reading establishes a baseline, and resets start a new baseline.</p>
-      {!loading && !error && !energy?.periods.length && <p className="py-2 text-sm">No energy readings collected yet.</p>}
+      <p className="my-3 text-sm text-slate-600">Recorded increases in the meter’s cumulative counter, grouped in IST. The first reading establishes a baseline. Each increase is assigned to the next accepted report’s day. A counter decrease without a verified source timestamp is excluded until the previous counter is reached, so delayed readings cannot be counted twice. Gaps are not estimated.</p>
+      {visibleEnergy?.lastReportedAt && <p className="mb-3 text-xs text-slate-600">Last accepted energy report: {when(visibleEnergy.lastReportedAt)}. {visibleEnergy.sourceTimeVerified ? 'Device timestamp accepted after age and order checks.' : 'Receipt time; this firmware did not provide a source timestamp.'}</p>}
+      {visibleEnergy && !visibleEnergy.lastReportedAt && <p className="mb-3 text-xs text-slate-600">The last energy report time is unavailable. Historical totals do not imply live readings.</p>}
+      {!loading && !error && !visibleEnergy?.periods.length && <p className="py-2 text-sm">No energy readings collected yet.</p>}
       <ul className="space-y-2">
-        {energy?.periods.map(point => <li key={point.period} className="grid grid-cols-[6rem_1fr_auto] items-center gap-2 text-xs sm:text-sm">
+        {visibleEnergy?.periods.map(point => <li key={point.period} className="grid grid-cols-[6rem_1fr_auto] items-center gap-2 text-xs sm:text-sm">
           <span>{point.period}</span>
           <span className="h-2 rounded-full bg-sky-100" aria-hidden="true"><span className="block h-full rounded-full bg-sky-700" style={{ width: `${point.kwh / maxKwh * 100}%` }} /></span>
           <span>{point.kwh.toLocaleString(undefined, { maximumFractionDigits: 4 })} kWh</span>
         </li>)}
       </ul>
-      {canManage && energy && <form className="mt-5 space-y-2 border-t border-slate-200 pt-4" onSubmit={save}>
+      {canManage && visibleEnergy && <form className="mt-5 space-y-2 border-t border-slate-200 pt-4" onSubmit={save}>
         <label className="grid gap-2 text-sm font-semibold">
           Power threshold (W)
-          <input type="number" min="0.01" max="1000000000" step="any" value={watts} onChange={event => setWatts(event.target.value)}
+          <input type="number" disabled={saving} min="0.01" max="1000000000" step="any" value={watts} onChange={event => { dirtyThreshold.current = true; setWatts(event.target.value); }}
             placeholder="Leave blank to turn off" className="min-h-11 rounded-lg border border-slate-300 px-3 text-base" />
         </label>
         <p className="text-xs text-slate-600">Creates an in-app alert when power crosses the threshold from below.</p>

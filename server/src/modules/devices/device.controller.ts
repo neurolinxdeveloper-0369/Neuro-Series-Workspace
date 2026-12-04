@@ -190,13 +190,13 @@ deviceRouter.post('/:id/action', async (req, res) => {
     }
     const chNum = typeof channel === 'number' ? channel : typeof channel === 'string' && /^(?:[1-9]|1[0-2])$/.test(channel) ? Number(channel) : NaN;
     if (action === 'pulse') {
-      return res.json({ success: true, channel: 1, ...await deviceService.pulseGate(id, chNum) });
+      return res.json({ success: true, channel: 1, ...await deviceService.pulseGate(id, chNum, (req as AuthenticatedRequest).user!.id) });
     }
     if (action !== 'on' && action !== 'off' && action !== 'toggle') {
       return res.status(400).json({ success: false, error: 'Invalid switch action' });
     }
 
-    const result = await deviceService.controlSwitch(id, chNum, action);
+    const result = await deviceService.controlSwitch(id, chNum, action, undefined, (req as AuthenticatedRequest).user!.id);
     return res.json({ success: true, ...result });
   } catch (error: unknown) {
     const status = error instanceof GatePulseError ? error.status : error instanceof SwitchCommandError ? ['DATABASE_UNAVAILABLE','COMMAND_UNCONFIRMED','BROKER_UNAVAILABLE'].includes(error.code) ? 503 : 400 : 503;
@@ -227,7 +227,7 @@ deviceRouter.post('/:id/switch-configs', handleSwitchConfigsUpdate);
 // POST /api/devices/:id/reset-energy - Reset energy counter on hardware and database
 deviceRouter.post(['/:id/reset-energy', '/:id/reset_energy'], async (req, res) => {
   try {
-    const receipt = await deviceService.resetEnergy(String(res.locals.managementDeviceId));
+    const receipt = await deviceService.resetEnergy(String(res.locals.managementDeviceId), (req as AuthenticatedRequest).user!.id);
     return res.json({ success: true, ...receipt });
   } catch (error: unknown) {
     return res.status(error instanceof DeviceCommandError ? error.status : 503).json({ success: false, error: error instanceof DeviceCommandError ? error.message : 'Could not send the reset command. Please try again.', code: error instanceof DeviceCommandError ? error.code : 'COMMAND_UNAVAILABLE' });
@@ -250,7 +250,9 @@ deviceRouter.get('/:id/energy', async (req, res, next) => {
     const monthly = req.query.period === 'month';
     const result = await db.query(
       `SELECT to_char(date_trunc(CASE WHEN $2 THEN 'month' ELSE 'day' END, u.day::timestamp),
-            CASE WHEN $2 THEN 'YYYY-MM' ELSE 'YYYY-MM-DD' END) AS period, SUM(u.kwh)::float AS kwh
+            CASE WHEN $2 THEN 'YYYY-MM' ELSE 'YYYY-MM-DD' END) AS period, SUM(u.kwh)::float AS kwh,
+            SUM(u.samples)::int AS samples, MIN(u.first_report_at) AS "firstReportedAt",
+            MAX(u.last_report_at) AS "lastReportedAt", SUM(u.timestamped_samples)::int AS "timestampedSamples"
          FROM energy_usage u JOIN devices d ON d.id = u.device_id
          WHERE d.device_id = $1 AND u.day >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date -
             CASE WHEN $2 THEN INTERVAL '11 months' + (EXTRACT(DAY FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) - 1) * INTERVAL '1 day'
@@ -261,7 +263,10 @@ deviceRouter.get('/:id/energy', async (req, res, next) => {
       'SELECT t.watts::float FROM energy_thresholds t JOIN devices d ON d.id = t.device_id WHERE d.device_id = $1',
       [req.params.id]
     );
-    res.json({ periods: result.rows, watts: thresholds.rows[0]?.watts ?? null });
+    const freshness = (await db.query('SELECT energy_reported_at,energy_time_verified FROM devices WHERE device_id=$1', [req.params.id])).rows[0];
+    res.json({ periods: result.rows, watts: thresholds.rows[0]?.watts ?? null,
+      lastReportedAt: freshness?.energy_reported_at ?? null, sourceTimeVerified: freshness?.energy_time_verified === true,
+      refreshedAt: new Date().toISOString() });
   } catch (error) { next(error); }
 });
 

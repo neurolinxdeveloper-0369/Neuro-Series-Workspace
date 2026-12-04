@@ -142,8 +142,10 @@ test('manual scenes report per-switch broker outcomes and deduplicate durable re
       const d = await device(h), s = await scene(owner, h, [action(d.id)]), before = publish.mock.calls.length;
       await db.query("UPDATE devices SET last_seen_at=clock_timestamp()+INTERVAL '1 day' WHERE id=$1", [d.id]);
       assert.equal((await result(await request(owner, s.id))).results[0].code, 'DEVICE_OFFLINE'); assert.equal(publish.mock.calls.length, before);
-      const query = db.query; child.mock.method(db, 'query', function (sql, ...args) { if (typeof sql === 'string' && sql.startsWith('SELECT * FROM routines WHERE id::text')) throw new Error('PRIVATE DB lookup details'); return query.call(db, sql, ...args); });
+      let intercepted = 0;
+      const query = db.query; child.mock.method(db, 'query', function (sql, ...args) { if (typeof sql === 'string' && /\bFROM routines WHERE id::text\s*=\s*\$1\b/i.test(sql)) { intercepted++; throw new Error('PRIVATE DB lookup details'); } return query.call(db, sql, ...args); });
       const response = await request(owner, s.id); assert.equal(response.status, 503); const data = await response.json(); assert.equal(data.code, 'SCENE_UNAVAILABLE'); assert.equal(JSON.stringify(data).includes('PRIVATE'), false);
+      assert.equal(intercepted, 1); assert.equal(publish.mock.calls.length, before);
     });
   } finally {
     if (users.length) await db.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [users]);

@@ -101,7 +101,7 @@ export async function browseDatabaseDevices(userId: string, homeId: string, room
   return { success: true, devices, total, page, pageSize };
 }
 
-async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string) {
+async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string, gateBusy?: (deviceId: string) => boolean) {
   const targetFields = kind === 'users' ? 'id,full_name,email,phone_number,created_at' : kind === 'rooms' ? 'id,home_id,name,created_at' : 'id,home_id,room_id,device_id,custom_name,model_code,created_at';
   const record = (await client.query(`SELECT ${targetFields} FROM ${kind} WHERE id=$1`, [id])).rows[0];
   if (!record) throw new DatabaseAdminError('Record no longer exists. Refresh the list.', 404);
@@ -115,6 +115,7 @@ async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string)
   const deviceIdentifiers = [...deviceIds, ...arrays(devices, 'device_id')];
   const unassigned = kind === 'rooms' ? (await client.query('SELECT id FROM devices WHERE room_id=$1 ORDER BY id', [id])).rows : [];
   const affectedDeviceIds = [...deviceIds, ...arrays(unassigned)];
+  if (gateBusy && devices.some(device => gateBusy(String(device.device_id)))) throw new DatabaseAdminError('A gate pulse or its OFF cleanup is still pending. Wait for it to finish before deleting the account.', 409);
   const updates = (await client.query(`SELECT id,status FROM ota_jobs WHERE device_id=ANY($1::uuid[])
     AND (status IN ('queued','downloading') OR (status='unconfirmed' AND download_expires_at>NOW())) ORDER BY id`, [affectedDeviceIds])).rows;
   if (updates.length) throw new DatabaseAdminError('A device in this deletion has an active or unconfirmed firmware update. Confirm the update is finished before deleting.', 409);
@@ -168,11 +169,11 @@ async function deletionScope(client: PoolClient, kind: DatabaseKind, id: string)
   return { kind, id, label, summary: `Permanently delete ${kind === 'users' ? 'user' : kind === 'rooms' ? 'room' : 'device'} “${label}”`, impact, warnings, fingerprint, userId, homeIds, roomIds, deviceIds, deviceIdentifiers, disabledRoutines, revokedUsers: [...new Set(members.map(m => String(m.user_id)))] };
 }
 
-export async function previewDatabaseDeletion(kind: DatabaseKind, id: string, sessionToken: string) {
+export async function previewDatabaseDeletion(kind: DatabaseKind, id: string, sessionToken: string, gateBusy?: (deviceId: string) => boolean) {
   const client = await db.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const scope = await deletionScope(client, kind, id);
+    const scope = await deletionScope(client, kind, id, gateBusy);
     await client.query('COMMIT');
     const token = jwt.sign({ kind, id, fingerprint: scope.fingerprint, session: digest(sessionToken) }, ENV.JWT_SECRET, { algorithm: 'HS256', audience: 'neuro-database-delete-preview', expiresIn: '5m' });
     return { kind, id, label: scope.label, summary: scope.summary, impact: scope.impact, warnings: scope.warnings, confirmation: id, token, expiresAt: new Date(Date.now() + 300000).toISOString() };
@@ -180,7 +181,7 @@ export async function previewDatabaseDeletion(kind: DatabaseKind, id: string, se
   finally { client.release(); }
 }
 
-export async function deleteDatabaseRecord(kind: DatabaseKind, id: string, confirmation: unknown, previewToken: unknown, sessionToken: string) {
+export async function deleteDatabaseRecord(kind: DatabaseKind, id: string, confirmation: unknown, previewToken: unknown, sessionToken: string, gateBusy?: (deviceId: string) => boolean) {
   if (confirmation !== id || typeof previewToken !== 'string' || previewToken.length > 4096) throw new DatabaseAdminError('Type the complete record ID and review the deletion preview first.');
   let expected: jwt.JwtPayload;
   try {
@@ -196,7 +197,7 @@ export async function deleteDatabaseRecord(kind: DatabaseKind, id: string, confi
     // Fixed allowlist. Block concurrent insert/update/delete while impact is rechecked.
     await client.query(`LOCK TABLE users,homes,rooms,devices,routines,home_members,home_invitations,routine_history,device_activity,device_endpoints,
       device_notifications,notification_reads,energy_usage,energy_thresholds,ota_jobs,ota_firmware,auth_identities,email_otps,phone_otps,routine_executions IN SHARE ROW EXCLUSIVE MODE`);
-    const scope = await deletionScope(client, kind, id);
+    const scope = await deletionScope(client, kind, id, gateBusy);
     if (scope.fingerprint !== expected.fingerprint) throw new DatabaseAdminError('Related records changed since the preview. Preview again before deleting.', 409);
     for (const routine of scope.disabledRoutines) {
       const actions = Array.isArray(routine.actions) ? routine.actions.filter((action: { deviceId?: string }) => !scope.deviceIdentifiers.includes(String(action?.deviceId))) : [];

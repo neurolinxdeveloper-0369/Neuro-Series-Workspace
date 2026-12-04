@@ -1,8 +1,12 @@
 import type { useBiometricLock } from '../hooks/useBiometricLock';
+import { useEffect, useRef } from 'react';
 import { HomeWifiSettings } from './HomeWifiSettings';
 import type { Home } from '../services/home';
 import type { useNotifications } from '../hooks/useNotifications';
 import { ArrowLeft, LogOut } from 'lucide-react';
+import type { UserProfile } from '../services/auth';
+import { ProfileEditor } from './ProfileEditor';
+import { AccountDeletion } from './AccountDeletion';
 
 interface SettingsScreenProps {
   isOpen: boolean;
@@ -12,23 +16,30 @@ interface SettingsScreenProps {
   home?: Home | null;
   canManageHome?: boolean;
   onHomeSaved: (home: Home) => void;
-  currentUser?: {
-    full_name?: string | null;
-    email?: string | null;
-    phone_number?: string | null;
-    avatar_url?: string | null;
-  } | null;
+  currentUser?: UserProfile | null;
   onSignOut?: () => void;
+  onProfileSaved?: (user: UserProfile) => void;
+  onAccountDeleted?: (expectedSessionIdentity: string) => void;
   onNotifications: () => void;
   lock: ReturnType<typeof useBiometricLock>;
   notifications: ReturnType<typeof useNotifications>;
 }
 
-export function SettingsScreen({ isOpen, onClose, onOpenSignIn, isSignedIn, currentUser, onSignOut, onNotifications, lock, notifications, home, canManageHome, onHomeSaved }: SettingsScreenProps) {
+export function SettingsScreen({ isOpen, onClose, onOpenSignIn, isSignedIn, currentUser, onSignOut, onProfileSaved, onAccountDeleted, onNotifications, lock, notifications, home, canManageHome, onHomeSaved }: SettingsScreenProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (isOpen && element && !element.open) element.showModal();
+    return () => {
+      element?.close();
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [isOpen]);
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-[var(--app-background)] text-slate-900" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <dialog ref={dialog} onCancel={event=>{event.preventDefault();onClose();}} className="fixed inset-0 z-50 m-0 h-full max-h-none w-full max-w-none overflow-y-auto border-0 bg-[var(--app-background)] p-0 text-slate-900" aria-labelledby="settings-title">
       <header className="sticky top-0 flex items-center gap-3 border-b border-slate-200 bg-[var(--app-background)] px-4 pb-3 pt-[calc(0.75rem+var(--safe-inset-top))] sm:px-6">
         <button type="button" aria-label="Close settings" onClick={onClose}
           className="grid size-11 place-items-center rounded-full bg-white">
@@ -47,20 +58,21 @@ export function SettingsScreen({ isOpen, onClose, onOpenSignIn, isSignedIn, curr
               <LogOut className="size-4" aria-hidden="true" /> Sign out
             </button>
           ) : (
-            <button type="button" onClick={onOpenSignIn} className="mt-3 min-h-11 rounded-xl bg-sky-700 px-4 text-sm font-semibold text-white">
+            <button type="button" onClick={() => { onClose(); onOpenSignIn(); }} className="mt-3 min-h-11 rounded-xl bg-sky-700 px-4 text-sm font-semibold text-white">
               Sign in
             </button>
           )}
         </section>
         {isSignedIn && (
           <>
+            {currentUser && <ProfileEditor user={currentUser} onSaved={onProfileSaved} />}
             {home && canManageHome && <HomeWifiSettings key={home.id} home={home} onSaved={onHomeSaved} />}
             <section className="space-y-2 rounded-3xl bg-white p-5 shadow-sm">
               <h2 className="font-semibold">Notifications</h2>
               <p className="text-sm text-slate-700">Device activity is saved in the app. System alerts depend on your device or browser permissions.</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={onNotifications} className="min-h-11 rounded-xl bg-slate-100 px-3 text-sm font-semibold">View notifications</button>
-                <button type="button" onClick={() => void notifications.setSystemEnabled(!notifications.enabled)}
+                <button type="button" onClick={() => { onClose(); onNotifications(); }} className="min-h-11 rounded-xl bg-slate-100 px-3 text-sm font-semibold">View notifications</button>
+                <button type="button" disabled={notifications.systemBusy} onClick={() => void notifications.setSystemEnabled(!notifications.enabled)}
                   className="min-h-11 rounded-xl bg-slate-100 px-3 text-sm font-semibold">
                   {notifications.enabled ? 'Turn off system alerts' : 'Enable system alerts'}
                 </button>
@@ -78,6 +90,7 @@ export function SettingsScreen({ isOpen, onClose, onOpenSignIn, isSignedIn, curr
               </button>}
               {lock.error && <p role="alert" className="text-sm text-rose-800">{lock.error}</p>}
             </section>
+            {currentUser && onAccountDeleted && <AccountDeletion key={currentUser.id} userId={currentUser.id} onDeleted={onAccountDeleted} />}
           </>
         )}
         <section className="space-y-2 rounded-3xl bg-white p-5 shadow-sm">
@@ -87,6 +100,6 @@ export function SettingsScreen({ isOpen, onClose, onOpenSignIn, isSignedIn, curr
           </p>
         </section>
       </main>
-    </div>
+    </dialog>
   );
 }

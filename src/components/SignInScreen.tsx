@@ -1,4 +1,5 @@
 import type { HelpTopic } from './HelpCenter';
+import { HomeInvitationOpenApp } from './HomeInvitationOpenApp';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { ArrowLeft, X, Loader2, AlertCircle, Mail, RotateCw, CheckCircle2 } from 'lucide-react';
 import { getAssetUrl } from '../utils/assets';
@@ -40,13 +41,14 @@ function saveRememberedIdentifier(method: SignInMethod, identifier: string, reme
 const boundedSeconds = (value: number | undefined, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(3600, Math.ceil(value))) : fallback;
 
 interface SignInScreenProps {
+  invitationCode?: string;
   isOpen: boolean;
   onClose: () => void;
   onHelp: (topic: HelpTopic) => void;
   onSignInSuccess?: (user: UserProfile) => void;
 }
 
-export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp }: SignInScreenProps) => {
+export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitationCode }: SignInScreenProps) => {
   const [preference] = useState(readRememberedIdentifier);
   const [step, setStep] = useState<'identifier' | 'otp'>('identifier');
   const [authMethod, setAuthMethod] = useState<SignInMethod>(preference?.method || 'whatsapp');
@@ -264,6 +266,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp }: SignI
 
       {/* Main Content Area */}
       <main className="w-full max-w-md mx-auto px-6 py-4 sm:py-10 shrink-0 flex flex-col items-center justify-center flex-1">
+        {invitationCode && <div className="mb-4 w-full"><HomeInvitationOpenApp code={invitationCode} /></div>}
         {/* Step 1: Identifier Entry */}
         {step === 'identifier' && (
           <div className="w-full flex flex-col items-center animate-in fade-in duration-200">

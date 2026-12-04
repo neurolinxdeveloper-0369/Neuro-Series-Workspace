@@ -1,4 +1,5 @@
 import { db } from '../../config/database.js';
+import type { PoolClient } from 'pg';
 
 export async function initializeHistory() {
   await db.query(`
@@ -29,7 +30,8 @@ export async function initializeHistory() {
     BEGIN
       IF NEW.switches IS DISTINCT FROM OLD.switches THEN
         INSERT INTO device_activity (device_id, channel, target, status, observed_at)
-        SELECT NEW.id, reported.channel, reported.value = 'true'::jsonb, 'reported', clock_timestamp()
+        SELECT NEW.id, reported.channel, reported.value = 'true'::jsonb, 'reported',
+          COALESCE((NEW.switch_reported_at ->> reported.key)::timestamptz, clock_timestamp())
           FROM (
             SELECT key, value, CASE WHEN key ~ '^([1-9]|1[0-2])$' THEN key::int END AS channel
             FROM jsonb_each(NEW.switches)
@@ -59,14 +61,25 @@ export async function initializeHistory() {
       watts NUMERIC NOT NULL CHECK (watts > 0),
       above BOOLEAN NOT NULL DEFAULT false
     );
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS first_report_at TIMESTAMPTZ;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS last_report_at TIMESTAMPTZ;
+    ALTER TABLE energy_usage ADD COLUMN IF NOT EXISTS timestamped_samples INTEGER NOT NULL DEFAULT 0;
     CREATE OR REPLACE FUNCTION record_energy_reading() RETURNS TRIGGER LANGUAGE plpgsql AS $$
     DECLARE delta NUMERIC;
     BEGIN
       IF NEW.model_code NOT IN ('EM1','EMS1','EM3','EMS3') THEN RETURN NEW; END IF;
-      IF NEW.energy_kwh IS NOT NULL AND NEW.energy_kwh IS DISTINCT FROM OLD.energy_kwh THEN
-        delta := CASE WHEN OLD.energy_kwh IS NOT NULL AND NEW.energy_kwh >= OLD.energy_kwh THEN NEW.energy_kwh - OLD.energy_kwh ELSE 0 END;
-        INSERT INTO energy_usage VALUES (NEW.id, (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date, delta, 1)
-          ON CONFLICT(device_id, day) DO UPDATE SET kwh = energy_usage.kwh + EXCLUDED.kwh, samples = energy_usage.samples + 1;
+      IF NEW.energy_reported_at IS NOT NULL AND (NEW.energy_reported_at IS DISTINCT FROM OLD.energy_reported_at
+        OR NEW.energy_kwh IS DISTINCT FROM OLD.energy_kwh OR NEW.energy_counter_baseline IS DISTINCT FROM OLD.energy_counter_baseline) THEN
+        delta := CASE WHEN COALESCE(OLD.energy_counter_baseline, OLD.energy_kwh) IS NOT NULL
+          THEN GREATEST(NEW.energy_counter_baseline - COALESCE(OLD.energy_counter_baseline, OLD.energy_kwh), 0) ELSE 0 END;
+        INSERT INTO energy_usage (device_id,day,kwh,samples,first_report_at,last_report_at,timestamped_samples)
+          VALUES (NEW.id, (NEW.energy_reported_at AT TIME ZONE 'Asia/Kolkata')::date, delta, 1,
+            NEW.energy_reported_at,NEW.energy_reported_at,CASE WHEN NEW.energy_time_verified THEN 1 ELSE 0 END)
+          ON CONFLICT(device_id, day) DO UPDATE SET kwh = energy_usage.kwh + EXCLUDED.kwh,
+            samples = energy_usage.samples + 1,
+            first_report_at=LEAST(energy_usage.first_report_at,EXCLUDED.first_report_at),
+            last_report_at=GREATEST(energy_usage.last_report_at,EXCLUDED.last_report_at),
+            timestamped_samples=energy_usage.timestamped_samples+EXCLUDED.timestamped_samples;
       END IF;
       IF NEW.power IS NOT NULL AND NEW.power IS DISTINCT FROM OLD.power THEN
         UPDATE energy_thresholds SET above = NEW.power >= watts
@@ -79,22 +92,24 @@ export async function initializeHistory() {
       RETURN NEW;
     END
     $$;
-    CREATE OR REPLACE TRIGGER energy_reading_event AFTER UPDATE OF energy_kwh, power ON devices
+    CREATE OR REPLACE TRIGGER energy_reading_event AFTER UPDATE OF energy_kwh, power, energy_reported_at ON devices
       FOR EACH ROW EXECUTE FUNCTION record_energy_reading();
   `);
 }
 
-export async function markObserved(deviceIdentifier: string, switches: Record<string, boolean>) {
-  await db.query(`
-    UPDATE device_activity a SET observed_at = clock_timestamp()
+export async function markObserved(deviceIdentifier: string, switches: Record<string, boolean>, reportedAt = new Date().toISOString(), client: Pick<PoolClient, 'query'> = db) {
+  await client.query(`
+    UPDATE device_activity a SET observed_at = $3::timestamptz
     FROM devices d CROSS JOIN LATERAL jsonb_each($2::jsonb) reported
     WHERE d.device_id = $1 AND a.id = (
       SELECT candidate.id FROM device_activity candidate
       WHERE candidate.device_id = d.id AND candidate.channel::text = reported.key
-        AND candidate.created_at > NOW() - INTERVAL '30 seconds' AND candidate.status <> 'reported'
+        AND candidate.created_at > NOW() - INTERVAL '30 seconds' AND candidate.created_at <= $3::timestamptz AND candidate.status <> 'reported'
       ORDER BY candidate.id DESC LIMIT 1
     ) AND to_jsonb(a.target) = reported.value AND a.observed_at IS NULL AND a.status <> 'failed'
-  `, [deviceIdentifier, JSON.stringify(switches)]);
+      AND $3::timestamptz >= clock_timestamp() - INTERVAL '12 seconds'
+      AND $3::timestamptz <= clock_timestamp() + INTERVAL '5 seconds'
+  `, [deviceIdentifier, JSON.stringify(switches), reportedAt]);
 
 }
 

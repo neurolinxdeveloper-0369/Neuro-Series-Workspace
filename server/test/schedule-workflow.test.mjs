@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { dueScheduleTargets, parseScheduleTime, validateSchedule } from '../dist/modules/routines/schedule.js';
+import { dueScheduleTargets, parseScheduleTime, validateSchedule, sameScheduleMinute } from '../dist/modules/routines/schedule.js';
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 const { routineService } = await import('../dist/modules/routines/routine.service.js');
 const { db } = await import('../dist/config/database.js');
@@ -33,11 +33,32 @@ test('invalid and ambiguous times are rejected rather than wrapped into another 
   assert.equal(parseScheduleTime('12:00 AM IST'), 0);
   assert.equal(parseScheduleTime('12:00 PM'), 720);
   assert.equal(parseScheduleTime('23:59'), 1439);
-  for (const value of ['24:00', '25:00', '12:60', '00:30 AM', '13:00 PM']) assert.equal(parseScheduleTime(value), null);
+  for (const value of ['24:00', '25:00', '12:60', '00:30 AM', '13:00 PM', '07:00:30', '12:00:99']) assert.equal(parseScheduleTime(value), null);
   assert.ok(validateSchedule({ type: 'schedule', scheduleTime: '07:00', scheduleOffTime: '07:00' }));
   assert.ok(validateSchedule({ type: 'schedule', scheduleTime: '25:00' }));
   assert.ok(validateSchedule({ type: 'schedule', scheduleTime: '07:00', repeatDays: ['Invalid'] }));
   assert.equal(validateSchedule({ type: 'schedule', scheduleTime: '07:00', scheduleOffTime: '22:00', repeatDays: ['Fri'] }), null);
+});
+
+test('optional times can be explicitly cleared and malformed typed schedules never become due', () => {
+  assert.equal(validateSchedule({ type: 'schedule', scheduleTime: '07:00', scheduleOffTime: null }), null);
+  assert.equal(validateSchedule({ type: 'schedule', scheduleTime: null, scheduleOffTime: '22:00' }), null);
+  assert.ok(validateSchedule({ type: 'schedule', scheduleTime: null, scheduleOffTime: null }));
+  for (const patch of [{ scheduleTime: 700 }, { scheduleOffTime: [] }, { repeatDays: null }, { repeatDays: ['MondayOops'] }, { isActive: 'false' }]) {
+    assert.ok(validateSchedule({ type: 'schedule', scheduleTime: '07:00', ...patch }));
+  }
+  assert.deepEqual(dueScheduleTargets({ ...scheduled, repeat_days: ['MondayOops'] }, new Date('2026-11-23T01:30:00Z')), []);
+  assert.deepEqual(dueScheduleTargets({ ...scheduled, schedule_off_time: null }, new Date('2026-11-20T16:30:00Z')), []);
+});
+
+test('Sunday overnight OFF rolls into Monday and missed windows are never backfilled', () => {
+  const overnight = { ...scheduled, schedule_time: '22:00', schedule_off_time: '06:00', repeat_days: ['Sunday'] };
+  assert.deepEqual(dueScheduleTargets(overnight, new Date('2026-11-22T16:30:59Z')), [true]);
+  assert.deepEqual(dueScheduleTargets(overnight, new Date('2026-11-23T00:30:59Z')), [false]);
+  assert.deepEqual(dueScheduleTargets(overnight, new Date('2026-11-23T00:31:00Z')), []);
+  assert.equal(sameScheduleMinute(new Date('2026-11-23T00:30:00Z'), new Date('2026-11-23T00:30:59.999Z')), true);
+  assert.equal(sameScheduleMinute(new Date('2026-11-23T00:30:00Z'), new Date('2026-11-23T00:31:00Z')), false);
+  assert.equal(sameScheduleMinute(new Date('bad'), new Date()), false);
 });
 
 test('manual schedule execution is rejected without dispatching device actions', async context => {

@@ -1,4 +1,4 @@
-import { dueScheduleTargets } from './schedule.js';
+import { dueScheduleTargets, sameScheduleMinute, validateSchedule } from './schedule.js';
 import { findOwnedDevice, ownsHome } from '../homes/home.access.js';
 import { db } from '../../config/database.js';
 import { deviceService, SwitchCommandError } from '../devices/device.service.js';
@@ -90,7 +90,7 @@ export const routineService = {
    * Get routine by ID
    */
   getRoutineById: async (id: string, userId?: string): Promise<RoutineRecord | null> => {
-    const result = await db.query('SELECT * FROM routines WHERE id::text = $1 AND ($2::uuid IS NULL OR user_id = $2)', [id, userId ?? null]);
+    const result = await db.query('SELECT *,updated_at::text AS schedule_revision FROM routines WHERE id::text = $1 AND ($2::uuid IS NULL OR user_id = $2)', [id, userId ?? null]);
     return result.rows[0] || null;
   },
 
@@ -179,11 +179,11 @@ export const routineService = {
       fields.push(`room_id = $${values.length}`);
     }
     if (updates.scheduleTime !== undefined) {
-      values.push(updates.scheduleTime);
+      values.push(updates.scheduleTime || null);
       fields.push(`schedule_time = $${values.length}`);
     }
     if (updates.scheduleOffTime !== undefined) {
-      values.push(updates.scheduleOffTime);
+      values.push(updates.scheduleOffTime || null);
       fields.push(`schedule_off_time = $${values.length}`);
     }
     if (updates.repeatDays !== undefined) {
@@ -211,8 +211,22 @@ export const routineService = {
       RETURNING *;
     `;
 
-    const result = await db.query(query, values);
-    return result.rows[0] || null;
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const current = (await client.query<RoutineRecord>('SELECT * FROM routines WHERE id=$1 FOR UPDATE', [id])).rows[0];
+      if (!current) { await client.query('COMMIT'); return null; }
+      // Validate the latest locked row, not only the controller's earlier read.
+      const scheduleError = validateSchedule({ type: updates.type !== undefined ? updates.type : current.type,
+        scheduleTime: updates.scheduleTime !== undefined ? updates.scheduleTime : current.schedule_time,
+        scheduleOffTime: updates.scheduleOffTime !== undefined ? updates.scheduleOffTime : current.schedule_off_time,
+        repeatDays: updates.repeatDays !== undefined ? updates.repeatDays : current.repeat_days, isActive: updates.isActive });
+      if (scheduleError) throw new SceneExecutionError(scheduleError, 400, 'INVALID_SCHEDULE');
+      const result = await client.query(query, values);
+      await client.query('COMMIT');
+      return result.rows[0] || null;
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
   },
 
   /**
@@ -248,7 +262,7 @@ export const routineService = {
     return devices;
   },
 
-  dispatchActions: async (routine: RoutineRecord, override?: boolean, scheduledAt?: Date, requestedRunId?: string): Promise<SceneDispatchResult> => {
+  dispatchActions: async (routine: RoutineRecord, override?: boolean, scheduledAt?: Date, requestedRunId?: string, clock: () => Date = () => new Date()): Promise<SceneDispatchResult> => {
     const actions = Array.isArray(routine.actions) ? routine.actions : [];
     const userId = routine.user_id;
     let executedActions = 0;
@@ -268,15 +282,22 @@ export const routineService = {
         switchName: typeof action?.switchName === 'string' ? action.switchName : `Switch ${action?.channel ?? '?'}`, target, hardwareConfirmed: false as const };
       let commandStarted = false;
       try {
-        if (scheduledAt || routine.id) {
+        const requireCurrent = async () => {
           const current = await routineService.getRoutineById(routine.id, userId);
           if (!current || (scheduledAt ? !current.is_active || current.type !== 'schedule' : current.type !== 'scene' || current.is_active !== routine.is_active) ||
               JSON.stringify(current.actions) !== JSON.stringify(routine.actions) ||
-              current.room_id !== routine.room_id) {
+              current.room_id !== routine.room_id || current.home_id !== routine.home_id || current.user_id !== routine.user_id ||
+              (scheduledAt && (current.schedule_time !== routine.schedule_time || current.schedule_off_time !== routine.schedule_off_time ||
+                JSON.stringify(current.repeat_days) !== JSON.stringify(routine.repeat_days) ||
+                (routine.schedule_revision !== undefined && current.schedule_revision !== routine.schedule_revision) ||
+                new Date(current.updated_at).getTime() !== new Date(routine.updated_at).getTime() ||
+                !sameScheduleMinute(scheduledAt, clock()) || !dueScheduleTargets(current, clock()).includes(override!)))) {
             throw new SceneExecutionError(sceneReasons.ROUTINE_CHANGED, 409, 'ROUTINE_CHANGED');
           }
-        }
+        };
+        if (scheduledAt || routine.id) await requireCurrent();
         const resolved = await routineService.validateActions(userId, routine.home_id, [action]);
+        if (scheduledAt) await requireCurrent();
         commandStarted = true;
         const command = await deviceService.controlSwitch(resolved.get(action.deviceId)?.id ?? action.deviceId, action.channel, target, runId);
         executedActions++;
@@ -314,6 +335,30 @@ export const routineService = {
     },
   }),
 
+  /** One tick, also shared by restarted/parallel workers. Claimed minutes are never replayed. */
+  runSchedulerTick: async (clock: () => Date = () => new Date()): Promise<void> => {
+    const now = clock();
+    const scheduledMinute = new Date(Math.floor(now.getTime() / 60000) * 60000);
+    const result = await db.query<RoutineRecord>("SELECT *,updated_at::text AS schedule_revision FROM routines WHERE is_active = true AND type = 'schedule' ORDER BY id");
+    for (const routine of result.rows) {
+      for (const target of dueScheduleTargets(routine, now)) {
+        if (!sameScheduleMinute(scheduledMinute, clock())) return;
+        // Binding the claim to the selected revision closes edit/disable races
+        // between the scan and claim. The durable key also spans process restarts.
+        const claim = await db.query(`INSERT INTO routine_executions(routine_id,scheduled_minute,target_state)
+          SELECT id,$2,$3 FROM routines WHERE id=$1 AND is_active=true AND type='schedule'
+          AND updated_at::text=$4 AND schedule_time IS NOT DISTINCT FROM $5 AND schedule_off_time IS NOT DISTINCT FROM $6
+          AND repeat_days=$7::jsonb AND actions=$8::jsonb AND room_id IS NOT DISTINCT FROM $9
+          AND user_id IS NOT DISTINCT FROM $10::uuid AND home_id IS NOT DISTINCT FROM $11::uuid
+          ON CONFLICT DO NOTHING`, [routine.id,scheduledMinute,target,routine.schedule_revision,routine.schedule_time,routine.schedule_off_time,
+            JSON.stringify(routine.repeat_days),JSON.stringify(routine.actions),routine.room_id,routine.user_id,routine.home_id]);
+        if (!claim.rowCount) continue;
+        const outcome = await routineService.dispatchActions(routine,target,scheduledMinute,undefined,clock);
+        if (!outcome.success) console.warn('Scheduled routine did not complete',routine.id,outcome.outcome);
+      }
+    }
+  },
+
   startSchedulerEngine: (): void => {
     let running = false;
     let lastCleanup = 0;
@@ -322,25 +367,11 @@ export const routineService = {
       running = true;
       try {
         const now = new Date();
-        const scheduledMinute = new Date(Math.floor(now.getTime() / 60000) * 60000);
         if (now.getTime() - lastCleanup >= 86400000) {
           await db.query("DELETE FROM routine_executions WHERE scheduled_minute < NOW() - INTERVAL '7 days'");
           lastCleanup = now.getTime();
         }
-        const result = await db.query<RoutineRecord>(
-          "SELECT * FROM routines WHERE is_active = true AND type = 'schedule'"
-        );
-        for (const routine of result.rows) {
-          for (const target of dueScheduleTargets(routine, now)) {
-            const claim = await db.query(
-              'INSERT INTO routine_executions VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
-              [routine.id, scheduledMinute, target]
-            );
-            if (!claim.rowCount) continue;
-            const outcome = await routineService.dispatchActions(routine, target, scheduledMinute);
-            if (!outcome.success) console.warn('Scheduled routine did not complete', routine.id, outcome);
-          }
-        }
+        await routineService.runSchedulerTick();
       } catch (error) {
         console.error('Error running scheduler', error);
       } finally {

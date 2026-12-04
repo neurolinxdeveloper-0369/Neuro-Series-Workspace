@@ -156,24 +156,25 @@ export const homeApi = {
 
   // Create a shareable invitation, optionally restricted by recipient email
   createInvitation: async (homeId: string, email?: string, access?: MemberAccess) =>
-    api.post<{ success: boolean; code: string; id: string; expiresAt: string }>(`/homes/${homeId}/invitations`, { email, access }),
+    { const value=await api.post<{ success: boolean; code: string; id: string; expiresAt: string }>(`/homes/${encodeURIComponent(homeId)}/invitations`, { email, access });
+      if(value?.success!==true||typeof value.code!=='string'||value.code.length!==32||!/^[A-Za-z0-9_-]{32}$/.test(value.code)||typeof value.id!=='string'||!value.id||!Number.isFinite(Date.parse(value.expiresAt)))throw new Error('The invitation was not confirmed. Refresh its list before generating another.');return value; },
 
   getInvitations: async (homeId: string) =>
-    (await api.get<{ invitations: HomeInvitation[] }>(`/homes/${homeId}/invitations`)).invitations,
+    {const value=await api.get<{success:boolean;invitations:HomeInvitation[]}>(`/homes/${encodeURIComponent(homeId)}/invitations`);if(value?.success!==true||!Array.isArray(value.invitations))throw new Error('Could not load invitations.');return value.invitations;},
 
   revokeInvitation: async (homeId: string, inviteId: string) =>
-    api.del(`/homes/${homeId}/invitations/${inviteId}`),
+    {const value=await api.del<{success:boolean}>(`/homes/${encodeURIComponent(homeId)}/invitations/${encodeURIComponent(inviteId)}`);if(value?.success!==true)throw new Error('Invitation revocation was not confirmed.');},
 
   getMembers: async (homeId: string) =>
-    (await api.get<{ members: HomeMember[] }>(`/homes/${homeId}/members`)).members,
+    {const value=await api.get<{success:boolean;members:HomeMember[]}>(`/homes/${encodeURIComponent(homeId)}/members`);if(value?.success!==true||!Array.isArray(value.members))throw new Error('Could not load members.');return value.members;},
 
   updateMember: async (homeId: string, userId: string, access: MemberAccess) =>
-    api.patch(`/homes/${homeId}/members/${userId}`, access),
+    {const value=await api.patch<{success:boolean}>(`/homes/${encodeURIComponent(homeId)}/members/${encodeURIComponent(userId)}`, access);if(value?.success!==true)throw new Error('Member access was not confirmed.');},
 
   removeMember: async (homeId: string, userId: string) =>
-    api.del(`/homes/${homeId}/members/${userId}`),
+    {const value=await api.del<{success:boolean}>(`/homes/${encodeURIComponent(homeId)}/members/${encodeURIComponent(userId)}`);if(value?.success!==true)throw new Error('Membership removal was not confirmed.');},
 
   joinLocation: async (code: string) =>
-    (await api.post<{ success: boolean; homeId: string }>('/homes/join', { code })).homeId,
+    {if(typeof code!=='string'||code.length!==32||!/^[A-Za-z0-9_-]{32}$/.test(code))throw new Error('Use a valid invitation code.');const value=await api.post<{success:boolean;homeId:string}>('/homes/join',{code});if(value?.success!==true||typeof value.homeId!=='string'||!value.homeId)throw new Error('Joining this home was not confirmed.');return value.homeId;},
 
 };

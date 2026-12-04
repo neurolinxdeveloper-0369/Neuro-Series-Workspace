@@ -88,8 +88,10 @@ routineRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
     const body = req.body as UpdateRoutineDTO;
     const existing = await routineService.getRoutineById(id, req.user!.id);
     if (!existing) return res.status(404).json({ success: false, error: 'Routine not found' });
-    const scheduleError = validateSchedule({ type: body.type ?? existing.type, scheduleTime: body.scheduleTime ?? existing.schedule_time,
-      scheduleOffTime: body.scheduleOffTime ?? existing.schedule_off_time, repeatDays: body.repeatDays ?? existing.repeat_days });
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ success: false, error: 'Provide a routine.' });
+    const scheduleError = validateSchedule({ type: body.type !== undefined ? body.type : existing.type, scheduleTime: body.scheduleTime !== undefined ? body.scheduleTime : existing.schedule_time,
+      scheduleOffTime: body.scheduleOffTime !== undefined ? body.scheduleOffTime : existing.schedule_off_time,
+      repeatDays: body.repeatDays !== undefined ? body.repeatDays : existing.repeat_days, isActive: body.isActive });
     if (scheduleError) return res.status(400).json({ success: false, error: scheduleError });
     await routineService.validateActions(req.user!.id, existing.home_id, body.actions);
     const updated = await routineService.updateRoutine(id, body);

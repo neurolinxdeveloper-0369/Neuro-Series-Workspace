@@ -4,6 +4,7 @@ import { MQTT_TOPICS } from './emqx.topics.js';
 import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
 import { GatePulseTransport } from './gate-pulse-transport.js';
 import { MqttIngressDiagnostics } from './ingress-diagnostics.js';
+import type { TelemetryMetadata } from '../devices/telemetry.js';
 
 export class SwitchPublishError extends Error {
   constructor(public delivery: 'not_sent' | 'unconfirmed') { super(delivery === 'not_sent' ? 'MQTT broker is unavailable' : 'MQTT command delivery is unconfirmed'); }
@@ -23,8 +24,8 @@ class EmqxService {
     return { connected: this.client?.connected === true, lastConnectedAt: this.lastConnectedAt,
       reconnectCount: this.reconnectCount, subscriptionReady: this.subscriptionReady, lastIngress: this.ingressDiagnostics.get(deviceId) };
   }
-  private telemetryHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
-  private heartbeatHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
+  private telemetryHandlers: Array<(deviceId: string, payload: any, metadata: TelemetryMetadata) => Promise<void> | void> = [];
+  private heartbeatHandlers: Array<(deviceId: string, payload: any, metadata: TelemetryMetadata) => Promise<void> | void> = [];
   private otaHandlers: Array<(deviceId: string, payload: unknown) => Promise<void> | void> = [];
 
   public onOtaStatus(handler: (deviceId: string, payload: unknown) => Promise<void> | void) {
@@ -85,11 +86,11 @@ class EmqxService {
     return this.sendDeviceDisplayConfig(deviceId, patch);
   }
 
-  public onTelemetry(handler: (deviceId: string, payload: any) => Promise<void> | void) {
+  public onTelemetry(handler: (deviceId: string, payload: any, metadata: TelemetryMetadata) => Promise<void> | void) {
     this.telemetryHandlers.push(handler);
   }
 
-  public onHeartbeat(handler: (deviceId: string, payload: any) => Promise<void> | void) {
+  public onHeartbeat(handler: (deviceId: string, payload: any, metadata: TelemetryMetadata) => Promise<void> | void) {
     this.heartbeatHandlers.push(handler);
   }
 
@@ -136,6 +137,7 @@ class EmqxService {
     });
 
     this.client.on('message', async (topic: string, message: Buffer, packet) => {
+      const metadata: TelemetryMetadata = { retained: packet?.retain === true, duplicate: packet?.dup === true, receivedAt: new Date().toISOString() };
       try {
         const payload = JSON.parse(message.toString());
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
@@ -159,9 +161,10 @@ class EmqxService {
           const deviceId = telemetryId;
           if (deviceId) {
             this.ingressDiagnostics.record(deviceId, topic, 'telemetry', payload, packet?.retain === true);
+            if (metadata.retained || metadata.duplicate) return;
             for (const handler of this.telemetryHandlers) {
               try {
-                await handler(deviceId, payload);
+                await handler(deviceId, payload, metadata);
               } catch (handlerErr) {
                 console.error(`Error in telemetry handler for ${deviceId}:`, handlerErr);
               }
@@ -175,9 +178,10 @@ class EmqxService {
           const deviceId = parts.at(-2);
           if (deviceId) {
             this.ingressDiagnostics.record(deviceId, topic, 'heartbeat', payload, packet?.retain === true);
+            if (metadata.retained || metadata.duplicate) return;
             for (const handler of this.heartbeatHandlers) {
               try {
-                await handler(deviceId, payload);
+                await handler(deviceId, payload, metadata);
               } catch (handlerErr) {
                 console.error(`Error in heartbeat handler for ${deviceId}:`, handlerErr);
               }

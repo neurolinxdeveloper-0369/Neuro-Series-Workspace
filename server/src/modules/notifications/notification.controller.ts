@@ -67,7 +67,7 @@ notificationRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
 
 notificationRouter.post('/read', async (req: AuthenticatedRequest, res, next) => {
   const ids: unknown = req.body?.ids;
-  if (!Array.isArray(ids) || ids.length > 50 || ids.some(id => typeof id !== 'string' || !/^\d{1,18}$/.test(id))) {
+  if (!Array.isArray(ids) || ids.length > 50 || ids.some(id => typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n)) {
     return res.status(400).json({ error: 'Invalid notification identifiers' });
   }
   try {

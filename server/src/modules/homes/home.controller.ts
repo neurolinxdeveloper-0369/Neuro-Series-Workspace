@@ -5,6 +5,7 @@ import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middl
 import type { PropertyType } from './home.types.js';
 import { managementFailure, managementId, managementName } from './management.service.js';
 import { deviceService } from '../devices/device.service.js';
+import { socketManager } from '../websocket/socket.server.js';
 
 export const homeRouter = Router();
 
@@ -257,6 +258,7 @@ homeRouter.delete('/:id/members/:userId', async (req, res, next) => {
     if (!await homeService.removeMember(String(req.params.id), String(req.params.userId))) {
       return res.status(404).json({ success: false, error: 'Member not found' });
     }
+    socketManager.invalidateUserAccess(String(req.params.userId));
     return res.json({ success: true });
   } catch (error) {
     next(error);
@@ -266,6 +268,7 @@ homeRouter.delete('/:id/members/:userId', async (req, res, next) => {
 homeRouter.patch('/:id/members/:userId', async (req, res) => {
   try {
     const updated = await homeService.updateMember(String(req.params.id), String(req.params.userId), req.body);
+    if (updated) socketManager.invalidateUserAccess(String(req.params.userId));
     return res.status(updated ? 200 : 404).json({ success: updated });
   } catch (error) {
     return res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid member access' });

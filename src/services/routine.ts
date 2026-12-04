@@ -16,8 +16,8 @@ export interface SmartRoutine {
   icon: 'sun' | 'moon' | 'sparkles' | 'zap' | 'clock' | 'home' | 'shield';
   type: 'scene' | 'schedule';
   roomId: string; // 'all' or specific room ID
-  scheduleTime?: string; // ON Time e.g. "07:30 AM IST" or "07:30"
-  scheduleOffTime?: string; // OFF Time e.g. "10:30 PM IST" or "22:30"
+  scheduleTime?: string | null; // ON Time e.g. "07:30 AM IST" or "07:30"; null clears it
+  scheduleOffTime?: string | null; // OFF Time e.g. "10:30 PM IST" or "22:30"; null clears it
   repeatDays?: string[]; // e.g. ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']
   actions: RoutineAction[];
   isActive: boolean;
@@ -103,7 +103,10 @@ export const routineApi = {
   updateRoutine: async (id: string, updates: Partial<SmartRoutine>): Promise<SmartRoutine> => {
     const payload = updates.type === 'scene'
       ? { ...updates, scheduleTime: null, scheduleOffTime: null, repeatDays: [] }
-      : updates;
+      : { ...updates,
+        ...(Object.hasOwn(updates, 'scheduleTime') ? { scheduleTime: updates.scheduleTime || null } : {}),
+        ...(Object.hasOwn(updates, 'scheduleOffTime') ? { scheduleOffTime: updates.scheduleOffTime || null } : {}),
+      };
     const response = await api.put<{ success: boolean; routine: any }>(`/routines/${id}`, payload);
     return mapRoutine(response.routine);
   },

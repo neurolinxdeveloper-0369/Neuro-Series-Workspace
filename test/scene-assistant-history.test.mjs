@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import { getControllableRelayChannels } from '../server/src/config/device-models.ts';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
+import { VoiceInputController, voiceStateMessage } from '../src/utils/voiceInput.ts';
 
 const sources = new Map(await Promise.all(['AiAssistantModal', 'HistoryPanel'].map(async name => {
   const source = await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8');
@@ -33,7 +34,7 @@ function fixture(name, props, exportName = name) {
   };
   const icons = Object.fromEntries(['X', 'Send', 'Sparkles', 'RotateCcw', 'Mic', 'MicOff', 'CheckCircle2', 'ArrowRight', 'Cpu', 'ExternalLink'].map(key => [key, key]));
   const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', Modal: 'Modal',
-    getAssetUrl: value => value, getControllableRelayChannels, isDeviceOnline,
+    getAssetUrl: value => value, getControllableRelayChannels, isDeviceOnline, VoiceInputController, voiceStateMessage,
     authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity },
     aiApi: { getStatus: async () => ({ ollama: { available: false } }), chat: async () => { backendCalls++; throw new Error('Scene intents must not call a provider'); } },
     console: { warn() {} }, Date, setTimeout: () => 1, clearTimeout() {}, window: {},
@@ -43,11 +44,26 @@ function fixture(name, props, exportName = name) {
   const nodes = () => { const all = []; const visit = node => { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) all.push(node); visit(node.props?.children); }; visit(tree); return all; };
   const text = () => { const content = node => Array.isArray(node) ? node.map(content).join(' ') : node && typeof node === 'object' ? content(node.props?.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : ''; return content(tree).replace(/\s+/g, ' ').trim(); };
   render();
-  return { render, nodes, text, props, get changes() { return changes; }, get backendCalls() { return backendCalls; },
+  return { render, nodes, text, props, browser: context.window, get changes() { return changes; }, get backendCalls() { return backendCalls; },
     send(query) { nodes().find(node => node.type === 'input').props.onChange({ target: { value: query } }); render(); return nodes().find(node => node.type === 'button' && node.props.title === 'Send message').props.onClick; },
     logout() { identity = 'session-b'; }, close() { hooks.forEach(hook => hook?.cleanup?.()); },
   };
 }
+
+test('sending or resetting a conversation cancels dictation before a late transcript can overwrite the draft', async () => {
+  for (const action of ['send', 'reset']) {
+    const pending = deferred(); let recognition;
+    const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices: [controlledDevice()], onToggleSwitch: () => pending.promise });
+    f.browser.SpeechRecognition = class { constructor() { recognition = this; } start() {} abort() { this.aborted = true; } };
+    f.nodes().find(node => node.type === 'button' && node.props.title === 'Voice command').props.onClick();
+    const late = recognition.onresult;
+    const work = action === 'send' ? f.send('turn on light')() : f.nodes().find(node => node.type === 'button' && node.props.title === 'Reset conversation').props.onClick();
+    assert.equal(recognition.aborted, true);
+    late({ results: [[{ transcript: 'obsolete voice text' }]] });
+    f.render(); assert.equal(f.nodes().find(node => node.type === 'input').props.value, '');
+    pending.resolve(receipt); await work; f.close();
+  }
+});
 
 test('device assistant awaits the broker receipt without provider fallback, duplicate sends or physical success claims', async () => {
   const pending = deferred(); const commands = [];
@@ -83,8 +99,9 @@ test('assistant stops queued controls after access loss or session change and ig
     const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices, onToggleSwitch: (...args) => { commands.push(args); return pending.promise; } });
     const work = f.send('turn off all')(); assert.equal(commands.length, 4);
     if (exit === 'logout') f.logout(); else { f.props.devices = devices.map(device => ({ ...device, can_control: false })); f.render(); }
-    const before = f.changes; pending.resolve(receipt); await work; await settle(); f.render();
-    assert.equal(commands.length, 4); if (exit === 'logout') assert.equal(f.changes, before); f.close();
+    const before = f.changes; pending.resolve(receipt); await work; await settle();
+    assert.equal(commands.length, 4); if (exit === 'logout') assert.equal(f.changes, before);
+    f.render(); if (exit === 'logout') assert.doesNotMatch(f.text(), /4 command\(s\) accepted/); f.close();
   }
 });
 

@@ -119,9 +119,17 @@ export const authApi = {
     const identity = authStorage.getSessionIdentity();
     const token = authStorage.getToken();
     if (!token || !authStorage.isCurrentSession(identity)) return null;
+    const profileAtStart = sessionStore.getSnapshot().user;
     try {
       const response = await api.get<{ success: boolean; user: UserProfile }>('/auth/me');
-      if (response.success && response.user && sessionStore.updateProfile(response.user, identity)) return response.user;
+      if (!authStorage.isCurrentSession(identity)) return null;
+      if (response.success && response.user) {
+        // A confirmed name edit (or another completed refresh) in this session
+        // is newer than the snapshot on which this GET began.
+        const currentProfile = sessionStore.getSnapshot().user;
+        if (currentProfile !== profileAtStart) return currentProfile;
+        if (sessionStore.updateProfile(response.user, identity)) return response.user;
+      }
       return null;
     } catch (error) {
       if (error instanceof ApiError && (error.status === 401 || error.status === 403 && error.code === 'INVALID_SESSION')) sessionStore.clearSession('invalid', identity);

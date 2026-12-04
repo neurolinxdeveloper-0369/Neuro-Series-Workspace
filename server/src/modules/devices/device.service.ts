@@ -1,6 +1,6 @@
-import { markObserved } from '../history/history.service.js';
-import { memberDeviceScope } from '../homes/home.access.js';
-import { normalizeReadings, normalizeSwitches } from './telemetry.js';
+import { persistDeviceReport } from './telemetry-ingest.js';
+import type { TelemetryMetadata } from './telemetry.js';
+import { memberDeviceScope, findOwnedDevice } from '../homes/home.access.js';
 import { emqxService, SwitchPublishError } from '../mqtt/emqx.client.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { db } from '../../config/database.js';
@@ -91,7 +91,7 @@ class DeviceService {
     return deleteOwnedRecord('device', ownerId, identifier, id => this.hasActiveGatePulse(id));
   }
 
-  public async pulseGate(identifier: string, channel: number) {
+  public async pulseGate(identifier: string, channel: number, actorId?: string) {
     if (channel !== 1) throw new GatePulseError('Gate pulses use switch 1.', 400);
     const result = await db.query(`SELECT d.id,d.device_id,d.model_code,d.is_online,d.last_seen_at FROM devices d
       JOIN device_endpoints e ON e.device_id=d.device_id AND e.endpoint_type='RELAY' AND e.endpoint_index=1
@@ -103,6 +103,10 @@ class DeviceService {
       const now = Date.now();
       if (!device.is_online || !Number.isFinite(seenAt) || seenAt < now - 12000 || seenAt > now + 5000) throw new GatePulseError('Device offline.', 409);
       const activity = await db.query('INSERT INTO device_activity(device_id,channel,target) VALUES($1,1,true) RETURNING id', [device.id]);
+      if (actorId && !await findOwnedDevice(actorId,device.id,true,true)) {
+        await db.query("UPDATE device_activity SET status='failed',failure='Device access changed before publication' WHERE id=$1",[activity.rows[0].id]);
+        throw new GatePulseError('Device control access is no longer available.',404);
+      }
       const publish = emqxService.createGatePulsePublisher(device.device_id);
       return async state => {
         const entry = state ? Promise.resolve(activity.rows[0]) : db.query('INSERT INTO device_activity(device_id,channel,target) VALUES($1,1,false) RETURNING id', [device.id])
@@ -167,6 +171,13 @@ class DeviceService {
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS trip_reason VARCHAR(255) DEFAULT '';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS alerts JSONB DEFAULT '{}';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_data JSONB DEFAULT '{}';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS telemetry_reported_at TIMESTAMPTZ;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS telemetry_source_at JSONB NOT NULL DEFAULT '{}';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS telemetry_stream_at JSONB NOT NULL DEFAULT '{}';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS telemetry_recent_ids TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_reported_at TIMESTAMPTZ;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_time_verified BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS energy_counter_baseline NUMERIC(12,4);
 
       CREATE TABLE IF NOT EXISTS device_endpoints (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -204,12 +215,12 @@ class DeviceService {
       console.log('✅ Devices and Device Endpoints tables verified in PostgreSQL');
 
       // Register MQTT Handlers for incoming hardware telemetry & heartbeats
-      emqxService.onTelemetry(async (deviceId, payload) => {
-        await this.handleTelemetryUpdate(deviceId, payload);
+      emqxService.onTelemetry(async (deviceId, payload, metadata) => {
+        await this.handleTelemetryUpdate(deviceId, payload, metadata);
       });
 
-      emqxService.onHeartbeat(async (deviceId, payload) => {
-        await this.handleHeartbeat(deviceId, payload);
+      emqxService.onHeartbeat(async (deviceId, payload, metadata) => {
+        await this.handleHeartbeat(deviceId, payload, metadata);
       });
 
       // 12-second watchdog timer: If hardware hasn't sent RSSI/telemetry within 12 seconds, mark it offline
@@ -433,166 +444,11 @@ class DeviceService {
    *   "switches": { "1": false, "2": true, ... }
    * }
    */
-  public async handleTelemetryUpdate(deviceId: string, data: {
-    switches?: Record<string, boolean>;
-    readings?: unknown;
-    online?: boolean;
-    rssi?: number;
-    type?: string;
-    voltage?: number;
-    current?: number;
-    power?: number;
-    apparent_power?: number;
-    reactive_power?: number;
-    power_factor?: number;
-    frequency?: number;
-    energy_kwh?: number;
-    energy_wh?: number;
-    relay?: boolean;
-    trip_reason?: string;
-    alerts?: Record<string, any>;
-  }): Promise<void> {
-    try {
-      const isOnline = typeof data.online === 'boolean' ? data.online : true;
-      const rssi = typeof data.rssi === 'number' ? data.rssi : null;
-      const switches = normalizeSwitches(data.switches ?? (data as any).payload ?? (data as any).state ?? data);
-      const readings = normalizeReadings(data.readings);
-
-      // Energy meter specific telemetry parsing
-      const voltage = typeof data.voltage === 'number' ? data.voltage : null;
-      const current = typeof data.current === 'number' ? data.current : null;
-      const power = typeof data.power === 'number' ? data.power : null;
-      const apparentPower = typeof data.apparent_power === 'number' ? data.apparent_power : null;
-      const reactivePower = typeof data.reactive_power === 'number' ? data.reactive_power : null;
-      const powerFactor = typeof data.power_factor === 'number' ? data.power_factor : null;
-      const frequency = typeof data.frequency === 'number' ? data.frequency : null;
-      const energyKwh = typeof data.energy_kwh === 'number' ? data.energy_kwh : null;
-      const energyWh = typeof data.energy_wh === 'number' ? data.energy_wh : null;
-      
-      let relayVal: boolean | null = null;
-      if (typeof data.relay === 'boolean') {
-        relayVal = Boolean(data.relay);
-        if (switches['1'] === undefined) {
-          switches['1'] = relayVal;
-        }
-      } else if (switches['1'] !== undefined) {
-        relayVal = Boolean(switches['1']);
-      }
-
-      const tripReason = typeof data.trip_reason === 'string' ? data.trip_reason : null;
-      const alerts = (typeof data.alerts === 'object' && data.alerts !== null) ? data.alerts : null;
-      const hasSwitchReport = Object.keys(switches).length > 0;
-
-      // 1. Update devices table in PostgreSQL with switch state & full energy meter metrics
-      const report = await db.query(
-        `UPDATE devices 
-         SET switches = COALESCE(switches, '{}'::jsonb) || $1::jsonb,
-             switches_reported_at = CASE WHEN $18::boolean THEN clock_timestamp() ELSE switches_reported_at END,
-             switch_reported_at = CASE WHEN $18::boolean THEN COALESCE(switch_reported_at,'{}'::jsonb) ||
-               (SELECT jsonb_object_agg(reported.key,to_jsonb(clock_timestamp())) FROM jsonb_each($1::jsonb) reported)
-               ELSE switch_reported_at END,
-             is_online = $2,
-             rssi = COALESCE($3, rssi),
-             voltage = COALESCE($4, voltage),
-             current = COALESCE($5, current),
-             power = COALESCE($6, power),
-             apparent_power = COALESCE($7, apparent_power),
-             reactive_power = COALESCE($8, reactive_power),
-             power_factor = COALESCE($9, power_factor),
-             frequency = COALESCE($10, frequency),
-             energy_kwh = COALESCE($11, energy_kwh),
-             energy_wh = COALESCE($12, energy_wh),
-             relay = COALESCE($13, relay),
-             trip_reason = COALESCE($14, trip_reason),
-             alerts = CASE WHEN $15::jsonb IS NOT NULL THEN $15::jsonb ELSE alerts END,
-             energy_data = COALESCE(energy_data, '{}'::jsonb) || $16::jsonb,
-             last_seen_at = CURRENT_TIMESTAMP,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE device_id = $17 RETURNING model_code,last_seen_at,switches_reported_at,switch_reported_at`,
-        [
-          JSON.stringify(switches),
-          isOnline,
-          rssi,
-          voltage,
-          current,
-          power,
-          apparentPower,
-          reactivePower,
-          powerFactor,
-          frequency,
-          energyKwh,
-          energyWh,
-          relayVal,
-          tripReason,
-          alerts ? JSON.stringify(alerts) : null,
-          JSON.stringify(data),
-          deviceId,
-          hasSwitchReport,
-        ]
-      );
-      const reported = report.rows[0];
-      if (!reported) return;
-
-      // 2. Update device_endpoints table for each switch channel
-      for (const [chStr, stateVal] of Object.entries(switches)) {
-        const chNum = parseInt(chStr, 10);
-        const mapping = getDeviceModel(reported.model_code)?.relayControls.find(control => control.channel === chNum);
-        if (mapping) {
-          const epState = JSON.stringify({
-            status: stateVal ? 'ON' : 'OFF',
-            power: stateVal,
-          });
-          await db.query(
-            `UPDATE device_endpoints 
-             SET state = $1::jsonb 
-             WHERE device_id = $2 AND endpoint_index = $3 AND endpoint_type='RELAY'`,
-            [epState, deviceId, mapping.endpointIndex]
-          );
-        }
-      }
-
-      if (readings.length) {
-        await db.query(
-          `UPDATE device_endpoints e SET state = e.state || jsonb_build_object(
-               'reading', to_jsonb(r) || jsonb_build_object('reportedAt', CURRENT_TIMESTAMP))
-           FROM jsonb_to_recordset($2::jsonb) AS r(channel int, value jsonb, unit text)
-           WHERE e.device_id = $1 AND e.endpoint_index = r.channel AND e.endpoint_type IN ('SENSOR', 'PHASE')`,
-          [deviceId, JSON.stringify(readings)]
-        );
-      }
-
-      if (hasSwitchReport) await markObserved(deviceId, switches);
-
-      // 3. Broadcast to all connected WebSocket clients in real time
-      const wsBroadcastPayload = {
-        deviceId,
-        switches,
-        readings,
-        is_online: isOnline,
-        rssi,
-        last_seen_at: new Date().toISOString(),
-        ...(hasSwitchReport ? { switches_reported_at: reported.switches_reported_at, switch_reported_at: reported.switch_reported_at } : {}),
-        ...(voltage !== null ? { voltage } : {}),
-        ...(current !== null ? { current } : {}),
-        ...(power !== null ? { power } : {}),
-        ...(apparentPower !== null ? { apparent_power: apparentPower } : {}),
-        ...(reactivePower !== null ? { reactive_power: reactivePower } : {}),
-        ...(powerFactor !== null ? { power_factor: powerFactor } : {}),
-        ...(frequency !== null ? { frequency } : {}),
-        ...(energyKwh !== null ? { energy_kwh: energyKwh } : {}),
-        ...(energyWh !== null ? { energy_wh: energyWh } : {}),
-        ...(relayVal !== null ? { relay: relayVal } : {}),
-        ...(tripReason !== null ? { trip_reason: tripReason } : {}),
-        ...(alerts !== null ? { alerts } : {}),
-      };
-
-      socketManager.broadcastDeviceUpdate(deviceId, wsBroadcastPayload);
-    } catch (err) {
-      console.error(`❌ Failed to process telemetry update for ${deviceId}:`, err);
-    }
+  public async handleTelemetryUpdate(deviceId: string, data: Record<string, any>, metadata: TelemetryMetadata = {}): Promise<void> {
+    await persistDeviceReport(deviceId, data, 'telemetry', metadata);
   }
 
-  public async resetEnergy(identifier: string) {
+  public async resetEnergy(identifier: string, actorId?: string) {
     const result = await db.query(
       'SELECT id,device_id,model_code,is_online,last_seen_at FROM devices WHERE (id::text=$1 OR device_id=$1)',
       [identifier]
@@ -602,6 +458,7 @@ class DeviceService {
     const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
     const now = Date.now();
     if (!device.is_online || !Number.isFinite(seenAt) || seenAt < now - 12000 || seenAt > now + 5000) throw new DeviceCommandError('The energy meter is offline.', 409, 'DEVICE_OFFLINE');
+    if (actorId && !await findOwnedDevice(actorId,device.id,true,true)) throw new DeviceCommandError('Device control access is no longer available.',404,'DEVICE_UNAVAILABLE');
     try { await emqxService.sendEnergyResetCommand(device.device_id); }
     catch { throw new DeviceCommandError('The broker did not confirm the reset command. It may still reach the meter; check its readings before retrying.', 503, 'COMMAND_UNCONFIRMED'); }
     return { deviceId: device.device_id, deviceRecordId: device.id, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
@@ -610,38 +467,8 @@ class DeviceService {
   /**
    * Processes incoming hardware heartbeat published on devices/{deviceId}/heartbeat
    */
-  public async handleHeartbeat(deviceId: string, data: {
-    online?: boolean;
-    rssi?: number;
-    uptime_sec?: number;
-  }): Promise<void> {
-    try {
-      const isOnline = data.online !== undefined ? data.online : true;
-      const rssi = typeof data.rssi === 'number' ? data.rssi : null;
-      const uptime = typeof data.uptime_sec === 'number' ? data.uptime_sec : null;
-
-      await db.query(
-        `UPDATE devices 
-         SET is_online = $1,
-             rssi = COALESCE($2, rssi),
-             uptime_sec = COALESCE($3, uptime_sec),
-             last_seen_at = CURRENT_TIMESTAMP,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE device_id = $4`,
-        [isOnline, rssi, uptime, deviceId]
-      );
-
-      socketManager.broadcastDeviceUpdate(deviceId, {
-        deviceId,
-        is_online: isOnline,
-        rssi,
-        uptime_sec: uptime,
-        last_seen_at: new Date().toISOString(),
-      });
-      console.log(`💓 [HEARTBEAT] Device ${deviceId} online:`, isOnline, `RSSI:`, rssi);
-    } catch (err) {
-      console.error(`❌ Failed to process heartbeat for ${deviceId}:`, err);
-    }
+  public async handleHeartbeat(deviceId: string, data: Record<string, any>, metadata: TelemetryMetadata = {}): Promise<void> {
+    await persistDeviceReport(deviceId, data, 'heartbeat', metadata);
   }
 
   /**
@@ -714,7 +541,8 @@ class DeviceService {
     identifier: string,
     channel: number,
     action: 'on' | 'off' | 'toggle',
-    runId?: string
+    runId?: string,
+    actorId?: string
   ): Promise<{
     deviceId: string;
     deviceRecordId: string;
@@ -764,11 +592,12 @@ class DeviceService {
     ).catch(() => { throw new SwitchCommandError('DATABASE_UNAVAILABLE', 'not_sent', 'The command could not be prepared. Please try again.'); });
     try {
       if (!isOnline) throw new Error('Device offline');
+      if (actorId && !await findOwnedDevice(actorId,device.id,true,true)) throw new SwitchCommandError('DEVICE_UNAVAILABLE','not_sent','Device control access is no longer available.');
       await emqxService.sendSwitchCommand(deviceId, channel, targetState);
     } catch (error) {
-      const delivery = !isOnline ? 'not_sent' : error instanceof SwitchPublishError ? error.delivery : 'unconfirmed';
-      const code = !isOnline ? 'DEVICE_OFFLINE' : delivery === 'not_sent' ? 'BROKER_UNAVAILABLE' : 'COMMAND_UNCONFIRMED';
-      const reason = !isOnline ? 'Device offline' : delivery === 'not_sent' ? 'The broker is unavailable. No command was sent.' : 'The broker did not confirm the command. It may still reach the device.';
+      const delivery = error instanceof SwitchCommandError ? error.delivery : !isOnline ? 'not_sent' : error instanceof SwitchPublishError ? error.delivery : 'unconfirmed';
+      const code = error instanceof SwitchCommandError ? error.code : !isOnline ? 'DEVICE_OFFLINE' : delivery === 'not_sent' ? 'BROKER_UNAVAILABLE' : 'COMMAND_UNCONFIRMED';
+      const reason = error instanceof SwitchCommandError ? error.message : !isOnline ? 'Device offline' : delivery === 'not_sent' ? 'The broker is unavailable. No command was sent.' : 'The broker did not confirm the command. It may still reach the device.';
       try { await db.query('UPDATE device_activity SET status=$3,failure=$2 WHERE id=$1', [rows[0].id, reason, delivery === 'unconfirmed' ? 'unconfirmed' : 'failed']); } catch { /* preserve delivery uncertainty even if audit storage fails */ }
       throw new SwitchCommandError(code, delivery, reason);
     }

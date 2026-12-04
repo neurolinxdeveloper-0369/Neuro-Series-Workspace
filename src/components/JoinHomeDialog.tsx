@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { CheckCircle2, Link, LoaderCircle, QrCode, UserRoundPlus, X } from 'lucide-react';
 import { homeApi } from '../services/home';
+import { authStorage } from '../services/auth';
 import { buildHomeInvitationUrl, parseHomeInvitationCode } from '../utils/homeInvitation';
 import { HomeInviteQrScanner } from './HomeInviteQrScanner';
 
@@ -20,6 +21,8 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
   const mountedRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const identity = useRef(authStorage.getSessionIdentity());
+  const current = () => mountedRef.current && authStorage.isCurrentSession(identity.current);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -54,7 +57,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
 
   async function join(event: FormEvent) {
     event.preventDefault();
-    if (busyRef.current) return;
+    if (busyRef.current || !current()) return;
     const code = parseHomeInvitationCode(input);
     if (!joinedRef.current && !code) {
       setError('Paste a valid Neurolinx invitation link or 32-character invite code.');
@@ -69,22 +72,23 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
       if (!joinedRef.current) {
         try {
           const id = await homeApi.joinLocation(code!);
+          if (!current()) return;
           joinedRef.current = id;
-          if (mountedRef.current) setJoinedHomeId(id);
+          setJoinedHomeId(id);
         } catch {
-          if (mountedRef.current) setError('Could not join this home. Check your connection. The invitation may have expired, already been used, or belong to a different account.');
+          if (current()) setError('Could not join this home. Check your connection. The invitation may have expired, already been used, or belong to a different account.');
           return;
         }
       }
       // Redemption succeeded. A refresh retry must never consume the invitation again.
-      if (!mountedRef.current) return;
+      if (!current()) return;
       try { await onJoined(joinedRef.current!); }
       catch {
-        if (mountedRef.current) setError('You joined this home, but its details could not be loaded. Tap Try loading home to retry.');
+        if (current()) setError('You joined this home, but its details could not be loaded. Tap Try loading home to retry.');
       }
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 

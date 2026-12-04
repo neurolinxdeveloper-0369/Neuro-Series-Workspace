@@ -18,6 +18,7 @@ import type { SceneRunResult, SmartRoutine } from '../services/routine';
 import type { CommandReceipt } from '../services/device';
 import { getControllableRelayChannels } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { VoiceInputController, voiceStateMessage, type VoiceState, type VoiceRecognition } from '../utils/voiceInput';
 
 // Brand-accurate WhatsApp SVG Icon
 const WhatsAppIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
@@ -95,17 +96,22 @@ export const AiAssistantModal = ({
   ]);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
-  const [isListening, setIsListening] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const isListening = voiceState === 'starting' || voiceState === 'listening';
   const [ollamaStatus, setOllamaStatus] = useState<{ available: boolean; model: string }>({
     available: false,
     model: 'llama3.2',
   });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workGeneration = useRef(0);
   const scenePending = useRef(false);
-  const recognitionRef = useRef<{ abort: () => void } | null>(null);
-  const voiceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const voiceRef = useRef<VoiceInputController | null>(null);
+  const voiceScopeRef = useRef({ isOpen, homeId, identity: authStorage.getSessionIdentity() });
+  const voiceIdentity = authStorage.getSessionIdentity();
+  if (voiceScopeRef.current.isOpen !== isOpen || voiceScopeRef.current.homeId !== homeId || voiceScopeRef.current.identity !== voiceIdentity) voiceScopeRef.current = { isOpen, homeId, identity: voiceIdentity };
+  const voiceScope = voiceScopeRef.current;
   const liveControl = useRef({ devices, onToggleSwitch }); liveControl.current = { devices, onToggleSwitch };
 
   useEffect(() => {
@@ -113,10 +119,21 @@ export const AiAssistantModal = ({
     scenePending.current = false;
     return () => {
       workGeneration.current++;
-      recognitionRef.current?.abort(); recognitionRef.current = null;
-      clearTimeout(voiceTimer.current);
     };
   }, [isOpen, homeId]);
+  useEffect(() => {
+    const controller = new VoiceInputController({ state: setVoiceState, transcript: setInputText });
+    voiceRef.current = controller; setVoiceState('idle');
+    const pageHide = () => controller.cancel();
+    const background = () => { if (typeof document === 'undefined' || document.visibilityState === 'hidden') controller.cancel(); };
+    window.addEventListener?.('pagehide', pageHide);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', background);
+    return () => {
+      controller.dispose(); if (voiceRef.current === controller) voiceRef.current = null;
+      window.removeEventListener?.('pagehide', pageHide);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', background);
+    };
+  }, [voiceScope]);
 
   // Check Ollama status on open
   useEffect(() => {
@@ -145,6 +162,17 @@ export const AiAssistantModal = ({
       const timer = setTimeout(() => inputRef.current?.focus(), 200);
       return () => clearTimeout(timer);
     }
+  }, [isOpen]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+    const previous = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -480,6 +508,7 @@ export const AiAssistantModal = ({
     const deviceControlRequest = controlIntent(query) !== undefined;
     const commandRequest = sceneRequest || deviceControlRequest;
     if (!query || isTyping || !current() || scenePending.current) return;
+    voiceRef.current?.cancel();
     if (commandRequest) scenePending.current = true;
 
     const userMsg: ChatMessage = {
@@ -586,49 +615,17 @@ export const AiAssistantModal = ({
     }
   };
 
-  // Toggle voice recognition simulation
+  // Dictation remains a draft until the user reviews and sends it.
   const handleToggleMic = () => {
-    if (isListening) {
-      recognitionRef.current?.abort(); recognitionRef.current = null;
-      clearTimeout(voiceTimer.current);
-      setIsListening(false);
-      return;
-    }
-
-    setIsListening(true);
-    const sessionIdentity = authStorage.getSessionIdentity();
-    const generation = workGeneration.current;
-    const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
+    const current = () => voiceScopeRef.current === voiceScope && voiceScope.isOpen && authStorage.isCurrentSession(voiceScope.identity);
+    if (!current()) return;
+    if (voiceRef.current?.isBusy()) { voiceRef.current.cancel(); return; }
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      try {
-        const recognition = new SpeechRecognition();
-        recognitionRef.current = recognition;
-        recognition.lang = 'en-IN';
-        recognition.onresult = (event: any) => {
-          if (!current()) return;
-          const speechResult = event.results[0][0].transcript;
-          setInputText(speechResult);
-          setIsListening(false);
-          handleSend(speechResult);
-        };
-        recognition.onerror = () => { if (current()) setIsListening(false); };
-        recognition.onend = () => { if (current()) setIsListening(false); };
-        recognition.start();
-        return;
-      } catch {
-        setIsListening(false);
-      }
-    }
-
-    voiceTimer.current = setTimeout(() => {
-      if (!current()) return;
-      setInputText('How many switches are turned on in living room?');
-      setIsListening(false);
-    }, 1800);
+    voiceRef.current?.start(SpeechRecognition ? () => new SpeechRecognition() as VoiceRecognition : undefined, current);
   };
 
   const handleClearHistory = () => {
+    voiceRef.current?.cancel();
     setMessages([
       {
         id: `msg_welcome_${Date.now()}`,
@@ -640,7 +637,7 @@ export const AiAssistantModal = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-4 select-none pointer-events-auto font-sans animate-in fade-in duration-200">
+    <dialog ref={dialogRef} aria-labelledby="ai-assistant-title" onCancel={event => { event.preventDefault(); onClose(); }} className="fixed inset-0 z-[120] m-0 h-full max-h-none w-full max-w-none border-0 bg-transparent text-slate-900 flex items-end sm:items-center justify-center p-0 sm:p-4 select-none pointer-events-auto font-sans animate-in fade-in duration-200">
       {/* Blurred Backdrop */}
       <div 
         onClick={onClose}
@@ -671,7 +668,7 @@ export const AiAssistantModal = ({
 
             <div>
               <div className="flex items-center gap-1.5">
-                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight">
+                <h2 id="ai-assistant-title" className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight">
                   Neuro AI Assistant
                 </h2>
                 <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -716,7 +713,7 @@ export const AiAssistantModal = ({
         </header>
 
         {/* Messages Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 scroll-smooth">
+        <div role="log" aria-label="Conversation" aria-relevant="additions" className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 scroll-smooth">
           {messages.map((msg) => (
             <div
               key={msg.id}
@@ -831,6 +828,7 @@ export const AiAssistantModal = ({
         </div>
 
         {/* Chat Input Bar */}
+        {voiceState !== 'idle' && <p role="status" className="px-4 py-2 text-sm text-slate-700">{voiceStateMessage(voiceState)}</p>}
         <footer className="p-3 sm:p-4 bg-white/90 border-t border-slate-200/80 flex items-center gap-2 flex-shrink-0 pb-[calc(0.75rem+max(var(--android-nav-bottom,0px),env(safe-area-inset-bottom,0px)))]">
           <button
             type="button"
@@ -841,6 +839,9 @@ export const AiAssistantModal = ({
                 : 'bg-slate-100 hover:bg-sky-50 text-slate-600 hover:text-[#0284c7]'
             }`}
             title={isListening ? 'Listening...' : 'Voice command'}
+            aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+            aria-pressed={isListening}
+            disabled={isTyping}
           >
             {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
@@ -848,6 +849,7 @@ export const AiAssistantModal = ({
           <input
             ref={inputRef}
             type="text"
+            aria-label="Message to Neuro AI"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={(e) => {
@@ -858,7 +860,7 @@ export const AiAssistantModal = ({
             }}
             placeholder={isListening ? 'Listening to voice...' : 'Ask Neuro AI anything...'}
             disabled={isTyping}
-            className="flex-1 px-4 py-2.5 rounded-full bg-slate-100/90 border border-slate-200 text-slate-900 placeholder:text-slate-400 text-xs sm:text-sm font-sans outline-none focus:border-[#0284c7] focus:bg-white focus:ring-2 focus:ring-sky-100 transition-all"
+            className="min-w-0 flex-1 px-4 py-2.5 rounded-full bg-slate-100/90 border border-slate-200 text-slate-900 placeholder:text-slate-400 text-xs sm:text-sm font-sans outline-none focus:border-[#0284c7] focus:bg-white focus:ring-2 focus:ring-sky-100 transition-all"
           />
 
           <button
@@ -872,6 +874,6 @@ export const AiAssistantModal = ({
           </button>
         </footer>
       </div>
-    </div>
+    </dialog>
   );
 };

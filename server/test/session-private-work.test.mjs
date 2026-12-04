@@ -10,12 +10,17 @@ const cacheSource = await readFile(new URL('../../src/utils/deviceCache.ts', imp
 vm.runInNewContext(ts.transpileModule(cacheSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { module: cacheModule, exports: cacheModule.exports });
 const { clearPrivateDeviceCaches, deviceCacheKey } = cacheModule.exports;
 const freshnessModule = { exports: {} };
+const voiceModule = { exports: {} };
+const voiceSource = await readFile(new URL('../../src/utils/voiceInput.ts', import.meta.url), 'utf8');
+vm.runInNewContext(ts.transpileModule(voiceSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: voiceModule, exports: voiceModule.exports, setTimeout, clearTimeout });
 const freshnessSource = await readFile(new URL('../../src/utils/deviceFreshness.ts', import.meta.url), 'utf8');
 vm.runInNewContext(ts.transpileModule(freshnessSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: freshnessModule, exports: freshnessModule.exports });
 const source = await readFile(new URL('../../src/components/AiAssistantModal.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 const notificationSource = await readFile(new URL('../../src/hooks/useNotifications.ts', import.meta.url), 'utf8');
 const notificationCode = ts.transpileModule(notificationSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const notificationStateModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(await readFile(new URL('../../src/utils/notificationState.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: notificationStateModule, exports: notificationStateModule.exports, Date, BigInt });
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function fixture() {
   const response = deferred(), effects = [], commands = [], writes = [], timers = new Map();
@@ -31,6 +36,7 @@ function fixture() {
     '../services/auth': { authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity } },
     '../../server/src/config/device-models': deviceModels,
     '../utils/deviceFreshness': freshnessModule.exports,
+    '../utils/voiceInput': voiceModule.exports,
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, require: name => { assert.ok(name in dependencies, name); return dependencies[name]; },
@@ -99,11 +105,14 @@ function notificationFixture() {
     react: { useState: value => [value, next => writes.push(next)], useRef: value => ({ current: value }), useEffect: callback => { const cleanup = callback(); if (cleanup) effects.push(cleanup); } },
     '../services/api': { api: { get: () => load.promise, post: () => read.promise } },
     '../services/auth': { authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity } },
-    '../services/deviceFeatures': { deviceFeatures: { notificationPermission: request => request ? permission.promise : Promise.resolve('prompt'), showNotification: async () => { throw new Error('Old-session alert must not run'); } } },
+    '../services/deviceFeatures': { isNativeDevice: false, deviceFeatures: { notificationPermission: request => request ? permission.promise : Promise.resolve('prompt'), showNotification: async () => { throw new Error('Old-session alert must not run'); } } },
+    '../utils/notificationState': notificationStateModule.exports,
+    '@capacitor/app': { App: {} },
   };
   vm.runInNewContext(notificationCode, { module, exports: module.exports, require: name => dependencies[name],
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    window: { setInterval: () => 1, addEventListener() {}, removeEventListener() {} }, clearInterval() {}, BigInt,
+    window: { setInterval: () => 1, addEventListener() {}, removeEventListener() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} }, clearInterval() {}, BigInt, Date,
   });
   const hook = module.exports.useNotifications('account-a');
   return { hook, load, permission, read, writes, storage, logout: () => { identity = 'session-b'; }, close: () => effects.forEach(cleanup => cleanup()) };

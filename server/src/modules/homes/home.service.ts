@@ -9,15 +9,15 @@ function digestInvite(code: string) {
   return createHash('sha256').update(code).digest('hex');
 }
 
-async function parsePermission(homeId: string, value: unknown) {
-  if (value === undefined) return { role: 'control', roomIds: null, deviceIds: null };
-  if (!value || typeof value !== 'object') throw new Error('Invalid access settings');
+async function parsePermission(homeId: string, value: unknown, allowDefault = false) {
+  if (value === undefined && allowDefault) return { role: 'control', roomIds: null, deviceIds: null };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['role','roomIds','deviceIds'].includes(key))) throw new Error('Invalid access settings');
   const { role, roomIds, deviceIds } = value as Record<string, unknown>;
   if (role !== 'view' && role !== 'control') throw new Error('Select a valid role');
   if (roomIds == null && deviceIds == null) return { role, roomIds: null, deviceIds: null };
   function ids(input: unknown): string[] {
     if (!Array.isArray(input) || input.length > 100 || input.some(item => typeof item !== 'string' ||
-      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item))) throw new Error('Invalid location selection');
+      item.length !== 36 || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item))) throw new Error('Invalid location selection');
     return [...new Set(input.map(item => item.toLowerCase()))];
   }
   const rooms = ids(roomIds ?? []);
@@ -155,7 +155,7 @@ export const homeService = {
   },
 
   createInvite: async (homeId: string, ownerId: string, email?: string, access?: unknown) => {
-    const permission = await parsePermission(homeId, access);
+    const permission = await parsePermission(homeId, access, true);
     const targetEmail = email?.trim().toLowerCase() ?? '';
     if (targetEmail && (targetEmail.length > 255 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(targetEmail))) {
       throw new Error('Enter a valid email address');

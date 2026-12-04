@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import { homeApi, type Home, type HomeInvitation, type HomeMember, type MemberAccess, type Room } from '../services/home';
 import { buildHomeInvitationUrl } from '../utils/homeInvitation';
 import './InviteMemberModal.css';
+import { authStorage } from '../services/auth';
 
 type ShareMethod = 'link' | 'qr';
 type GeneratedInvitation = { id: string; code: string; url: string; qr: string; method: ShareMethod; role: MemberAccess['role']; email: string; expiresAt: string };
@@ -22,6 +23,12 @@ export function InviteMemberModal({ home, onClose, onJoinHome, rooms, devices }:
   const dialog = useRef<HTMLDialogElement>(null);
   const linkInput = useRef<HTMLInputElement>(null);
   const operation = useRef(false);
+  const mounted = useRef(false);
+  const sessionIdentity = authStorage.getSessionIdentity();
+  const scopeRef = useRef({homeId:home.id,sessionIdentity});
+  if(scopeRef.current.homeId!==home.id||scopeRef.current.sessionIdentity!==sessionIdentity)scopeRef.current={homeId:home.id,sessionIdentity};
+  const scope=scopeRef.current;
+  const current=()=>mounted.current&&scopeRef.current===scope&&authStorage.isCurrentSession(sessionIdentity);
   const currentHomeId = useRef(home.id);
   currentHomeId.current = home.id;
   const [email, setEmail] = useState('');
@@ -41,107 +48,113 @@ export function InviteMemberModal({ home, onClose, onJoinHome, rooms, devices }:
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    mounted.current=true;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const element = dialog.current;
     element?.showModal();
-    return () => { element?.close(); if (previousFocus?.isConnected) previousFocus.focus(); };
+    return () => { mounted.current=false;element?.close(); if (previousFocus?.isConnected) previousFocus.focus(); };
   }, []);
 
   useEffect(() => {
     let ignore = false;
+    operation.current=false;setBusy(false);setQrBusy(false);
     setLoading(true);
     setPending([]); setMembers([]); setInvite(null); setEditing(undefined); setMemberToRemove(null);
     setEmail(''); setMethod('link'); setRole('view'); setShowOptions(true); setError(''); setNotice(''); setQrError('');
     void Promise.all([homeApi.getInvitations(home.id), homeApi.getMembers(home.id)]).then(([items, currentMembers]) => {
-      if (ignore) return;
+      if (ignore || !current()) return;
       setPending(items); setMembers(currentMembers);
-    }).catch(() => { if (!ignore) setError('Existing invitations and members could not be loaded.'); })
-      .finally(() => { if (!ignore) setLoading(false); });
+    }).catch(() => { if (!ignore&&current()) setError('Existing invitations and members could not be loaded.'); })
+      .finally(() => { if (!ignore&&current()) setLoading(false); });
     return () => { ignore = true; };
-  }, [home.id]);
+  }, [home.id,sessionIdentity]);
 
-  async function makeQr(current: GeneratedInvitation) {
+  async function makeQr(invitation: GeneratedInvitation) {
+    if(!current())return;
     setQrBusy(true); setQrError('');
     try {
-      const qr = await QRCode.toDataURL(current.url, { width: 280, margin: 2, errorCorrectionLevel: 'M' });
-      setInvite(value => value?.id === current.id ? { ...value, qr } : value);
+      const qr = await QRCode.toDataURL(invitation.url, { width: 280, margin: 2, errorCorrectionLevel: 'M' });
+      if(current())setInvite(value => value?.id === invitation.id ? { ...value, qr } : value);
     } catch {
-      setQrError('The invitation is ready, but its QR code could not be displayed. Copy the link or retry the QR code.');
-    } finally { setQrBusy(false); }
+      if(current())setQrError('The invitation is ready, but its QR code could not be displayed. Copy the link or retry the QR code.');
+    } finally { if(current())setQrBusy(false); }
   }
 
   async function create(event: FormEvent) {
     event.preventDefault();
-    if (operation.current || loading) return;
+    if (operation.current || loading || !current()) return;
     operation.current = true; setBusy(true); setError(''); setNotice(''); setQrError('');
     const snapshot = { homeId: home.id, ownerId: home.owner_id, email: email.trim(), method, role };
     try {
       const result = await homeApi.createInvitation(snapshot.homeId, snapshot.email || undefined, { role: snapshot.role, roomIds: null, deviceIds: null });
       if (!result.success || !result.id || !result.code) throw new Error('Invitation was not created.');
-      if (currentHomeId.current !== snapshot.homeId) return;
-      const current: GeneratedInvitation = { id: result.id, code: result.code, url: buildHomeInvitationUrl(result.code), qr: '', method: snapshot.method, role: snapshot.role, email: snapshot.email, expiresAt: result.expiresAt };
-      setInvite(current); setShowOptions(false);
+      if (!current() || currentHomeId.current !== snapshot.homeId) return;
+      const generated: GeneratedInvitation = { id: result.id, code: result.code, url: buildHomeInvitationUrl(result.code), qr: '', method: snapshot.method, role: snapshot.role, email: snapshot.email, expiresAt: result.expiresAt };
+      setInvite(generated); setShowOptions(false);
       setPending(items => [{ id: result.id, home_id: snapshot.homeId, invited_by: snapshot.ownerId, email: snapshot.email, access_level: snapshot.role === 'view' ? 'View only' : 'Device control', status: 'pending' }, ...items]);
       setNotice('Invitation ready. Share it with the person you want to invite.');
-      if (snapshot.method === 'qr') await makeQr(current);
+      if (snapshot.method === 'qr') await makeQr(generated);
     } catch {
-      if (currentHomeId.current === snapshot.homeId) setError('Could not create the invitation. Check your connection and try again.');
-    } finally { operation.current = false; setBusy(false); }
+      if (current()) setError('Could not create the invitation. Check your connection and try again.');
+    } finally { if(current()){operation.current = false; setBusy(false);} }
   }
 
   async function retryQr() {
-    if (!invite || operation.current) return;
+    if (!invite || operation.current || !current()) return;
     operation.current = true; setBusy(true);
-    try { await makeQr(invite); } finally { operation.current = false; setBusy(false); }
+    try { await makeQr(invite); } finally { if(current()){operation.current = false; setBusy(false);} }
   }
 
   async function copyLink() {
-    if (!invite) return;
+    if (!invite || !current()) return;
     setError('');
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable.');
-      await navigator.clipboard.writeText(invite.url); setNotice('Invitation link copied.');
-    } catch { linkInput.current?.focus(); linkInput.current?.select(); setError('Copy the selected invitation link from the field.'); }
+      await navigator.clipboard.writeText(invite.url); if(current())setNotice('Invitation link copied.');
+    } catch { if(current()){linkInput.current?.focus(); linkInput.current?.select(); setError('Copy the selected invitation link from the field.');} }
   }
 
   async function openWhatsApp(event: MouseEvent<HTMLAnchorElement>) {
+    if(!current()){event.preventDefault();return;}
     if (!Capacitor.isNativePlatform()) return;
     event.preventDefault();
     try { await Browser.open({ url: event.currentTarget.href }); }
-    catch { setError('Could not open WhatsApp. Copy the invitation link and share it there.'); }
+    catch { if(current())setError('Could not open WhatsApp. Copy the invitation link and share it there.'); }
   }
 
   async function revoke(id: string) {
-    if (operation.current) return;
+    if (operation.current || !current()) return;
     operation.current = true; setBusy(true); setError(''); setNotice('');
     try {
       await homeApi.revokeInvitation(home.id, id);
+      if(!current())return;
       setPending(items => items.filter(item => item.id !== id));
       setInvite(current => current?.id === id ? null : current);
       if (invite?.id === id) setShowOptions(true);
       setNotice('Invitation revoked.');
-    } catch { setError('Could not revoke the invitation. It may already have been accepted.'); }
-    finally { operation.current = false; setBusy(false); }
+    } catch { if(current())setError('Could not revoke the invitation. It may already have been accepted.'); }
+    finally { if(current()){operation.current = false; setBusy(false);} }
   }
 
   async function saveMember() {
-    if (!editing || operation.current) return;
+    if (!editing || operation.current || !current()) return;
     const snapshot = editing;
     operation.current = true; setBusy(true); setError('');
     try {
       await homeApi.updateMember(home.id, snapshot.id, snapshot.access);
+      if(!current())return;
       setMembers(items => items.map(member => member.id === snapshot.id ? { ...member, role: snapshot.access.role, room_ids: snapshot.access.roomIds, device_ids: snapshot.access.deviceIds } : member));
       setEditing(undefined); setNotice('Member access updated.');
-    } catch { setError('Could not update access. Check the selected rooms or devices.'); }
-    finally { operation.current = false; setBusy(false); }
+    } catch { if(current())setError('Could not update access. Check the selected rooms or devices.'); }
+    finally { if(current()){operation.current = false; setBusy(false);} }
   }
 
   async function removeMember(id: string) {
-    if (operation.current) return;
+    if (operation.current || !current()) return;
     operation.current = true; setBusy(true); setError(''); setNotice('');
-    try { await homeApi.removeMember(home.id, id); setMembers(current => current.filter(member => member.id !== id)); setMemberToRemove(null); if (editing?.id === id) setEditing(undefined); setNotice('Member access removed.'); }
-    catch { setError('Could not remove access. Try again.'); }
-    finally { operation.current = false; setBusy(false); }
+    try { await homeApi.removeMember(home.id, id); if(!current())return;setMembers(current => current.filter(member => member.id !== id)); setMemberToRemove(null); if (editing?.id === id) setEditing(undefined); setNotice('Member access removed.'); }
+    catch { if(current())setError('Could not remove access. Try again.'); }
+    finally { if(current()){operation.current = false; setBusy(false);} }
   }
 
   const shareText = invite ? `Join ${home.name} on Neuro Touch:\n${invite.url}` : '';

@@ -22,6 +22,8 @@ export interface RoutineRecord {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+  /** Exact PostgreSQL revision used by scheduled workers, without JS millisecond truncation. */
+  schedule_revision?: string;
 }
 
 export interface CreateRoutineDTO {
@@ -30,8 +32,8 @@ export interface CreateRoutineDTO {
   icon?: string;
   type: 'scene' | 'schedule';
   roomId?: string;
-  scheduleTime?: string;
-  scheduleOffTime?: string;
+  scheduleTime?: string | null;
+  scheduleOffTime?: string | null;
   repeatDays?: string[];
   actions?: RoutineActionDTO[];
   isActive?: boolean;
@@ -44,8 +46,8 @@ export interface UpdateRoutineDTO {
   icon?: string;
   type?: 'scene' | 'schedule';
   roomId?: string;
-  scheduleTime?: string;
-  scheduleOffTime?: string;
+  scheduleTime?: string | null;
+  scheduleOffTime?: string | null;
   repeatDays?: string[];
   actions?: RoutineActionDTO[];
   isActive?: boolean;

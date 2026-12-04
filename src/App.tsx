@@ -17,7 +17,7 @@ import { LockedScreen } from './components/LockedScreen';
 import { useNotifications } from './hooks/useNotifications';
 import { useBiometricLock } from './hooks/useBiometricLock';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
-import type { SessionSnapshot } from './services/sessionStore';
+import { sessionStore, type SessionSnapshot } from './services/sessionStore';
 import { DeviceManagement } from './components/DeviceManagement';
 import { HomeManagementScreen } from './components/HomeManagementScreen';
 import { ApiError } from './services/api';
@@ -65,6 +65,7 @@ import { hasGoogleSignInError, hasPendingGoogleNativeSignIn } from './utils/goog
 import { SettingsScreen } from './components/SettingsScreen';
 import { SetupHomeScreen } from './components/SetupHomeScreen';
 import { JoinHomeDialog } from './components/JoinHomeDialog';
+import { pendingHomeInvitation, startHomeInvitationHandoff, clearPendingHomeInvitation } from './services/homeInvitationHandoff';
 import { InviteMemberModal } from './components/InviteMemberModal';
 import { AddDeviceScreen, getRoomEmoji } from './components/AddDeviceScreen';
 import { NeuroLoader } from './components/NeuroLoader';
@@ -144,9 +145,28 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const setupOpen = useRef(isSetupHomeOpen), setupGeneration = useRef(0);
   if (setupOpen.current !== isSetupHomeOpen) { setupOpen.current = isSetupHomeOpen; setupGeneration.current++; }
   const setupRequestGeneration = setupGeneration.current;
-  const [inviteCode, setInviteCode] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
+  const [inviteCode, setInviteCode] = useState(pendingHomeInvitation);
   const initialInviteCode = useRef(inviteCode);
   const [isJoinOpen, setIsJoinOpen] = useState(Boolean(inviteCode));
+  const invitationGeneration = useRef(0);
+  const [invitationCheckpoint, setInvitationCheckpoint] = useState(0);
+  useEffect(() => startHomeInvitationHandoff(code => {
+    invitationGeneration.current++;
+    setInvitationCheckpoint(invitationGeneration.current);
+    initialInviteCode.current = code;
+    setInviteCode(code); setIsJoinOpen(true);
+    if (!authStorage.getToken()) setIsSignInOpen(true);
+  }), []);
+  const clearInvitation = () => {
+    invitationGeneration.current++;
+    setInvitationCheckpoint(invitationGeneration.current);
+    setIsJoinOpen(false); setInviteCode(''); initialInviteCode.current = ''; clearPendingHomeInvitation();
+    const url = new URL(window.location.href);
+    url.searchParams.delete('invite');
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    if (fragment.has('invite')) { fragment.delete('invite'); url.hash = fragment.toString(); }
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  };
   const [isInviteMemberOpen, setIsInviteMemberOpen] = useState(false);
   const [isAddDeviceOpen, setIsAddDeviceOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -584,8 +604,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setRoutineDraftType(isSchedule ? 'schedule' : 'scene');
     setRoutineDraftIcon(routine.icon || (isSchedule ? 'clock' : 'sun'));
     setRoutineDraftRoomId(routine.roomId || 'all');
-    setRoutineDraftScheduleTime(routine.scheduleTime ? routine.scheduleTime.replace(/ IST/i, '') : '06:30');
-    setRoutineDraftScheduleOffTime(routine.scheduleOffTime ? routine.scheduleOffTime.replace(/ IST/i, '') : '22:00');
+    setRoutineDraftScheduleTime(routine.scheduleTime ? routine.scheduleTime.replace(/ IST/i, '') : '');
+    setRoutineDraftScheduleOffTime(routine.scheduleOffTime ? routine.scheduleOffTime.replace(/ IST/i, '') : '');
     setRoutineDraftRepeatDays(routine.repeatDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
     setRoutineDraftActions(routine.actions ? [...routine.actions] : []);
     setIsRoutineModalOpen(true);
@@ -605,8 +625,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     const isSchedule = routineDraftType === 'schedule';
     const finalName = routineDraftName.trim() || (isSchedule ? 'Timed Schedule' : 'Custom Scene');
     const finalIcon = routineDraftIcon || (isSchedule ? 'clock' : 'sun');
-    const onTimeIst = isSchedule ? formatScheduleTimeToIst(routineDraftScheduleTime) : undefined;
-    const offTimeIst = isSchedule && routineDraftScheduleOffTime ? formatScheduleTimeToIst(routineDraftScheduleOffTime) : undefined;
+    const onTimeIst = isSchedule && routineDraftScheduleTime ? formatScheduleTimeToIst(routineDraftScheduleTime) : null;
+    const offTimeIst = isSchedule && routineDraftScheduleOffTime ? formatScheduleTimeToIst(routineDraftScheduleOffTime) : null;
 
     try {
       if (editingRoutine) {
@@ -615,8 +635,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           type: routineDraftType,
           icon: finalIcon,
           roomId: routineDraftRoomId,
-          scheduleTime: isSchedule ? onTimeIst : undefined,
-          scheduleOffTime: isSchedule ? offTimeIst : undefined,
+          scheduleTime: onTimeIst,
+          scheduleOffTime: offTimeIst,
           repeatDays: isSchedule ? routineDraftRepeatDays : [],
           actions: routineDraftActions,
         });
@@ -1226,9 +1246,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       else { setIsAddDeviceOpen(false); setIsCatalogOpen(false); }
     } else if (isInviteMemberOpen) setIsInviteMemberOpen(false);
     else if (isJoinOpen) {
-      setIsJoinOpen(false);
-      setInviteCode('');
-      if (location.hash.startsWith('#invite=')) history.replaceState(history.state, '', location.pathname + location.search);
+      clearInvitation();
     }
     else if (isSetupHomeOpen) {
       if (allowSetupHomeClose) setIsSetupHomeOpen(false);
@@ -1636,7 +1654,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {/* 7. Responsive Navigation Bar: Horizontal on Mobile (< 640px), Vertical on Tabs & Desktop (>= 640px) */}
       <nav
-        className={'nav-bar-responsive fixed z-40 transition-all duration-300 rounded-full flex flex-row sm:flex-col items-center justify-between sm:justify-center ' + (activeTab === 'explore' || activeTab === 'menu' || activeTab === 'routines' ? 'explore-bottom-nav' : '')}
+        aria-label="Main navigation"
+        className="nav-bar-responsive fixed z-40 transition-all duration-300 rounded-full flex flex-row sm:flex-col items-center justify-between sm:justify-center"
         style={{
           background: 'linear-gradient(135deg, rgba(142, 197, 252, 0.78) 0%, rgba(120, 182, 252, 0.58) 100%)',
           backdropFilter: 'blur(28px) saturate(190%)',
@@ -1750,6 +1769,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 8. Full-Screen Neuro Touch Account Authentication */}
       <SignInScreen
         onHelp={setHelpTopic}
+        invitationCode={inviteCode}
         isOpen={isSignInOpen}
         onClose={() => setIsSignInOpen(false)}
       />
@@ -1763,11 +1783,17 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         lock={biometricLock}
         notifications={notifications}
         onNotifications={() => setShowNotifications(true)}
-        isOpen={isSettingsOpen}
+        isOpen={isSettingsOpen && !biometricLock.locked}
         onClose={() => setIsSettingsOpen(false)}
         isSignedIn={isSignedIn}
         currentUser={currentUser}
         onSignOut={handleSignOut}
+        onAccountDeleted={expectedIdentity => {
+          if (!authStorage.isCurrentSession(expectedIdentity)) return;
+          biometricLock.resetUnlock();
+          sessionStore.clearSession('signed-out', expectedIdentity);
+          setIsSettingsOpen(false);
+        }}
         onOpenSignIn={() => {
           setIsSettingsOpen(false);
           setIsSignInOpen(true);
@@ -1799,22 +1825,19 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
       {isInviteMemberOpen && activeHome && canManageLocation && (
         <InviteMemberModal key={activeHome.id} home={activeHome} rooms={rooms} devices={devices}
-          onJoinHome={() => { setIsInviteMemberOpen(false); setInviteCode(''); setIsJoinOpen(true); }}
+          onJoinHome={() => { setIsInviteMemberOpen(false); clearInvitation(); setIsJoinOpen(true); }}
           onClose={() => setIsInviteMemberOpen(false)} />
       )}
       {isJoinOpen && isSignedIn && !isInitializing && (
         <JoinHomeDialog
+          key={sessionIdentity + ':' + invitationCheckpoint + ':' + (inviteCode || 'manual')}
           initialCode={inviteCode}
-          onClose={() => {
-            setIsJoinOpen(false);
-            setInviteCode('');
-            if (window.location.hash.startsWith('#invite=')) history.replaceState(null, '', window.location.pathname + window.location.search);
-          }}
+          onClose={clearInvitation}
           onJoined={async id => {
             const token = authStorage.getToken();
-            if (!token) throw new Error('Sign in again to load this home.');
+            if (!token || invitationGeneration.current !== invitationCheckpoint) throw new Error('Open the current invitation to continue.');
             const userHomes = await homeApi.getHomes();
-            if (authStorage.getToken() !== token || !inCurrentHome(homeCheckpoint)) throw new Error('Home joined. Refresh your home list to continue.');
+            if (authStorage.getToken() !== token || invitationGeneration.current !== invitationCheckpoint || !inCurrentHome(homeCheckpoint)) throw new Error('Home joined. Refresh your home list to continue.');
             const joinedHome = userHomes.find(home => home.id === id);
             if (!joinedHome) throw new Error('Home joined. Refresh the home list to continue.');
             deniedHomes.current.delete(id);
@@ -1826,9 +1849,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             setHomesLoadFailed(false);
             setIsSetupHomeOpen(false);
             homeStorage.setActiveHomeId(id);
-            setIsJoinOpen(false);
-            setInviteCode('');
-            history.replaceState(null, '', window.location.pathname + window.location.search);
+            clearInvitation();
             setActiveTab('home');
           }}
         />

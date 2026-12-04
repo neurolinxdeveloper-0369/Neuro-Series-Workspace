@@ -15,6 +15,7 @@ import { deviceService } from './modules/devices/device.service.js';
 import { routineService } from './modules/routines/routine.service.js';
 import { otaRouter } from './modules/ota/ota.controller.js';
 import { otaService } from './modules/ota/ota.service.js';
+import { API_SERVICE, buildInfo } from './config/build-info.js';
 
 export const app = express();
 
@@ -48,10 +49,11 @@ app.use(express.json());
 
 // Health check endpoint
 app.get(['/health', '/api/health', '/neuro-series/api/health'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
-    service: 'Neuro Series Smart Workspace API',
+    ...buildInfo(API_SERVICE, process.env.BUILD_REVISION),
   });
 });
 

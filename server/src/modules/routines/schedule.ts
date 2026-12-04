@@ -1,6 +1,6 @@
 export function parseScheduleTime(value?: string | null): number | null {
-  if (typeof value !== 'string' || !value) return null;
-  const match = value.trim().replace(/\s+IST$/i, '').match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?$/i);
+  if (typeof value !== 'string' || !value || value.length > 50) return null;
+  const match = value.trim().replace(/\s+IST$/i, '').match(/^(\d{1,2}):(\d{2})(?::00)?\s*(am|pm)?$/i);
   if (!match) return null;
   let hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -9,14 +9,18 @@ export function parseScheduleTime(value?: string | null): number | null {
   return hour * 60 + minute;
 }
 
-export function validateSchedule(data: { type?: string; scheduleTime?: string | null; scheduleOffTime?: string | null; repeatDays?: string[] }): string | null {
-  if (data.type && data.type !== 'scene' && data.type !== 'schedule') return 'Choose Scene or Schedule.';
+export function validateSchedule(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return 'Provide a routine.';
+  const data = input as Record<string, unknown>;
+  if (data.type !== undefined && data.type !== 'scene' && data.type !== 'schedule') return 'Choose Scene or Schedule.';
+  if (data.isActive !== undefined && typeof data.isActive !== 'boolean') return 'Choose whether this routine is enabled.';
   if (data.type !== 'schedule') return null;
-  const on = parseScheduleTime(data.scheduleTime);
-  const off = parseScheduleTime(data.scheduleOffTime);
+  if ([data.scheduleTime,data.scheduleOffTime].some(value => value !== undefined && value !== null && typeof value !== 'string')) return 'Set a valid schedule time.';
+  const on = parseScheduleTime(data.scheduleTime as string | null | undefined);
+  const off = parseScheduleTime(data.scheduleOffTime as string | null | undefined);
   if ((data.scheduleTime && on === null) || (data.scheduleOffTime && off === null) || (on === null && off === null)) return 'Set a valid schedule time.';
   if (on !== null && on === off) return 'Choose different ON and OFF times.';
-  if (data.repeatDays !== undefined && (!Array.isArray(data.repeatDays) || data.repeatDays.some(day => typeof day !== 'string' || !['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].includes(day.toLowerCase().slice(0, 3))))) return 'Choose valid repeat days.';
+  if (data.repeatDays !== undefined && (!Array.isArray(data.repeatDays) || data.repeatDays.length > 7 || data.repeatDays.some(day => typeof day !== 'string' || !/^(sun(day)?|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?)$/i.test(day)))) return 'Choose valid repeat days.';
   return null;
 }
 
@@ -25,7 +29,8 @@ interface ScheduledRoutine {
 }
 
 export function dueScheduleTargets(routine: ScheduledRoutine, now: Date): boolean[] {
-  if (routine.type !== 'schedule' || !routine.is_active) return [];
+  if (routine.type !== 'schedule' || !routine.is_active || !Number.isFinite(now.getTime()) || validateSchedule({ type: routine.type,
+    scheduleTime: routine.schedule_time, scheduleOffTime: routine.schedule_off_time, repeatDays: routine.repeat_days })) return [];
   const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
   const parts = formatter.formatToParts(now);
   const minute = Number(parts.find(part => part.type === 'hour')?.value) * 60 + Number(parts.find(part => part.type === 'minute')?.value);
@@ -40,4 +45,9 @@ export function dueScheduleTargets(routine: ScheduledRoutine, now: Date): boolea
   if (off === minute && allowed(offDay)) return [false];
   if (on === minute && allowed(day)) return [true];
   return [];
+}
+
+/** A missed minute is skipped; only the current minute is eligible for a claim/send. */
+export function sameScheduleMinute(scheduledAt: Date, now: Date): boolean {
+  return Number.isFinite(scheduledAt.getTime()) && Number.isFinite(now.getTime()) && Math.floor(scheduledAt.getTime() / 60000) === Math.floor(now.getTime() / 60000);
 }

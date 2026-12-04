@@ -5,9 +5,11 @@ import { authenticateToken, bearerToken, sessionFailure, type AuthenticatedReque
 import { googleNativeRouter } from './google-native.controller.js';
 import { revokeSession } from './session.service.js';
 import { socketManager } from '../websocket/socket.server.js';
+import { accountRouter } from './account.controller.js';
 
 export const authRouter = Router();
 authRouter.use('/google/native', googleNativeRouter);
+authRouter.use('/me', accountRouter);
 
 authRouter.post('/logout', async (req,res) => {
   res.setHeader('Cache-Control','no-store');
@@ -58,4 +60,10 @@ authRouter.get('/me', authenticateToken, async (req:AuthenticatedRequest,res:Res
     if (!user) return res.status(404).json({success:false,error:'User not found'});
     return res.json({success:true,user});
   } catch (error) { return failure(res,error); }
+});
+
+authRouter.patch('/me', authenticateToken, async (req:AuthenticatedRequest,res) => {
+  res.set('Cache-Control','no-store');
+  try { return res.json({success:true,user:await authService.updateProfile(req.user!.id,req.body)}); }
+  catch (error) { return failure(res,error); }
 });

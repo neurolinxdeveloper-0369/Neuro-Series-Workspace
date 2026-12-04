@@ -46,6 +46,7 @@ jobs:
         run: npm run build
         env:
           VITE_BASE_PATH: ./
+          BUILD_REVISION: ${{ github.sha }}
 
       - name: Sync Capacitor Android
         run: npx cap sync android
@@ -61,13 +62,13 @@ jobs:
       - name: Rename and Prepare APK Artifact
         run: |
           mkdir -p build-output/apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/apk/neuro-series-v1.2.4-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/apk/neuro-touch-debug.apk
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: neuro-series-android-apk
-          path: build-output/apk/neuro-series-v1.2.4-debug.apk
+          path: build-output/apk/neuro-touch-debug.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -92,6 +93,7 @@ jobs:
         run: npm run build
         env:
           VITE_BASE_PATH: ./
+          BUILD_REVISION: ${{ github.sha }}
 
       - name: Sync Capacitor iOS
         run: npx cap sync ios
@@ -114,12 +116,12 @@ jobs:
           APP_PATH=$(find build/Build/Products/Release-iphoneos -name "*.app" | head -n 1)
           echo "Found compiled app bundle at: $APP_PATH"
           cp -r "$APP_PATH" Payload/
-          zip -qr ../../neuro-series-v1.2.4-unsigned.ipa Payload
+          zip -qr ../../neuro-touch-unsigned.ipa Payload
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: neuro-series-ios-ipa
-          path: neuro-series-v1.2.4-unsigned.ipa
+          path: neuro-touch-unsigned.ipa
           if-no-files-found: error
           retention-days: 30

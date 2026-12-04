@@ -63,7 +63,7 @@
    - WHITE Background for Sign In Button
    - HORIZONTAL layout at bottom
 */
-@media (max-width: 639px), (max-height: 500px) and (max-width: 950px) {
+@media (max-width: 639px), (max-height: 500px) {
   /* White Menu Bar on Mobile Ratio */
   .nav-bar-responsive {
     display: flex !important;
@@ -74,10 +74,10 @@
     flex-direction: row !important;
     align-items: center !important;
     justify-content: space-between !important;
-    padding: 0.35rem 0.5rem !important;
+    padding: 5px 10px !important;
     gap: 0.25rem !important;
-    width: auto !important;
-    max-width: 95vw !important;
+    width: calc(100% - 16px) !important;
+    max-width: 570px !important;
     height: auto !important;
     background: #ffffff !important;
     backdrop-filter: blur(24px) saturate(180%) !important;
@@ -85,6 +85,11 @@
     border: 1px solid rgba(255, 255, 255, 0.95) !important;
     box-shadow: 0 12px 32px -4px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(0, 0, 0, 0.05), inset 0 1.5px 2px #ffffff !important;
   }
+  .nav-bar-responsive > div:not(:first-child) { flex: 1 1 0; min-width: 0; }
+  .nav-bar-responsive .nav-item-btn { width: 100%; min-width: 0; min-height: 55px; padding: 7px 2px; }
+  .nav-bar-responsive .nav-item-btn svg { width: 24px; height: 24px; flex-shrink: 0; }
+  .nav-bar-responsive .nav-item-btn span { display: block; font-size: 12px; white-space: nowrap; }
+  .nav-bar-responsive .nav-item-btn:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
 
   /* Content wrapper adjustment to ensure bottom card clears lifted nav bar and top clears phone status icons and header */
   .explore-slider-wrapper {

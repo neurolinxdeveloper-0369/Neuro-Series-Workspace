@@ -109,6 +109,12 @@ class SocketManager {
     for (const [client,session] of this.pendingSessions) if (session.id === userId) this.closeSession(client,1008,'Account deleted');
   }
 
+  /** Discard in-flight permission snapshots when home membership changes. */
+  public invalidateUserAccess(userId: string) {
+    for (const [client,session] of this.sessions) if (session.id === userId) this.closeSession(client,1012,'Home access changed; reconnect to refresh permissions');
+    for (const [client,session] of this.pendingSessions) if (session.id === userId) this.closeSession(client,1012,'Home access changed; reconnect to refresh permissions');
+  }
+
   public broadcastOtaUpdate(job: Record<string, unknown>) {
     const { id, device_id, status, progress, detail, updated_at } = job;
     const payload = JSON.stringify({ type: 'OTA_UPDATE', job: { id, device_id, status, progress, detail, updated_at } });

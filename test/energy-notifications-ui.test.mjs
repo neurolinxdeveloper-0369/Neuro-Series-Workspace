@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { transformWithOxc } from 'vite';
+import * as notificationState from '../src/utils/notificationState.ts';
+
+const code = new Map(await Promise.all([
+  ['useNotifications', 'hooks'], ['HistoryPanel', 'components'], ['EnergyGraphCard', 'components'], ['NotificationCenter', 'components'],
+].map(async ([name, folder]) => [name, (await transformWithOxc(await readFile(new URL('../src/' + folder + '/' + name + (name === 'useNotifications' ? '.ts' : '.tsx'), import.meta.url), 'utf8'), name + '.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } })).code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')])));
+const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const item = (id, age = 0, extra = {}) => ({ id: String(id), device_name: 'Fixture meter', home_name: 'Fixture home', kind: 'alert', created_at: new Date(Date.now() - age).toISOString(), read: false, ...extra });
+
+function fixture(name, initial = {}, deps = {}) {
+  const hooks = [], timers = new Map(), events = new Map(), storage = deps.storage ?? new Map();
+  let cursor = 0, effects = [], tree, valid = true, writes = 0, active = true;
+  const props = initial;
+  const state = { hidden: false };
+  const calls = { get: [], post: [], put: [], alerts: 0, permission: [] };
+  const react = {
+    useRef(value) { return hooks[cursor++] ||= { current: value }; },
+    useState(value) { const index = cursor++; if (!(index in hooks)) hooks[index] = typeof value === 'function' ? value() : value; return [hooks[index], next => { writes++; hooks[index] = typeof next === 'function' ? next(hooks[index]) : next; }]; },
+    useEffect(effect, dependencies) { const index = cursor++, previous = hooks[index]; if (!previous || !dependencies || dependencies.some((value, i) => value !== previous.dependencies[i])) effects.push(() => { previous?.cleanup?.(); hooks[index] = { dependencies, cleanup: effect() }; }); },
+  };
+  const addEventListener = (type, handler) => { const set = events.get(type) ?? new Set(); set.add(handler); events.set(type, set); };
+  const removeEventListener = (type, handler) => events.get(type)?.delete(handler);
+  const context = vm.createContext({ ...react, ...notificationState, Date, BigInt, console,
+    fixtureJsx: (type, attributes, ...children) => { const props = { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) }; return typeof type === 'function' ? type(props) : { type, props }; }, fixtureFragment: 'Fragment',
+    Modal: 'Modal', Zap: 'Zap', authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    window: { setInterval(handler) { const id = timers.size + 1; timers.set(id, handler); return id; }, addEventListener, removeEventListener }, clearInterval: id => timers.delete(id),
+    document: { get hidden() { return state.hidden; }, addEventListener, removeEventListener },
+    isNativeDevice: !!deps.native,
+    NativeApp: { addListener: async (type, handler) => { addEventListener(type, handler); return { remove: () => removeEventListener(type, handler) }; }, getState: () => deps.nativeState ? deps.nativeState() : Promise.resolve({ isActive: active }) },
+    deviceFeatures: { notificationPermission: async request => { calls.permission.push(request); return deps.permission ? deps.permission(request) : 'granted'; }, showNotification: async () => { calls.alerts++; } },
+    api: {
+      get(path) { calls.get.push(path); return deps.get ? deps.get(path) : Promise.resolve({ notifications: [] }); },
+      post(path, body) { calls.post.push({ path, body }); return deps.post ? deps.post(path, body) : Promise.resolve({ success: true }); },
+      put(path, body) { calls.put.push({ path, body }); return deps.put ? deps.put(path, body) : Promise.resolve({ success: true }); },
+    },
+  });
+  vm.runInContext(code.get(name) + '\nglobalThis.Component = ' + name + ';', context);
+  function render() { cursor = 0; effects = []; tree = name === 'useNotifications' ? context.Component(props.account) : context.Component(props); const pending = effects; effects = []; pending.forEach(effect => effect()); }
+  const nodes = () => { const found = []; const visit = node => { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) found.push(node); visit(node.props?.children); }; visit(tree); return found; };
+  const text = node => Array.isArray(node) ? node.map(text).join(' ') : node && typeof node === 'object' ? text(node.props?.children) : typeof node === 'string' || typeof node === 'number' ? String(node) : '';
+  render();
+  return { render, props, calls, storage, nodes, text: () => text(tree), get value() { return tree; }, writes: () => writes, invalidate() { valid = false; },
+    poll: () => [...timers.values()].forEach(callback => callback()),
+    event: (name, value) => [...events.get(name) ?? []].forEach(handler => handler(value)),
+    background: value => { state.hidden = value; active = !value; [...events.get('appStateChange') ?? []].forEach(handler => handler({ isActive: !value })); },
+    unmount: () => hooks.forEach(hook => hook?.cleanup?.()),
+  };
+}
+
+test('notification snapshots validate BIGINT identity, deduplicate and sort without numeric precision loss', () => {
+  const rows = notificationState.notificationSnapshot([item('9000000000000000001'), item('2'), item('2')]);
+  assert.deepEqual(rows.map(row => row.id), ['9000000000000000001', '2']);
+  for (const id of ['x', '0', '9223372036854775808']) assert.throws(() => notificationState.notificationSnapshot([item(id)]));
+  assert.equal(notificationState.notificationAdvance([item(2)], 5n).latest, 5n);
+  assert.equal(notificationState.notificationAdvance([], 5n).latest, 5n);
+  assert.equal(notificationState.notificationAdvance([item(6, 3600000)], 5n).hasRecentUnread, false);
+  assert.equal(notificationState.notificationAdvance([item(6, -60000)], 5n).hasRecentUnread, false);
+});
+
+test('foreground updates remain in-app; background new events alert once, not on older/replayed/empty snapshots', async () => {
+  let snapshot = [item(1)]; const storage = new Map([['neuro_system_alerts:a', 'on']]);
+  const f = fixture('useNotifications', { account: 'a' }, { storage, get: async () => ({ notifications: snapshot }) });
+  await settle(); f.render(); assert.equal(f.value.items.length, 1); assert.equal(f.calls.alerts, 0);
+  snapshot = [item(2)]; f.poll(); await settle(); f.render(); assert.equal(f.calls.alerts, 0);
+  f.background(true); snapshot = [item(3)]; f.poll(); await settle(); f.render(); assert.equal(f.calls.alerts, 1);
+  for (const next of [[item(1)], [], [item(3)], [item(4, 3600000)], [item(5, -60000)]]) { snapshot = next; f.poll(); await settle(); f.render(); }
+  assert.equal(f.calls.alerts, 1); assert.equal(storage.get('neuro_notification_seen:a'), '5'); f.unmount();
+  const reopened = fixture('useNotifications', { account: 'a' }, { storage, get: async () => ({ notifications: [item(3)] }) });
+  reopened.background(true); await settle(); reopened.render(); assert.equal(reopened.calls.alerts, 0); reopened.unmount();
+});
+
+test('native foreground suppresses local alerts and resume refreshes permission and the in-app list', async () => {
+  let snapshot = [item(1)]; const storage = new Map([['neuro_system_alerts:a', 'on']]);
+  const f = fixture('useNotifications', { account: 'a' }, { native: true, storage, get: async () => ({ notifications: snapshot }) });
+  await settle(); f.render(); snapshot = [item(2)]; f.poll(); await settle(); f.render(); assert.equal(f.calls.alerts, 0);
+  f.background(true); snapshot = [item(3)]; f.poll(); await settle(); f.render(); assert.equal(f.calls.alerts, 1);
+  const permissions = f.calls.permission.length; f.background(false); f.render(); await settle(); f.render();
+  assert.ok(f.calls.permission.length > permissions); assert.equal(f.calls.alerts, 1); f.unmount();
+});
+
+test('disabling alerts supersedes an outstanding permission request and repeated enabling asks only once', async () => {
+  const pending = deferred(); const f = fixture('useNotifications', { account: 'a' }, { permission: request => request ? pending.promise : Promise.resolve('prompt') });
+  await settle(); f.render(); const first = f.value.setSystemEnabled(true), second = f.value.setSystemEnabled(true);
+  f.value.setSystemEnabled(false); pending.resolve('granted'); await Promise.all([first, second]); f.render();
+  assert.equal(f.value.enabled, false); assert.equal(f.storage.get('neuro_system_alerts:a'), 'off'); assert.equal(f.calls.permission.filter(Boolean).length, 1); f.unmount();
+});
+test('account A → B → A does not revive an old permission request or block the new account', async () => {
+  const pending = deferred(); let requests = 0;
+  const f = fixture('useNotifications', { account: 'a' }, { permission: request => request && ++requests === 1 ? pending.promise : Promise.resolve('granted') });
+  const old = f.value.setSystemEnabled(true); f.props.account = 'b'; f.render(); await f.value.setSystemEnabled(true); f.render();
+  assert.equal(f.storage.get('neuro_system_alerts:b'), 'on'); f.props.account = 'a'; f.render();
+  pending.resolve('granted'); await old; f.render(); assert.notEqual(f.storage.get('neuro_system_alerts:a'), 'on'); f.unmount();
+});
+test('a delayed native getState response cannot overwrite a newer background lifecycle event', async () => {
+  const state = deferred(); let snapshot = [item(1)];
+  const f = fixture('useNotifications', { account: 'a' }, { native: true, nativeState: () => state.promise, storage: new Map([['neuro_system_alerts:a', 'on']]), get: async () => ({ notifications: snapshot }) });
+  await settle(); f.render(); f.background(true); state.resolve({ isActive: true }); await settle();
+  snapshot = [item(2)]; f.poll(); await settle(); f.render(); assert.equal(f.calls.alerts, 1); f.unmount();
+});
+
+test('late loads and permission completions cannot write or alert after logout', async () => {
+  const load = deferred(), permission = deferred(); const f = fixture('useNotifications', { account: 'a' }, { get: () => load.promise, permission: request => request ? permission.promise : Promise.resolve('prompt') });
+  const enable = f.value.setSystemEnabled(true); f.invalidate(); const writes = f.writes();
+  load.resolve({ notifications: [item(1)] }); permission.resolve('granted'); await enable; await settle();
+  assert.equal(f.writes(), writes); assert.equal(f.storage.size, 0); assert.equal(f.calls.alerts, 0); f.unmount();
+});
+
+test('mark-read double taps coalesce; failed acknowledgement preserves unread state and reports failure', async () => {
+  const pending = deferred(); const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(1)] }), post: () => pending.promise });
+  await settle(); f.render(); const first = f.value.markRead(['1']), second = f.value.markRead(['1']);
+  assert.equal(f.calls.post.length, 1); pending.resolve({ success: false }); await Promise.all([first, second]); f.render();
+  assert.equal(f.value.items[0].read, false); assert.match(f.value.error, /Could not mark/); assert.equal(f.value.markingRead.length, 0); f.unmount();
+});
+
+test('a failed refresh preserves previous notification rows and labels their staleness', async () => {
+  let fail = false; const f = fixture('useNotifications', { account: 'a' }, { get: async () => { if (fail) throw Error('private backend detail'); return { notifications: [item(1)] }; } });
+  await settle(); f.render(); fail = true; f.poll(); await settle(); f.render();
+  assert.equal(f.value.items.length, 1); assert.match(f.value.error, /out of date/); assert.doesNotMatch(f.value.error, /private backend/); f.unmount();
+});
+test('a stale refresh cannot revert a successfully acknowledged mark-read', async () => {
+  const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(1)] }) });
+  await settle(); f.render(); await f.value.markRead(['1']); f.render(); await settle(); f.render();
+  assert.equal(f.value.items[0].read, true); assert.equal(f.value.unread, 0); f.unmount();
+});
+
+test('history changes hide previous device records synchronously and reject late old responses', async () => {
+  const late = deferred();
+  const f = fixture('HistoryPanel', { kind: 'device', id: 'a', canManage: true, refreshRevision: 0, onClose() {} }, { get: async path => {
+    if (path.includes('/b/')) return late.promise;
+    return { entries: [{ id: '1', channel: 1, target: true, outcome: 'reported', device: 'Private A', observed_at: new Date().toISOString() }] };
+  } });
+  await settle(); f.render(); assert.match(f.text(), /Private A/); f.props.id = 'b'; f.render(); assert.doesNotMatch(f.text(), /Private A/);
+  f.props.id = 'c'; f.render(); await settle(); f.render(); late.resolve({ entries: [{ id: '2', channel: 2, target: true, outcome: 'reported', device: 'Old B' }] }); await settle(); f.render();
+  assert.doesNotMatch(f.text(), /Old B/); f.unmount();
+});
+
+test('energy history distinguishes meter report time and receipt-time limitations; threshold draft survives refresh', async () => {
+  const response = { periods: [{ period: '2026-12-04', kwh: 0.5 }], watts: 100, lastReportedAt: '2026-01-01T00:00:00Z', sourceTimeVerified: false };
+  const f = fixture('HistoryPanel', { kind: 'energy', id: 'meter', canManage: true, refreshRevision: 0, onClose() {} }, { get: async () => response });
+  await settle(); f.render(); assert.match(f.text(), /Receipt time/); assert.match(f.text(), /Gaps are not estimated/);
+  f.nodes().find(node => node.type === 'input').props.onChange({ target: { value: '250' } }); f.render();
+  f.props.refreshRevision++; f.render(); await settle(); f.render(); assert.equal(f.nodes().find(node => node.type === 'input').props.value, '250'); f.unmount();
+});
+
+test('threshold saves coalesce and cannot update a later device or a closed session', async () => {
+  const pending = deferred(); const f = fixture('HistoryPanel', { kind: 'energy', id: 'a', canManage: true, refreshRevision: 0, onClose() {} }, { get: async () => ({ periods: [], watts: 100 }), put: () => pending.promise });
+  await settle(); f.render(); const submit = f.nodes().find(node => node.type === 'form').props.onSubmit;
+  const event = { preventDefault() {} }; const first = submit(event), second = submit(event); assert.equal(f.calls.put.length, 1);
+  f.props.id = 'b'; f.render(); await settle(); f.render(); pending.resolve({ success: true }); await Promise.all([first, second]); f.render(); assert.doesNotMatch(f.text(), /Threshold saved/);
+  f.invalidate(); const writes = f.writes(); await f.nodes().find(node => node.type === 'form').props.onSubmit(event); assert.equal(f.writes(), writes); f.unmount();
+});
+test('an old threshold save cannot revive after A → B → A or unlock a newer save', async () => {
+  const old = deferred(), next = deferred(); let calls = 0;
+  const f = fixture('HistoryPanel', { kind: 'energy', id: 'a', canManage: true, refreshRevision: 0, onClose() {} }, { get: async () => ({ periods: [], watts: 100 }), put: () => ++calls === 1 ? old.promise : next.promise });
+  await settle(); f.render(); const previous = f.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  f.props.id = 'b'; f.render(); await settle(); f.render(); f.props.id = 'a'; f.render(); await settle(); f.render();
+  const latest = f.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }); assert.equal(calls, 2);
+  old.resolve({ success: true }); await previous; f.render(); assert.doesNotMatch(f.text(), /Threshold saved/);
+  f.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }); assert.equal(calls, 2);
+  next.resolve({ success: true }); await latest; f.render(); assert.match(f.text(), /Threshold saved/); f.unmount();
+});
+
+test('energy card defaults to an honest empty state and only renders supplied finite historical data', () => {
+  const empty = fixture('EnergyGraphCard'); assert.match(empty.text(), /No recorded energy data/); assert.doesNotMatch(empty.text(), /SOLAR|BATTERY|1.42|Quantum|96%/);
+  const f = fixture('EnergyGraphCard', { periods: [{ period: 'Real period', kwh: 2.5 }, { period: 'Invalid', kwh: Infinity }] });
+  assert.match(f.text(), /Real period/); assert.match(f.text(), /2.5\s+kWh/); assert.doesNotMatch(f.text(), /Invalid/);
+});

@@ -15,6 +15,8 @@ COPY . .
 # Set production environment variables
 ENV NODE_ENV=production
 ENV VITE_BASE_PATH=/neuro-series/
+ARG BUILD_REVISION=development
+ENV BUILD_REVISION=${BUILD_REVISION}
 
 # Build optimized production bundle
 RUN npm run build
@@ -23,6 +25,8 @@ RUN npm run build
 # Stage 2: Production Nginx Server
 # =========================================================================
 FROM nginx:1.27-alpine AS runner
+ARG BUILD_REVISION=development
+LABEL org.opencontainers.image.revision="${BUILD_REVISION}"
 
 # Remove default Nginx website
 RUN rm -rf /usr/share/nginx/html/*

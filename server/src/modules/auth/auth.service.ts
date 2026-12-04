@@ -363,7 +363,7 @@ export class AuthService {
         const newUserRes = await client.query(
           `INSERT INTO users (full_name, email, avatar_url)
            VALUES ($1, $2, $3)
-           ON CONFLICT (email) DO UPDATE SET full_name = EXCLUDED.full_name, avatar_url = EXCLUDED.avatar_url, updated_at = NOW()
+           ON CONFLICT (email) DO UPDATE SET full_name = COALESCE(NULLIF(users.full_name,''), EXCLUDED.full_name), avatar_url = EXCLUDED.avatar_url, updated_at = NOW()
            RETURNING id, full_name, email, avatar_url`,
           [fullName, email, avatarUrl]
         );
@@ -387,6 +387,15 @@ export class AuthService {
     } finally {
       client.release();
     }
+  }
+
+  public async updateProfile(userId: string, value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value,'fullName')) throw new AuthError('Provide only your display name.',400);
+    const name = (value as {fullName?:unknown}).fullName;
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new AuthError('Enter a display name from 1 to 80 characters without control characters.',400);
+    const result = await db.query('UPDATE users SET full_name=$2,updated_at=clock_timestamp() WHERE id=$1 RETURNING id,full_name,email,phone_number,avatar_url,created_at',[userId,name.trim()]);
+    if (!result.rows.length) throw new AuthError('Account no longer exists.',404);
+    return result.rows[0];
   }
 
   // Get current user by ID
