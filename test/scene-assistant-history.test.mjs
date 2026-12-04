@@ -70,9 +70,50 @@ test('device assistant awaits the broker receipt without provider fallback, dupl
   const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, devices: [controlledDevice()], onToggleSwitch: (...args) => { commands.push(args); return pending.promise; } });
   const send = f.send('turn on light'); const work = send(); await send();
   assert.deepEqual(commands, [['panel', 0, true]]); assert.equal(f.backendCalls, 0);
+  f.render(); assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, true);
+  assert.match(f.text(), /Waiting for device command delivery results\. Physical device state still requires telemetry\./);
+  assert.ok(f.nodes().some(node => node.props.role === 'status' && node.props['aria-live'] === 'polite'));
+  assert.doesNotMatch(f.text(), /Done!|command\(s\) accepted|Reviewed device commands/);
   pending.resolve(receipt); await work; f.render();
   assert.match(f.text(), /1 command\(s\) accepted by the broker/); assert.match(f.text(), /state is confirmed only by telemetry/);
+  assert.doesNotMatch(f.text(), /Waiting for device command delivery results/);
   assert.doesNotMatch(f.text(), /Done!|Light Turned ON|All Off executed|have switched/); f.close();
+});
+
+test('closing or changing homes during a pending command reopens a usable assistant and old completion cannot clear newer work', async () => {
+  for (const exit of ['close', 'home']) {
+    const previous = deferred(), latest = deferred(), commands = [];
+    const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, devices: [controlledDevice()], onToggleSwitch: (...args) => { commands.push(args); return commands.length === 1 ? previous.promise : latest.promise; } });
+    const oldSend = f.send('turn on light'); const oldWork = oldSend(); f.render();
+    if (exit === 'close') { f.props.isOpen = false; f.render(); f.props.isOpen = true; }
+    else { f.props.homeId = 'home-b'; f.render(); f.props.homeId = 'home-a'; }
+    f.render(); f.render();
+    assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, false, exit);
+    assert.doesNotMatch(f.text(), /Waiting for device command delivery results/);
+    await oldSend(); assert.equal(commands.length, 1, 'a captured old send callback stays invalid after scope returns');
+    const newSend = f.send('turn on light'); const newWork = newSend(); f.render(); assert.equal(commands.length, 2);
+    previous.resolve(receipt); await oldWork; f.render();
+    assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, true, 'old completion cannot clear the new busy state');
+    assert.match(f.text(), /Waiting for device command delivery results/);
+    assert.doesNotMatch(f.text(), /command\(s\) accepted|Reviewed device commands/);
+    await newSend(); assert.equal(commands.length, 2, 'old finalizer cannot unlock duplicate submission');
+    latest.resolve(receipt); await newWork; f.render();
+    assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, false);
+    assert.doesNotMatch(f.text(), /Waiting for device command delivery results/);
+    assert.equal(f.text().match(/1 command\(s\) accepted by the broker/g)?.length, 1); f.close();
+  }
+});
+
+test('scope changes stop queued device actions and stale replies without waiting for old command promises to settle', async () => {
+  for (const exit of ['close', 'home']) {
+    const pending = deferred(), commands = [];
+    const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, devices: Array.from({ length: 5 }, (_, index) => controlledDevice('PN', { device_id: 'panel-' + index })), onToggleSwitch: (...args) => { commands.push(args); return pending.promise; } });
+    const work = f.send('turn off all')(); assert.equal(commands.length, 4);
+    if (exit === 'close') f.props.isOpen = false; else f.props.homeId = 'home-b';
+    f.render(); pending.resolve(receipt); await work; f.render();
+    assert.equal(commands.length, 4); assert.doesNotMatch(f.text(), /command\(s\) accepted|Reviewed device commands/);
+    f.props.isOpen = true; f.render(); f.render(); assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, false); f.close();
+  }
 });
 
 test('assistant excludes stale, read-only, unsupported and unregistered controls and maps meter switch1', async () => {
@@ -110,12 +151,22 @@ test('named scene intent bypasses providers, waits for each delivery outcome and
   const f = fixture('AiAssistantModal', { isOpen: true, homeId: 'home-a', onClose() {}, routines: [scene('morning', 'Morning'), scene('evening', 'Evening'), scene('schedule', 'Evening', 'schedule')], onRunRoutine: async row => { runs.push(row.id); return pending.promise; } });
   const send = f.send('run Evening scene'); const first = send(); await send();
   assert.deepEqual(runs, ['evening']); assert.equal(f.backendCalls, 0); f.render();
+  assert.match(f.text(), /Waiting for scene command delivery results\. Physical device state still requires telemetry\./);
   assert.doesNotMatch(f.text(), /Reviewed scene request|command\(s\) accepted/);
   pending.resolve(result([action(0, 'broker_accepted'), action(1, 'not_sent'), action(2, 'unconfirmed')]));
   await first; f.render();
+  assert.doesNotMatch(f.text(), /Waiting for scene command delivery results/);
   assert.match(f.text(), /Evening: 1 command\(s\) accepted by the broker, 1 not sent, 1 delivery unconfirmed/);
   assert.match(f.text(), /Device state is confirmed only by telemetry/); assert.doesNotMatch(f.text(), /Ran Scene|scene executed/i);
   f.close();
+});
+
+test('read-only chat exposes an accessible preparing state without claiming pending device delivery', async () => {
+  const f = fixture('AiAssistantModal', { isOpen: true, onClose() {} });
+  const work = f.send('what can you help with')(); f.render();
+  assert.match(f.text(), /Preparing a response/); assert.doesNotMatch(f.text(), /Waiting for .* command delivery/);
+  assert.ok(f.nodes().some(node => node.props.role === 'status' && node.props['aria-live'] === 'polite'));
+  await work; f.render(); assert.doesNotMatch(f.text(), /Preparing a response/); f.close();
 });
 
 test('unknown or ambiguous scene names never choose the first scene or a schedule', async () => {

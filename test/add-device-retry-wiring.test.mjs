@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { transformWithOxc } from 'vite';
+import { ProvisioningFlow, ProvisioningFailure } from '../src/services/provisioningFlow.ts';
+
+// Exercise the real screen callbacks with its real provisioning controller.
+// Only hardware/API dependencies and React setters are replaced with inert spies.
+const source=await readFile(new URL('../src/components/AddDeviceScreen.tsx',import.meta.url),'utf8');
+function bodyAfter(marker,from=0){
+  const at=source.indexOf(marker,from);assert.ok(at>=0,marker);const begin=at+marker.length-1;assert.equal(source[begin],'{');let depth=1,quote;
+  for(let index=begin+1;index<source.length;index++){
+    const char=source[index];if(quote){if(char==='\\')index++;else if(char===quote)quote=undefined;continue;}
+    if(char==='"'||char==="'"||char==='`'){quote=char;continue;}if(char==='{')depth++;if(char==='}'&&!--depth)return source.slice(begin+1,index);
+  }throw new Error('Unclosed actual handler '+marker);
+}
+const continued=bodyAfter('const handleContinueProvisioning = async () => {');
+const edited=bodyAfter('const editWifiForRetry = () => {');
+const left=bodyAfter('const leaveNearbySetup = () => {');
+const saved=bodyAfter('onClick={() => {',source.indexOf('/* Quick Saved Wi-Fi Chip'));
+const scanned=bodyAfter('onClick={() => {',source.indexOf('scanned24GhzNetworks.map'));
+const password=bodyAfter('onChange={event => {',source.indexOf('type="password" value={wifiPassword}'));
+const acceptSaved=bodyAfter('homeApi.getHomeWifiCredentials(homeId).then((creds) => {');
+const compiled=(await transformWithOxc(`const leaveNearbySetup=()=>{${left}};globalThis.handlers={continue:async()=>{${continued}},edit:()=>{${edited}},saved:()=>{${saved}},scanned:()=>{${scanned}},password:event=>{${password}},acceptSaved:creds=>{${acceptSaved}}};`,'actual-provisioning-handlers.ts',{})).code;
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+function fixture(context){
+  context.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-04T10:00:00Z')});
+  const state={nativeProvisioning:true,homeId:'home-a',generatedDeviceId:'ntqa-D4C9-GATE',wifiSsid:'NT-01',wifiPassword:'wrong-test-password',hotspotReady:true,selectedHotspot:'NEURO-GATE-D4C9',selectedRoomId:'room-a',selectedRoomName:'Office',isCreatingNewRoom:false,newRoomName:'',activeModel:{modelCode:'GATE',name:'Gate'},mac4:'D4C9',customDeviceName:'Fixture gate',selectedDeviceIcon:'',isProvisioning:false,savedDbWifi:{ssid:'NT-01',password:'stale-db-password'},net:{ssid:'NT-01'}};
+  const refs={setupGeneration:{current:1},hotspotCheckRequest:{current:0},credentialRevision:{current:0},setupInFlight:{current:false},selectedHotspotRef:{current:state.selectedHotspot},pairingConfig:{current:{mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}},setupCache:{current:null}};
+  const flow=new ProvisioningFlow(),sent=[],registered=[],status=[],added=[],rooms=[];let receipt='accepted',reports=()=>({online:false,lastSeenAt:null}),current=true,unbound=0;
+  const setters=Object.fromEntries(['IsProvisioning','ProvisionRecovery','ProvisionError','IsJoiningHotspot','SelectedHotspot','ManualSsidInput','SelectedScanSsid','ScanFeedbackMessage','WifiPassword','WifiSsid','HotspotReady','SetupProgress','SelectedRoomId','SelectedRoomName','IsCreatingNewRoom','CurrentView','HasLoadedSavedWifi','SavedDbWifi'].map(key=>['set'+key,value=>{state[key[0].toLowerCase()+key.slice(1)]=value;}]));
+  const render=()=>{
+    const generation=refs.setupGeneration.current,revision=refs.credentialRevision.current;
+    const environment=vm.createContext({...state,...refs,...setters,generation,revision,Date,setTimeout,ProvisioningFailure,provisioningFlow:flow,
+      isSetupCurrent:expected=>current&&expected===refs.setupGeneration.current,
+      window:{AndroidWifiBridge:{getSetupConnectionState:()=>state.hotspotReady?'connected':'idle',getConnectedSsid:()=>state.hotspotReady?state.selectedHotspot:'Router',unbindProcessFromNetwork:()=>{unbound++;}}},
+      sendConfigToHardware:async payload=>{sent.push({...payload});return{delivery:receipt};},
+      deviceApi:{getPairingConfig:async()=>({mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}),provisionDevice:async payload=>{registered.push({...payload});return{deviceId:payload.deviceId,verificationFrom:new Date().toISOString(),device:{id:'registration-a',device_id:payload.deviceId,home_id:payload.homeId,room_id:payload.roomId,model_code:payload.modelCode},endpoints:[]};},getPairingStatus:async(...args)=>{status.push(args);return reports(...args);}},
+      homeApi:{createRoom:async()=>{rooms.push(true);throw new Error('The original room must stay selected');}},onRoomAdded(){throw new Error('No replacement room expected');},onDeviceAdded:(...args)=>added.push(args),
+    });vm.runInContext(compiled,environment);return environment.handlers;
+  };
+  const finish=async callback=>{let done=false;const work=callback().finally(()=>{done=true;});for(let tick=0;tick<40&&!done;tick++){await settle();if(!done)context.mock.timers.tick(1500);}assert.equal(done,true,'Provisioning must finish within bounded virtual polling');await work;};
+  return{state,refs,flow,sent,registered,status,added,rooms,render,finish,setReceipt:value=>{receipt=value;},setReports:value=>{reports=value;},invalidate:()=>{current=false;},get unbound(){return unbound;}};
+}
+
+test('actual saved-network handler clears a previous password for an open network and refuses edits after setup was sent',async context=>{
+  const f=fixture(context);f.state.savedDbWifi={ssid:'Open router',password:''};f.render().saved();assert.equal(f.state.wifiSsid,'Open router');assert.equal(f.state.wifiPassword,'');
+  f.state.wifiSsid='NT-01';f.state.wifiPassword='wrong-test-password';await f.finish(f.render().continue);
+  const before={ssid:f.state.wifiSsid,password:f.state.wifiPassword};f.render().saved();assert.deepEqual({ssid:f.state.wifiSsid,password:f.state.wifiPassword},before);assert.equal(f.sent.length,1);
+});
+test('actual NT-01 scan selection keeps a corrected same-SSID password but clears credentials when switching routers',context=>{
+  const f=fixture(context);f.state.wifiPassword='corrected-test-password';f.render().scanned();assert.equal(f.state.wifiPassword,'corrected-test-password');
+  f.state.net={ssid:'Other router'};f.render().scanned();assert.equal(f.state.wifiSsid,'Other router');assert.equal(f.state.wifiPassword,'');
+  f.state.savedDbWifi={ssid:'Open router',password:''};f.state.net={ssid:'Open router'};f.state.wifiPassword='another-router-password';f.render().scanned();assert.equal(f.state.wifiPassword,'');
+});
+test('actual setup flow keeps home/device/room through wrong password, non-destructive Check again and same-SSID corrected retry',async context=>{
+  const f=fixture(context);await f.finish(f.render().continue);assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);assert.equal(f.added.length,0);assert.equal(f.state.provisionRecovery,'check');
+  await f.finish(f.render().continue);assert.equal(f.sent.length,1,'Check again cannot send Wi-Fi again');assert.equal(f.registered.length,1,'Check again cannot create or replace registration');assert.equal(f.added.length,0);
+  f.render().edit();assert.equal(f.flow.attempt,null);assert.equal(f.state.hotspotReady,false);assert.equal(f.state.wifiSsid,'NT-01');
+  f.render().password({target:{value:'corrected-test-password'}});await f.render().continue();assert.equal(f.sent.length,1,'A corrected retry must rejoin the selected setup network first');
+  f.state.hotspotReady=true;f.setReceipt('unconfirmed');let proofCalls=0,firstProofAge;
+  const stale=new Date().toISOString(),statusBeforeRetry=f.status.length;
+  f.setReports(()=>{if(++proofCalls===1){firstProofAge=Date.now()-Date.parse(stale);return{online:true,lastSeenAt:stale};}return{online:true,lastSeenAt:new Date().toISOString()};});await f.finish(f.render().continue);
+  assert.equal(f.sent.length,2);assert.equal(f.sent[0].password,'wrong-test-password');assert.equal(f.sent[1].password,'corrected-test-password');assert.equal(f.sent[1].ssid,'NT-01');
+  assert.equal(f.registered.length,2);for(const call of f.registered){assert.equal(call.homeId,'home-a');assert.equal(call.deviceId,'ntqa-D4C9-GATE');assert.equal(call.roomId,'room-a');assert.equal(call.modelCode,'GATE');assert.equal(call.wifiSsid,'NT-01');assert.equal(call.password,undefined);}
+  assert.ok(firstProofAge>=0&&firstProofAge<=12000,'The first heartbeat is recent but predates this retry');assert.ok(Date.parse(f.status[statusBeforeRetry][1])>Date.parse(stale),'Verification uses the new registration cutoff');
+  assert.equal(f.rooms.length,0);assert.equal(f.added.length,1);assert.equal(f.added[0][0],'Office');assert.equal(f.added[0][1].room_id,'room-a');assert.notEqual(f.added[0][1].last_seen_at,stale);assert.ok(proofCalls>=2);assert.equal(f.state.currentView,'provision_success');assert.equal(f.state.wifiPassword,'');assert.equal(f.flow.attempt,null);
+});
+test('an older saved-credential response cannot overwrite a manual password edit in the actual screen handlers',context=>{
+  const f=fixture(context),old=f.render();f.render().password({target:{value:'corrected-test-password'}});old.acceptSaved({ssid:'NT-01',password:'stale-db-password'});assert.equal(f.state.wifiPassword,'corrected-test-password');
+});

@@ -1,4 +1,6 @@
 import { validateSchedule } from '../server/src/modules/routines/schedule';
+import { scheduleEditorPayload, scheduleTimeInputValue } from './utils/scheduleEditor';
+import { ScheduleTimeFields } from './components/ScheduleTimeFields';
 import { RoutinesScreen } from './components/RoutinesScreen';
 import { SceneRunResults, SceneRetryReview } from './components/SceneRunResults';
 import { SceneRunController, sceneRunFailure } from './utils/sceneRunController';
@@ -76,7 +78,7 @@ import { homeApi, homeStorage, type Home as UserHome, type Room } from './servic
 import { deviceApi, type ManagedDevice } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
 import { realtimeSocket } from './services/socket';
-import { routineApi, formatScheduleTimeToIst, type SmartRoutine, type RoutineAction, type SceneRunResult } from './services/routine';
+import { routineApi, type SmartRoutine, type RoutineAction, type SceneRunResult } from './services/routine';
 import { formatIstTime, formatIstDate } from './utils/time';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -604,8 +606,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setRoutineDraftType(isSchedule ? 'schedule' : 'scene');
     setRoutineDraftIcon(routine.icon || (isSchedule ? 'clock' : 'sun'));
     setRoutineDraftRoomId(routine.roomId || 'all');
-    setRoutineDraftScheduleTime(routine.scheduleTime ? routine.scheduleTime.replace(/ IST/i, '') : '');
-    setRoutineDraftScheduleOffTime(routine.scheduleOffTime ? routine.scheduleOffTime.replace(/ IST/i, '') : '');
+    setRoutineDraftScheduleTime(scheduleTimeInputValue(routine.scheduleTime));
+    setRoutineDraftScheduleOffTime(scheduleTimeInputValue(routine.scheduleOffTime));
     setRoutineDraftRepeatDays(routine.repeatDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
     setRoutineDraftActions(routine.actions ? [...routine.actions] : []);
     setIsRoutineModalOpen(true);
@@ -625,8 +627,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     const isSchedule = routineDraftType === 'schedule';
     const finalName = routineDraftName.trim() || (isSchedule ? 'Timed Schedule' : 'Custom Scene');
     const finalIcon = routineDraftIcon || (isSchedule ? 'clock' : 'sun');
-    const onTimeIst = isSchedule && routineDraftScheduleTime ? formatScheduleTimeToIst(routineDraftScheduleTime) : null;
-    const offTimeIst = isSchedule && routineDraftScheduleOffTime ? formatScheduleTimeToIst(routineDraftScheduleOffTime) : null;
+    const { scheduleTime: onTimeIst, scheduleOffTime: offTimeIst } = scheduleEditorPayload(routineDraftType, routineDraftScheduleTime, routineDraftScheduleOffTime);
 
     try {
       if (editingRoutine) {
@@ -2135,43 +2136,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {/* Turn ON Time */}
-                    <div className="bg-white rounded-xl p-2.5 border border-sky-200/80 shadow-2xs">
-                      <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                        Turn ON Time (IST)
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="time"
-                          value={routineDraftScheduleTime}
-                          onChange={(e) => setRoutineDraftScheduleTime(e.target.value)}
-                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                        />
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px] font-mono">
-                          ON
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Turn OFF Time */}
-                    <div className="bg-white rounded-xl p-2.5 border border-sky-200/80 shadow-2xs">
-                      <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                        Turn OFF Time (IST)
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="time"
-                          value={routineDraftScheduleOffTime}
-                          onChange={(e) => setRoutineDraftScheduleOffTime(e.target.value)}
-                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                        />
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[10px] font-mono">
-                          OFF
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                  <ScheduleTimeFields onTime={routineDraftScheduleTime} offTime={routineDraftScheduleOffTime}
+                    onOnTimeChange={setRoutineDraftScheduleTime} onOffTimeChange={setRoutineDraftScheduleOffTime} disabled={isSavingRoutine} />
 
                   <div>
                     <span className="text-[11px] font-bold text-slate-500 block mb-1">Repeat Days:</span>

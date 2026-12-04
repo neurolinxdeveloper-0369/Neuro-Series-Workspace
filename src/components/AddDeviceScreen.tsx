@@ -1963,7 +1963,7 @@ export const AddDeviceScreen = ({
                           if (isProvisioning || provisioningFlow.attempt) return;
                           credentialRevision.current++;
                           setWifiSsid(savedDbWifi.ssid);
-                          if (savedDbWifi.password) setWifiPassword(savedDbWifi.password);
+                          setWifiPassword(savedDbWifi.password || '');
                         }}
                         className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
                           wifiSsid === savedDbWifi.ssid 
@@ -2011,8 +2011,10 @@ export const AddDeviceScreen = ({
                                 disabled={isProvisioning || !!provisioningFlow.attempt}
                                 onClick={() => {
                                   credentialRevision.current++;
-                                  setWifiSsid(net.ssid);
-                                  setWifiPassword(savedDbWifi?.ssid === net.ssid ? savedDbWifi.password || '' : '');
+                                  if (wifiSsid !== net.ssid) {
+                                    setWifiSsid(net.ssid);
+                                    setWifiPassword(savedDbWifi?.ssid === net.ssid ? savedDbWifi.password || '' : '');
+                                  }
                                 }}
                                 className={`w-full px-3.5 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
                                   isSelected ? 'bg-sky-50/70 font-semibold text-slate-900' : 'hover:bg-slate-50 text-slate-700'

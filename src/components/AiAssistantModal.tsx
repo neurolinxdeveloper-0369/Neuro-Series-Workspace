@@ -96,6 +96,7 @@ export const AiAssistantModal = ({
   ]);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [pendingRequestKind, setPendingRequestKind] = useState<'device' | 'scene' | 'reply'>('reply');
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const isListening = voiceState === 'starting' || voiceState === 'listening';
   const [ollamaStatus, setOllamaStatus] = useState<{ available: boolean; model: string }>({
@@ -117,10 +118,12 @@ export const AiAssistantModal = ({
   useEffect(() => {
     workGeneration.current++;
     scenePending.current = false;
+    setIsTyping(false);
+    setPendingRequestKind('reply');
     return () => {
       workGeneration.current++;
     };
-  }, [isOpen, homeId]);
+  }, [voiceScope]);
   useEffect(() => {
     const controller = new VoiceInputController({ state: setVoiceState, transcript: setInputText });
     voiceRef.current = controller; setVoiceState('idle');
@@ -234,7 +237,8 @@ export const AiAssistantModal = ({
     if (intent) {
       const generation = workGeneration.current;
       const identity = authStorage.getSessionIdentity();
-      const current = () => generation === workGeneration.current && authStorage.isCurrentSession(identity);
+      const scope = voiceScope;
+      const current = () => voiceScopeRef.current === scope && scope.isOpen && generation === workGeneration.current && authStorage.isCurrentSession(identity);
       const targetsFor = () => liveControl.current.devices.filter(device => device.can_control !== false && isDeviceOnline(device))
         .flatMap(device => getControllableRelayChannels(device.model_code, device.endpoints).map(control => ({ deviceId: device.device_id || device.id, channel: control.channel })));
       const targets = targetsFor().filter(target => intent === 'off' || target.channel === 1);
@@ -502,7 +506,8 @@ export const AiAssistantModal = ({
   const handleSend = async (textToSend?: string) => {
     const sessionIdentity = authStorage.getSessionIdentity();
     const generation = workGeneration.current;
-    const current = () => isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
+    const scope = voiceScope;
+    const current = () => voiceScopeRef.current === scope && scope.isOpen && generation === workGeneration.current && authStorage.isCurrentSession(sessionIdentity);
     const query = (textToSend || inputText).trim();
     const sceneRequest = isSceneRequest(query);
     const deviceControlRequest = controlIntent(query) !== undefined;
@@ -520,6 +525,7 @@ export const AiAssistantModal = ({
 
     setMessages((prev) => [...prev, userMsg]);
     setInputText('');
+    setPendingRequestKind(sceneRequest ? 'scene' : deviceControlRequest ? 'device' : 'reply');
     setIsTyping(true);
 
     try {
@@ -797,14 +803,18 @@ export const AiAssistantModal = ({
 
           {/* Typing Indicator */}
           {isTyping && (
-            <div className="flex items-center gap-2 animate-in fade-in duration-100">
+            <div role="status" aria-live="polite" className="flex items-center gap-2 animate-in fade-in duration-100">
               <div className="w-7 h-7 rounded-full bg-sky-50 border border-sky-300 flex items-center justify-center flex-shrink-0 shadow-xs">
                 <img src={getAssetUrl('logo.png')} alt="" className="w-4 h-4 object-contain" />
               </div>
-              <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200/80 shadow-xs flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '0ms' }} />
-                <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '150ms' }} />
-                <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '300ms' }} />
+              <div className="bg-white rounded-2xl px-4 py-3 border border-slate-200/80 shadow-xs">
+                <p className="text-sm text-slate-700">{pendingRequestKind === 'reply' ? 'Preparing a response…'
+                  : `Waiting for ${pendingRequestKind === 'scene' ? 'scene' : 'device'} command delivery results. Physical device state still requires telemetry.`}</p>
+                <div aria-hidden="true" className="mt-2 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-bounce" style={{ animationDelay: '300ms' }} />
+                </div>
               </div>
             </div>
           )}
