@@ -3,6 +3,7 @@ import { ENV } from '../../config/env.js';
 import { MQTT_TOPICS } from './emqx.topics.js';
 import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
 import { GatePulseTransport } from './gate-pulse-transport.js';
+import { MqttIngressDiagnostics } from './ingress-diagnostics.js';
 
 export class SwitchPublishError extends Error {
   constructor(public delivery: 'not_sent' | 'unconfirmed') { super(delivery === 'not_sent' ? 'MQTT broker is unavailable' : 'MQTT command delivery is unconfirmed'); }
@@ -10,10 +11,18 @@ export class SwitchPublishError extends Error {
 
 class EmqxService {
   private client: MqttClient | null = null;
+  private ingressDiagnostics = new MqttIngressDiagnostics();
+  private lastConnectedAt: string | null = null;
+  private reconnectCount = 0;
+  private subscriptionReady = false;
   private gatePulses = new GatePulseTransport(deviceId => ENV.MQTT_USE_LEGACY_COMMAND_TOPICS ? MQTT_TOPICS.getLegacyCommandTopic(deviceId) : MQTT_TOPICS.getCommandTopic(deviceId));
 
   public createGatePulsePublisher(deviceId: string) { return this.gatePulses.createPublisher(deviceId); }
   public isGatePulsePending(deviceId: string) { return this.gatePulses.isPending(deviceId); }
+  public getDiagnostics(deviceId: string) {
+    return { connected: this.client?.connected === true, lastConnectedAt: this.lastConnectedAt,
+      reconnectCount: this.reconnectCount, subscriptionReady: this.subscriptionReady, lastIngress: this.ingressDiagnostics.get(deviceId) };
+  }
   private telemetryHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
   private heartbeatHandlers: Array<(deviceId: string, payload: any) => Promise<void> | void> = [];
   private otaHandlers: Array<(deviceId: string, payload: unknown) => Promise<void> | void> = [];
@@ -99,6 +108,8 @@ class EmqxService {
     this.gatePulses.bind(this.client);
 
     this.client.on('connect', () => {
+      this.lastConnectedAt = new Date().toISOString();
+      this.subscriptionReady = false;
       console.log('✅ Connected to EMQX MQTT Broker successfully!');
 
       // Subscribe to hardware telemetry, heartbeats & legacy state topics
@@ -114,8 +125,9 @@ class EmqxService {
         MQTT_TOPICS.DEVICE_STATUS
       ];
 
-      this.client?.subscribe(topicsToSubscribe, (err) => {
-        if (err) {
+      this.client?.subscribe(topicsToSubscribe, (err, grants) => {
+        this.subscriptionReady = !err && Array.isArray(grants) && grants.length === topicsToSubscribe.length && grants.every(grant => Number(grant.qos) !== 128);
+        if (!this.subscriptionReady) {
           console.error('❌ Failed to subscribe to MQTT topics:', err);
         } else {
           console.log(`📡 Subscribed to MQTT topics:\n  - ${topicsToSubscribe.join('\n  - ')}`);
@@ -146,6 +158,7 @@ class EmqxService {
         if (telemetryId) {
           const deviceId = telemetryId;
           if (deviceId) {
+            this.ingressDiagnostics.record(deviceId, topic, 'telemetry', payload, packet?.retain === true);
             for (const handler of this.telemetryHandlers) {
               try {
                 await handler(deviceId, payload);
@@ -161,6 +174,7 @@ class EmqxService {
         if ((deviceTopic && suffix === 'heartbeat') || (legacy && suffix === 'status')) {
           const deviceId = parts.at(-2);
           if (deviceId) {
+            this.ingressDiagnostics.record(deviceId, topic, 'heartbeat', payload, packet?.retain === true);
             for (const handler of this.heartbeatHandlers) {
               try {
                 await handler(deviceId, payload);
@@ -182,8 +196,11 @@ class EmqxService {
     });
 
     this.client.on('offline', () => {
+      this.subscriptionReady = false;
       console.warn('⚠️ EMQX MQTT Client is offline. Retrying...');
     });
+    this.client.on('close', () => { this.subscriptionReady = false; });
+    this.client.on('reconnect', () => { this.reconnectCount++; this.subscriptionReady = false; });
   }
 
   // Publish switch control envelope to hardware on devices/{deviceId}/set

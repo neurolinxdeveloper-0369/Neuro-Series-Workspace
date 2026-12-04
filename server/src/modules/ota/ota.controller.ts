@@ -5,6 +5,7 @@ import { MAX_FIRMWARE_BYTES } from './ota.policy.js';
 import { issueOtaSession, verifyOtaCode, verifyOtaSession } from './ota.auth.js';
 import { otaService } from './ota.service.js';
 import { databaseRouter } from './database.controller.js';
+import { getOtaDeviceDiagnostics, OtaDiagnosticsError } from './ota.diagnostics.service.js';
 
 export const otaRouter = express.Router();
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -46,6 +47,11 @@ otaRouter.use((req, res, next) => {
 });
 
 otaRouter.use('/database', databaseRouter);
+
+otaRouter.get('/devices/:id/diagnostics', async (req, res) => {
+  try { res.json(await getOtaDeviceDiagnostics(req.params.id)); }
+  catch (error) { res.status(error instanceof OtaDiagnosticsError ? error.status : 503).json({ success: false, error: error instanceof OtaDiagnosticsError ? error.message : 'Device diagnostics are temporarily unavailable.' }); }
+});
 
 otaRouter.get('/devices', async (_req, res) => {
   try {

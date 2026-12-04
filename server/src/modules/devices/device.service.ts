@@ -79,6 +79,10 @@ class DeviceService {
     return this.gatePulses.isActive(deviceId) || emqxService.isGatePulsePending(deviceId);
   }
 
+  public getGatePulseDiagnostics(deviceId: string) {
+    return { activePulse: this.gatePulses.isActive(deviceId), cleanupPending: emqxService.isGatePulsePending(deviceId) };
+  }
+
   public updateDevice(ownerId: string, identifier: string, value: unknown) {
     return updateOwnedDevice(ownerId, identifier, value);
   }
