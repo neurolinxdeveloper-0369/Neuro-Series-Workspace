@@ -3,7 +3,7 @@ import { db } from '../../config/database.js';
 import { encryptSecret, decryptSecret } from '../../utils/crypto.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Home, CreateHomeDTO, UpdateHomeDTO, Room, HomeInvitation } from './home.types.js';
-import { deleteOwnedRecord, managementId, managementName, validateHomeUpdate } from './management.service.js';
+import { deleteOwnedRecord, managementId, managementName, ManagementError, validateHomeUpdate } from './management.service.js';
 
 function digestInvite(code: string) {
   return createHash('sha256').update(code).digest('hex');
@@ -447,6 +447,33 @@ export const homeService = {
       [homeId, trimmed, getRoomImage(trimmed)]
     );
     return result.rows[0];
+  },
+
+  /** Rename without changing device assignments, permissions or room artwork. */
+  renameRoom: async (homeId: string, roomId: string, ownerId: string, name: unknown): Promise<Room> => {
+    homeId = managementId(homeId); roomId = managementId(roomId, 'Room');
+    const trimmed = managementName(name, 'Room name');
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout='1500ms'; SET LOCAL statement_timeout='3000ms'");
+      const home = await client.query('SELECT id FROM homes WHERE id=$1 AND owner_id=$2 FOR UPDATE', [homeId, ownerId]);
+      if (!home.rowCount) throw new ManagementError('Room not found.', 404);
+      const previous = (await client.query<Room>('SELECT id,home_id,name,image_path,created_at,updated_at FROM rooms WHERE id=$1 AND home_id=$2 FOR UPDATE', [roomId,homeId])).rows[0];
+      if (!previous) throw new ManagementError('Room not found.', 404);
+      // Legacy routines may store a room name instead of its stable ID. Do not
+      // guess which duplicate room they refer to or rewrite the All rooms key.
+      const legacy = previous.name !== 'all' && !(await client.query('SELECT 1 FROM rooms WHERE home_id=$1 AND id::text=$2', [homeId,previous.name])).rowCount
+        && (await client.query('SELECT 1 FROM routines WHERE home_id=$1 AND room_id=$2 LIMIT 1', [homeId,previous.name])).rowCount;
+      if (legacy && Number((await client.query('SELECT count(*) FROM rooms WHERE home_id=$1 AND name=$2', [homeId,previous.name])).rows[0].count) !== 1) {
+        throw new ManagementError('Select a specific room in routines using this duplicated name before renaming it.', 409);
+      }
+      const room = (await client.query<Room>('UPDATE rooms SET name=$3,updated_at=clock_timestamp() WHERE id=$1 AND home_id=$2 RETURNING id,home_id,name,image_path,created_at,updated_at', [roomId,homeId,trimmed])).rows[0];
+      if (legacy) await client.query('UPDATE routines SET room_id=$3,updated_at=clock_timestamp() WHERE home_id=$1 AND room_id=$2', [homeId,previous.name,roomId]);
+      await client.query('COMMIT');
+      return room;
+    } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
+    finally { client.release(); }
   },
 
   /**

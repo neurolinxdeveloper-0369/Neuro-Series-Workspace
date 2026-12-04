@@ -7,6 +7,7 @@ import { validateSchedule } from './schedule.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
 import type { CreateRoutineDTO, UpdateRoutineDTO } from './routine.types.js';
 import { sceneFailure } from './scene-execution.js';
+import { routineHomeId } from './routine-room.js';
 
 export const routineRouter = Router();
 
@@ -64,10 +65,11 @@ routineRouter.post('/', async (req: AuthenticatedRequest, res: Response) => {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
-    const body = req.body as CreateRoutineDTO;
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).json({success:false,error:'Provide a routine.'});
+    const body = { ...req.body,homeId:routineHomeId(req.body.homeId)??undefined } as CreateRoutineDTO;
     const scheduleError = validateSchedule(body);
     if (scheduleError) return res.status(400).json({ success: false, error: scheduleError });
-    if (!body.name || !body.name.trim()) {
+    if (typeof body.name !== 'string' || !body.name.trim()) {
       return res.status(400).json({ success: false, error: 'Routine name is required' });
     }
 
@@ -94,7 +96,7 @@ routineRouter.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
       repeatDays: body.repeatDays !== undefined ? body.repeatDays : existing.repeat_days, isActive: body.isActive });
     if (scheduleError) return res.status(400).json({ success: false, error: scheduleError });
     await routineService.validateActions(req.user!.id, existing.home_id, body.actions);
-    const updated = await routineService.updateRoutine(id, body);
+    const updated = await routineService.updateRoutine(id, body,req.user!.id);
     if (!updated) {
       return res.status(404).json({ success: false, error: 'Routine not found' });
     }

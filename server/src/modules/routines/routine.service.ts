@@ -8,6 +8,7 @@ import { executeManualScene } from './scene-run.service.js';
 import { assertScheduledRevision, scheduledDispatch } from './scheduled-dispatch.js';
 import { schedulerCheckpoint, auditExpiredSchedules, finishSchedulerAudit, scheduleRunId } from './scheduler-audit.js';
 import type { RoutineRecord, CreateRoutineDTO, UpdateRoutineDTO } from './routine.types.js';
+import { canonicalRoutineRoom,lockRoutineHome,routineHomeId } from './routine-room.js';
 
 export const routineService = {
   /**
@@ -108,6 +109,8 @@ export const routineService = {
    * Create a new routine (scene or scheduler)
    */
   createRoutine: async (userId: string, data: CreateRoutineDTO): Promise<RoutineRecord> => {
+    const homeId=routineHomeId(data.homeId);
+    const roomReference=data.roomId;
     const query = `
       INSERT INTO routines (
         home_id,
@@ -131,13 +134,13 @@ export const routineService = {
 
     const isSchedule = data.type === 'schedule';
     const values = [
-      data.homeId || null,
+      homeId,
       userId || null,
       data.name,
       data.description || null,
       data.icon || (isSchedule ? 'clock' : 'sun'),
       data.type || 'scene',
-      data.roomId || 'all',
+      'all',
       isSchedule ? (data.scheduleTime || null) : null,
       isSchedule ? (data.scheduleOffTime || null) : null,
       JSON.stringify(isSchedule ? (data.repeatDays || []) : []),
@@ -145,16 +148,26 @@ export const routineService = {
       data.isActive !== undefined ? data.isActive : true,
     ];
 
-    const result = await db.query(query, values);
-    return result.rows[0];
+    const client=await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL lock_timeout='1500ms'; SET LOCAL statement_timeout='3000ms'");
+      await lockRoutineHome(client,homeId,userId);
+      values[6]=await canonicalRoutineRoom(client,homeId,roomReference);
+      const result=await client.query(query,values);
+      await client.query('COMMIT');
+      return result.rows[0];
+    } catch(error) {await client.query('ROLLBACK').catch(()=>{});throw error;}
+    finally {client.release();}
   },
 
   /**
    * Update an existing routine
    */
-  updateRoutine: async (id: string, updates: UpdateRoutineDTO): Promise<RoutineRecord | null> => {
+  updateRoutine: async (id: string, updates: UpdateRoutineDTO, userId?: string): Promise<RoutineRecord | null> => {
     const fields: string[] = [];
     const values: unknown[] = [];
+    let roomValueIndex: number | undefined;
 
     if (updates.name !== undefined) {
       values.push(updates.name);
@@ -185,6 +198,7 @@ export const routineService = {
       }
     }
     if (updates.roomId !== undefined) {
+      roomValueIndex=values.length;
       values.push(updates.roomId);
       fields.push(`room_id = $${values.length}`);
     }
@@ -210,13 +224,13 @@ export const routineService = {
     }
 
     if (fields.length === 0) {
-      return routineService.getRoutineById(id);
+      return routineService.getRoutineById(id,userId);
     }
 
     values.push(id);
     const query = `
       UPDATE routines 
-      SET ${fields.join(', ')}, updated_at = CURRENT_TIMESTAMP 
+      SET ${fields.join(', ')}, updated_at = clock_timestamp()
       WHERE id = $${values.length}
       RETURNING *;
     `;
@@ -224,8 +238,15 @@ export const routineService = {
     const client = await db.connect();
     try {
       await client.query('BEGIN');
-      const current = (await client.query<RoutineRecord>('SELECT * FROM routines WHERE id=$1 FOR UPDATE', [id])).rows[0];
+      await client.query("SET LOCAL lock_timeout='1500ms'; SET LOCAL statement_timeout='3000ms'");
+      // Discover the parent without taking a routine lock, then serialize with room renames.
+      const parent=(await client.query<Pick<RoutineRecord,'home_id'|'user_id'>>('SELECT home_id,user_id FROM routines WHERE id::text=$1 AND ($2::uuid IS NULL OR user_id=$2)',[id,userId??null])).rows[0];
+      if (!parent) {await client.query('COMMIT');return null;}
+      await lockRoutineHome(client,parent.home_id,userId??parent.user_id);
+      const current = (await client.query<RoutineRecord>('SELECT * FROM routines WHERE id=$1 AND ($2::uuid IS NULL OR user_id=$2) FOR UPDATE', [id,userId??null])).rows[0];
       if (!current) { await client.query('COMMIT'); return null; }
+      if (current.home_id!==parent.home_id) throw new SceneExecutionError('The routine location changed. Refresh before editing.',409,'ROUTINE_CHANGED');
+      if (roomValueIndex!==undefined) values[roomValueIndex]=await canonicalRoutineRoom(client,current.home_id,values[roomValueIndex]);
       // Validate the latest locked row, not only the controller's earlier read.
       const scheduleError = validateSchedule({ type: updates.type !== undefined ? updates.type : current.type,
         scheduleTime: updates.scheduleTime !== undefined ? updates.scheduleTime : current.schedule_time,
@@ -235,7 +256,7 @@ export const routineService = {
       const result = await client.query(query, values);
       await client.query('COMMIT');
       return result.rows[0] || null;
-    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    } catch (error) { await client.query('ROLLBACK').catch(()=>{}); throw error; }
     finally { client.release(); }
   },
 

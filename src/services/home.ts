@@ -141,17 +141,26 @@ export const homeApi = {
 
   // Create a new room
   createRoom: async (homeId: string, name: string): Promise<Room> => {
-    const res = await api.post<{ success: boolean; room: Room }>(`/homes/${homeId}/rooms`, { name });
-    if (!res.success || !res.room) {
-      throw new Error('Failed to create room');
-    }
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Enter a room name of up to 100 characters.');
+    const res = await api.post<{ success: boolean; room: Room }>(`/homes/${encodeURIComponent(homeId)}/rooms`, { name: trimmed });
+    if (res.success !== true || !res.room || typeof res.room.id !== 'string' || !res.room.id || res.room.home_id !== homeId || typeof res.room.name !== 'string') throw new Error('The server did not confirm the new room. Refresh before trying again.');
+    return res.room;
+  },
+
+  updateRoomName: async (homeId: string, roomId: string, name: string): Promise<Room> => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.length > 100 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Enter a room name of up to 100 characters.');
+    const res = await api.patch<{ success: boolean; room: Room }>(`/homes/${encodeURIComponent(homeId)}/rooms/${encodeURIComponent(roomId)}`, { name: trimmed });
+    if (res.success !== true || !res.room || res.room.id !== roomId || res.room.home_id !== homeId || typeof res.room.name !== 'string') throw new Error('The server did not confirm the renamed room. Refresh and try again.');
     return res.room;
   },
 
   // Delete a room
   deleteRoom: async (homeId: string, roomId: string): Promise<boolean> => {
-    const res = await api.del<{ success: boolean }>(`/homes/${homeId}/rooms/${roomId}`);
-    return res.success;
+    const res = await api.del<{ success: boolean; deleted: { kind: 'room'; id: string } }>(`/homes/${encodeURIComponent(homeId)}/rooms/${encodeURIComponent(roomId)}`);
+    if (res.success !== true || res.deleted?.kind !== 'room' || res.deleted.id !== roomId) throw new Error('The server did not confirm room deletion. Refresh before trying again.');
+    return true;
   },
 
   // Create a shareable invitation, optionally restricted by recipient email

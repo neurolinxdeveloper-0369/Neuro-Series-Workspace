@@ -6,6 +6,8 @@ import { transformWithOxc } from 'vite';
 import { getControllableRelayChannels } from '../server/src/config/device-models.ts';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 import { VoiceInputController, voiceStateMessage } from '../src/utils/voiceInput.ts';
+import * as commandStatus from '../src/utils/commandStatus.ts';
+import { deviceReportSummary } from '../src/utils/deviceReportSummary.ts';
 
 const sources = new Map(await Promise.all(['AiAssistantModal', 'HistoryPanel'].map(async name => {
   const source = await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8');
@@ -34,7 +36,7 @@ function fixture(name, props, exportName = name) {
   };
   const icons = Object.fromEntries(['X', 'Send', 'Sparkles', 'RotateCcw', 'Mic', 'MicOff', 'CheckCircle2', 'ArrowRight', 'Cpu', 'ExternalLink'].map(key => [key, key]));
   const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', Modal: 'Modal',
-    getAssetUrl: value => value, getControllableRelayChannels, isDeviceOnline, VoiceInputController, voiceStateMessage,
+    getAssetUrl: value => value, getControllableRelayChannels, isDeviceOnline, VoiceInputController, voiceStateMessage, ...commandStatus, deviceReportSummary,
     authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity },
     aiApi: { getStatus: async () => ({ ollama: { available: false } }), chat: async () => { backendCalls++; throw new Error('Scene intents must not call a provider'); } },
     console: { warn() {} }, Date, setTimeout: () => 1, clearTimeout() {}, window: {},
@@ -49,6 +51,20 @@ function fixture(name, props, exportName = name) {
     logout() { identity = 'session-b'; }, close() { hooks.forEach(hook => hook?.cleanup?.()); },
   };
 }
+
+test('read-only assistant answers use real registered reports without calling a provider or sending controls', async () => {
+  let controls = 0;
+  const now = new Date().toISOString();
+  const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, currentHomeName: 'Fixture home',
+    rooms: [{ id: 'living', name: 'Living room' }], devices: [controlledDevice('PN', { room_id: 'living', custom_name: 'Panel', switches: { 1: true }, switch_reported_at: { 1: now } })],
+    onToggleSwitch: () => { controls++; },
+  });
+  await f.send('show living room switches')(); f.render();
+  assert.match(f.text(), /1 registered switch channel/); assert.match(f.text(), /Device reported: ON/);
+  await f.send('show Wi-Fi RSSI')(); f.render();
+  assert.match(f.text(), /RSSI: Unavailable/); assert.doesNotMatch(f.text(), /-58 dBm/);
+  assert.equal(f.backendCalls, 0); assert.equal(controls, 0); f.close();
+});
 
 test('sending or resetting a conversation cancels dictation before a late transcript can overwrite the draft', async () => {
   for (const action of ['send', 'reset']) {
@@ -75,7 +91,7 @@ test('device assistant awaits the broker receipt without provider fallback, dupl
   assert.ok(f.nodes().some(node => node.props.role === 'status' && node.props['aria-live'] === 'polite'));
   assert.doesNotMatch(f.text(), /Done!|command\(s\) accepted|Reviewed device commands/);
   pending.resolve(receipt); await work; f.render();
-  assert.match(f.text(), /1 command\(s\) accepted by the broker/); assert.match(f.text(), /state is confirmed only by telemetry/);
+  assert.match(f.text(), /1 request sent/); assert.match(f.text(), /device report is still needed/);
   assert.doesNotMatch(f.text(), /Waiting for device command delivery results/);
   assert.doesNotMatch(f.text(), /Done!|Light Turned ON|All Off executed|have switched/); f.close();
 });
@@ -100,7 +116,7 @@ test('closing or changing homes during a pending command reopens a usable assist
     latest.resolve(receipt); await newWork; f.render();
     assert.equal(f.nodes().find(node => node.type === 'input').props.disabled, false);
     assert.doesNotMatch(f.text(), /Waiting for device command delivery results/);
-    assert.equal(f.text().match(/1 command\(s\) accepted by the broker/g)?.length, 1); f.close();
+    assert.equal(f.text().match(/1 request sent/g)?.length, 1); f.close();
   }
 });
 
@@ -128,7 +144,7 @@ test('assistant retains uncertain delivery without resend and requires an exact 
   const commands = [];
   const f = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices: [controlledDevice()], onToggleSwitch: async (...args) => { commands.push(args); throw new Error('response lost'); } });
   await f.send('turn on light')(); f.render(); assert.equal(commands.length, 1); assert.equal(f.backendCalls, 0);
-  assert.match(f.text(), /1 delivery unconfirmed/); assert.match(f.text(), /before retrying/); f.close();
+  assert.match(f.text(), /1 unconfirmed/); assert.match(f.text(), /before retrying/); f.close();
   const ambiguous = fixture('AiAssistantModal', { isOpen: true, onClose() {}, devices: [controlledDevice(), controlledDevice('PN', { device_id: 'other' })], onToggleSwitch: async (...args) => { commands.push(args); return receipt; } });
   await ambiguous.send('turn on light')(); ambiguous.render(); assert.match(ambiguous.text(), /Choose the exact device/); assert.equal(commands.length, 1); ambiguous.close();
 });
@@ -156,8 +172,8 @@ test('named scene intent bypasses providers, waits for each delivery outcome and
   pending.resolve(result([action(0, 'broker_accepted'), action(1, 'not_sent'), action(2, 'unconfirmed')]));
   await first; f.render();
   assert.doesNotMatch(f.text(), /Waiting for scene command delivery results/);
-  assert.match(f.text(), /Evening: 1 command\(s\) accepted by the broker, 1 not sent, 1 delivery unconfirmed/);
-  assert.match(f.text(), /Device state is confirmed only by telemetry/); assert.doesNotMatch(f.text(), /Ran Scene|scene executed/i);
+  assert.match(f.text(), /Evening: 1 request sent, 1 not sent, 1 unconfirmed/);
+  assert.match(f.text(), /A device report is still needed/); assert.doesNotMatch(f.text(), /Ran Scene|scene executed/i);
   f.close();
 });
 
@@ -221,27 +237,27 @@ test('routine history shows mixed deliveries and matches later telemetry by UUID
     { id: '1', deviceId: 'database-id', hardwareId: 'panel-0', device: 'Renamed panel', channel: 1, target: true, outcome: 'observed', observed_at: '2026-12-03T10:00:00Z' },
     { id: '2', deviceId: 'panel-1', device: 'Panel 1', channel: 2, target: true, outcome: 'failed', failure: 'The device is offline.' },
   ] } }, 'RoutineRunDetails');
-  assert.match(f.text(), /Broker accepted command/); assert.match(f.text(), /Matching state reported/); assert.match(f.text(), /Command not sent · DEVICE_OFFLINE/);
-  assert.match(f.text(), /Command delivery unconfirmed/); assert.match(f.text(), /Switch 1 · Light ON/);
+  assert.match(f.text(), /Request sent/); assert.match(f.text(), /Device reported/); assert.match(f.text(), /Not sent · DEVICE_OFFLINE/);
+  assert.match(f.text(), /Unconfirmed/); assert.match(f.text(), /Switch 1 · Light ON/);
   assert.equal(f.text().match(/The device is offline\./g)?.length, 1); assert.doesNotMatch(f.text(), /Renamed panel|Switch 1 on|undefined/);
 });
 
 test('legacy failed results remain unconfirmed and a missing final history result does not invent success', () => {
   const legacy = fixture('HistoryPanel', { run: { results: [{ device: 'Old panel', channel: 1, sent: false, reason: 'Connection lost' }], commands: [] } }, 'RoutineRunDetails');
-  assert.match(legacy.text(), /Command delivery unconfirmed/); assert.doesNotMatch(legacy.text(), /Command not sent|Broker accepted command/);
+  assert.match(legacy.text(), /Unconfirmed/); assert.doesNotMatch(legacy.text(), /Not sent|Request sent/);
   const pending = fixture('HistoryPanel', { run: { results: null, commands: [{ id: '1', device: 'Panel', channel: 1, target: false, outcome: 'sent' }] } }, 'RoutineRunDetails');
-  assert.match(pending.text(), /Broker accepted — awaiting telemetry/); assert.match(pending.text(), /Run outcome has not been recorded yet/);
+  assert.match(pending.text(), /Request sent/); assert.match(pending.text(), /Run outcome has not been recorded yet/);
 });
 
 test('missed schedules, uncertain earlier claims and coverage gaps stay separate from physical action outcomes', () => {
   for (const [event_code, expected] of [['SCHEDULE_WINDOW_MISSED',/event was skipped/],['SCHEDULE_RESULT_UNCONFIRMED',/Some commands may have arrived/],['SCHEDULE_COVERAGE_GAP',/Earlier events or schedule revisions cannot be reconstructed/]]) {
     const f=fixture('HistoryPanel',{run:{event_code,event_detail:{from:'2026-11-20T01:30:00Z',to:'2026-11-20T01:31:00Z',actionCount:3},results:event_code==='SCHEDULE_RESULT_UNCONFIRMED'?null:[],commands:[]}},'RoutineRunDetails');
-    assert.match(f.text(),expected);assert.doesNotMatch(f.text(),/Broker accepted command|Matching state reported/);
+    assert.match(f.text(),expected);assert.doesNotMatch(f.text(),/Request sent|Device reported/);
     if(event_code==='SCHEDULE_WINDOW_MISSED')assert.match(f.text(),/3 configured switch command\(s\) skipped/);
   }
 });
 
 test('later matching telemetry does not rewrite an uncertain delivery result or imply a current physical state',()=>{
   const f=fixture('HistoryPanel',{run:{results:[action(0,'unconfirmed')],commands:[{id:'1',hardwareId:'panel-0',channel:1,target:true,outcome:'observed',observed_at:'2026-11-20T01:30:10Z'}]}},'RoutineRunDetails');
-  assert.match(f.text(),/Command delivery unconfirmed/);assert.match(f.text(),/Matching state reported/);assert.match(f.text(),/Reported/);assert.doesNotMatch(f.text(),/physically on|now on|currently on/i);
+  assert.match(f.text(),/Unconfirmed/);assert.match(f.text(),/Device reported/);assert.match(f.text(),/Reported/);assert.doesNotMatch(f.text(),/physically on|now on|currently on/i);
 });

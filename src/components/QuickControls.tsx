@@ -4,6 +4,7 @@ import { deviceApi, type Device } from '../services/device';
 import type { SceneRunResult, SmartRoutine } from '../services/routine';
 import { authStorage } from '../services/auth';
 import { getOffTargets } from '../../server/src/utils/quick-controls';
+import { commandStatusLabel, deliverySummary } from '../utils/commandStatus';
 
 export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, onRunScene, runningId, canRunScenes }: {
   devices: Device[]; roomId: string | null; roomName: string;
@@ -32,8 +33,8 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
     if (operationInFlight.current || globalRunning.current !== null || !current() || !liveTargets.current.length) return;
     const requestedTargets = [...liveTargets.current];
     operationInFlight.current = true;
-    setBusy('all-off'); setMessage('Sending off commands…');
-    let sent = 0;
+    setBusy('all-off'); setMessage(commandStatusLabel('sending') + ' OFF requests.');
+    let sent = 0, notSent = 0, unconfirmed = 0;
     const failures = new Set<string>();
     // Keep a bounded number of requests in flight; never queue offline commands.
     let next = 0;
@@ -42,17 +43,17 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
         if (!current()) return;
         const requested = requestedTargets[next++];
         const target = liveTargets.current.find(item => item.deviceId === requested.deviceId && item.channel === requested.channel);
-        if (!target) { failures.add(requested.deviceName + ' (access or registration changed)'); continue; }
-        if (!target.online) { failures.add(target.deviceName + ' (offline)'); continue; }
+        if (!target) { notSent++; failures.add(requested.deviceName + ' (access or registration changed)'); continue; }
+        if (!target.online) { notSent++; failures.add(target.deviceName + ' (offline)'); continue; }
         try {
           const result = await deviceApi.controlSwitch(target.deviceId, target.channel, 'off');
           if (!current()) return;
           if (!result.success) throw new Error('Command failed');
           sent++;
-        } catch { failures.add(target.deviceName); }
+        } catch { unconfirmed++; failures.add(target.deviceName); }
       }
     }));
-    if (current()) setMessage(`${sent} off command${sent === 1 ? '' : 's'} accepted by the broker. Physical device state is not confirmed.${failures.size ? ' Unavailable or unconfirmed: ' + [...failures].join(', ') + '. Check device activity before retrying.' : ''}`);
+    if (current()) setMessage(`OFF: ${deliverySummary({ sent, notSent, unconfirmed })} A device report is still needed.${failures.size ? ' Check before retrying: ' + [...failures].join(', ') + '.' : ''}`);
     } finally { operationInFlight.current = false; if (current()) setBusy(null); }
   };
 
@@ -60,7 +61,7 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
     if (operationInFlight.current || globalRunning.current !== null || !permission.current || !current() || scene.type !== 'scene') return;
     const selected = currentScenes.current.find(item => item.id === scene.id);
     if (!selected) return;
-    operationInFlight.current = true; setBusy(selected.id); setMessage('Sending ' + selected.name + ' commands…');
+    operationInFlight.current = true; setBusy(selected.id); setMessage(commandStatusLabel('sending') + ' ' + selected.name + ' requests.');
     try {
       const result = await onRunScene(selected);
       if (!current() || !permission.current) return;
@@ -68,7 +69,7 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
       const accepted = result.results.filter(action => action.delivery === 'broker_accepted').length;
       const notSent = result.results.filter(action => action.delivery === 'not_sent').length;
       const unconfirmed = result.results.length - accepted - notSent;
-      setMessage(`${selected.name}: ${accepted} accepted, ${notSent} not sent, ${unconfirmed} unconfirmed. Physical device state is not confirmed.`);
+      setMessage(`${selected.name}: ${deliverySummary({ sent: accepted, notSent, unconfirmed })} A device report is still needed.`);
     } catch {
       if (current() && permission.current) setMessage('Scene results are unavailable. Check routine history before trying again.');
     } finally { operationInFlight.current = false; if (current()) setBusy(null); }

@@ -9,6 +9,17 @@ export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onE
   onOpenDevices: () => void; onExplore: () => void; onAssistant?: () => void;
 }) {
   const online = devices.filter(device => isDeviceOnline(device)).length;
+  if (devices.length) return <section aria-label="Smart Home overview" className="w-full min-w-0 max-w-sm shrink-0 rounded-3xl border border-white bg-white/85 p-4 shadow-sm sm:max-w-md md:max-w-2xl lg:max-w-5xl">
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1"><p className="mb-1 flex items-center gap-2 text-xs font-semibold text-sky-700"><House className="size-4 shrink-0" />Your home</p><h1 title={homeName} className="line-clamp-2 break-words text-xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">{homeName}</h1></div>
+      <button type="button" onClick={onOpenDevices} className="flex min-h-11 shrink-0 items-center gap-1 rounded-xl bg-sky-50 px-3 text-xs font-bold text-sky-700">All devices<ArrowRight className="size-4" /></button>
+    </div>
+    <dl className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-xs font-semibold text-slate-600" aria-live="polite" aria-atomic="true">
+      <div><dt className="sr-only">Total rooms</dt><dd>{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</dd></div>
+      <div><dt className="sr-only">Total devices</dt><dd>{devices.length} {devices.length === 1 ? 'device' : 'devices'}</dd></div>
+      <div className="rounded-full bg-lime-100 px-2 text-lime-800"><dt className="sr-only">Online devices</dt><dd>{online} online</dd></div>
+    </dl>
+  </section>;
   return <div className="w-full max-w-sm shrink-0 space-y-4 sm:max-w-md md:max-w-2xl lg:max-w-5xl">
     <section aria-label="Smart Home overview" className="relative isolate overflow-hidden rounded-[28px] border border-white bg-sky-100 shadow-sm">
       <button type="button" onClick={onOpenDevices} aria-label="Open all devices"
@@ -16,7 +27,7 @@ export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onE
       <img src={getAssetUrl('Rooms%20Images/Smart%20Home.png')} alt="" className="pointer-events-none absolute inset-y-0 right-0 -z-20 h-full w-[85%] object-cover object-right" />
       <div aria-hidden="true" className="absolute inset-0 -z-10" style={{ background: 'linear-gradient(90deg, #e9f8ff 0%, #e9f8fff2 25%, #e9f8ffb3 50%, transparent 85%)' }} />
       <div className="flex min-h-48 w-[70%] flex-col items-start justify-center gap-2 p-5 sm:min-h-56 sm:p-6">
-        <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-600"><House className="size-4" />{homeName}</p>
+        <p className="flex min-w-0 items-start gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-600 [overflow-wrap:anywhere]"><House className="size-4 shrink-0" />{homeName}</p>
         <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Smart Home</h1>
         <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs font-semibold text-slate-600 sm:text-sm" aria-live="polite" aria-atomic="true">
           <div><dt className="sr-only">Total rooms</dt><dd>{rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}</dd></div>

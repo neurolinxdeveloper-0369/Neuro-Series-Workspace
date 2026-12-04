@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile } from '../server/src/config/device-models.ts';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
+import * as commandStatus from '../src/utils/commandStatus.ts';
 
 const sources = new Map(await Promise.all(['DynamicDeviceLayout', 'DeviceEndpointControls'].map(async name => [name, (await transformWithOxc(await readFile(new URL('../src/components/' + name + '.tsx', import.meta.url), 'utf8'), name + '.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } })).code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')])));
 const commandSource = stripTypeScriptTypes(await readFile(new URL('../server/src/utils/switch-command-state.ts', import.meta.url), 'utf8')).replace(/^export /gm, '');
@@ -34,7 +35,7 @@ function fixture(name, props, overrides = {}) {
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [clock])); } static now() { return clock; } }
   const navigator = { onLine: true, vibrate() {} };
   const icons = Object.fromEntries(['Zap','Gauge','Waves','Sliders','Power','Tv','Activity','Lightbulb','Wind','Sparkles','ShieldCheck','Check','RotateCw','X','Search','CheckCircle2','Info','AlertTriangle','ArrowLeft','RotateCcw','Wifi'].map(name => [name, name]));
-  const context = vm.createContext({ ...react, ...icons, DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile, isDeviceOnline: value => isDeviceOnline(value, clock),
+  const context = vm.createContext({ ...react, ...icons, ...commandStatus, DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile, isDeviceOnline: value => isDeviceOnline(value, clock),
     Date: Clock, setTimeout: (handler, delay = 0) => { const id = ++nextTimer; timers.set(id, { handler, at: clock + delay }); return id; }, clearTimeout: id => timers.delete(id),
     fixtureJsx: (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } }), fixtureFragment: 'Fragment',
     createPortal: node => node, document: { body: {} }, window: {}, navigator, localStorage: { getItem: () => null, setItem() {} },
@@ -97,26 +98,26 @@ test('endpoint confirmation checks current permission/endpoint and has a synchro
   button(f, 'Heavy Outlet 16A on').props.onClick(); f.render(); const confirm = f.nodes().find(node => node.type === 'button' && node.props.children === 'Confirm');
   props.device = { ...props.device, can_control: false }; f.render(); confirm.props.onClick(); assert.equal(f.calls.length, 0);
   props.device = device('HP16'); f.render(); button(f, 'Heavy Outlet 16A on').props.onClick(); f.render(); const valid = f.nodes().find(node => node.type === 'button' && node.props.children === 'Confirm'); valid.props.onClick(); valid.props.onClick();
-  assert.equal(f.calls.length, 1); await settle(); f.render(); assert.match(f.text(), /Last reported Off/); assert.match(f.text(), /Broker accepted/);
+  assert.equal(f.calls.length, 1); await settle(); f.render(); assert.match(f.text(), /Last reported Off/); assert.match(f.text(), /Request sent/);
 });
 
 test('fresh heartbeat plus retained switch value cannot confirm an endpoint request; only its channel report can', async () => {
   const props = { device: device('HP16'), online: true }; const f = fixture('DeviceEndpointControls', props);
   button(f, 'Heavy Outlet 16A on').props.onClick(); f.render(); f.nodes().find(node => node.props.children === 'Confirm').props.onClick(); await settle(); f.render();
   f.advance(500); props.device = { ...props.device, last_seen_at: iso(500), switches: { '1': true }, switch_reported_at: { '1': iso(-1000), '2': iso(500) } }; f.render(); assert.match(f.text(), /Waiting for a fresh device report/);
-  props.device = { ...props.device, switch_reported_at: { '1': iso(500) } }; f.render(); assert.doesNotMatch(f.text(), /Requested ON/); assert.match(f.text(), /matching relay state was reported/);
+  props.device = { ...props.device, switch_reported_at: { '1': iso(500) } }; f.render(); assert.doesNotMatch(f.text(), /Requested ON/); assert.match(f.text(), /Device reported/);
 });
 
 test('endpoint timeout and uncertain transport errors never claim physical success or definite non-delivery', async () => {
-  const f = fixture('DeviceEndpointControls', { device: device('HP16'), online: true }); button(f, 'Heavy Outlet 16A on').props.onClick(); f.render(); f.nodes().find(node => node.props.children === 'Confirm').props.onClick(); await settle(); f.render(); f.advance(3001); f.render(); assert.match(f.text(), /No fresh device confirmation/); assert.match(f.text(), /Last reported Off/);
-  const failed = fixture('DeviceEndpointControls', { device: device('HP16'), online: true }, { controlSwitch: async () => { throw new Error('private transport data'); } }); button(failed, 'Heavy Outlet 16A on').props.onClick(); failed.render(); failed.nodes().find(node => node.props.children === 'Confirm').props.onClick(); await settle(); failed.render(); assert.match(failed.text(), /delivery could not be confirmed/); assert.doesNotMatch(failed.text(), /private transport data|could not be sent/);
+  const f = fixture('DeviceEndpointControls', { device: device('HP16'), online: true }); button(f, 'Heavy Outlet 16A on').props.onClick(); f.render(); f.nodes().find(node => node.props.children === 'Confirm').props.onClick(); await settle(); f.render(); f.advance(3001); f.render(); assert.match(f.text(), /No matching device report/); assert.match(f.text(), /Last reported Off/);
+  const failed = fixture('DeviceEndpointControls', { device: device('HP16'), online: true }, { controlSwitch: async () => { throw new Error('private transport data'); } }); button(failed, 'Heavy Outlet 16A on').props.onClick(); failed.render(); failed.nodes().find(node => node.props.children === 'Confirm').props.onClick(); await settle(); failed.render(); assert.match(failed.text(), /Delivery could not be confirmed/); assert.doesNotMatch(failed.text(), /private transport data|could not be sent/);
 });
 
 test('meter relay keeps reported OFF while an accepted ON request awaits a channel-specific report', async () => {
   const record = device('EMS1'); const props = { modelCode: 'EMS1', deviceId: record.device_id, device: record, isOnline: true, canControl: true, hasSwitch: true, relayAllowed: true, canResetEnergy: true, initialSwitches: record.switches };
-  const f = fixture('EnergyMeterLayout', props); const toggle = f.nodes().find(node => node.type === 'button' && f.textOf(node).includes('Turn On')); toggle.props.onClick(); toggle.props.onClick(); assert.equal(f.calls.length, 1); await settle(); f.render(); assert.match(f.text(), /REPORTED OFF/); assert.match(f.text(), /Requested ON/);
+  const f = fixture('EnergyMeterLayout', props); const toggle = f.nodes().find(node => node.type === 'button' && f.textOf(node).includes('Turn On')); toggle.props.onClick(); toggle.props.onClick(); assert.equal(f.calls.length, 1); await settle(); f.render(); assert.match(f.text(), /Device reported OFF/); assert.match(f.text(), /Requested ON/);
   f.advance(500); props.device = { ...record, switches: { '1': true }, last_seen_at: iso(500), switch_reported_at: record.switch_reported_at }; f.render(); assert.match(f.text(), /awaiting a fresh report/);
-  props.device = { ...props.device, switch_reported_at: { '1': iso(500) } }; f.render(); assert.doesNotMatch(f.text(), /Requested ON/); assert.match(f.text(), /matching relay state/);
+  props.device = { ...props.device, switch_reported_at: { '1': iso(500) } }; f.render(); assert.doesNotMatch(f.text(), /Requested ON/); assert.match(f.text(), /matching state/);
 });
 
 test('meter missing/unsupported/read-only relay controls cannot send through captured handlers', () => {
@@ -163,14 +164,15 @@ test('touch panel heartbeat/other-channel updates cannot acknowledge a pending c
 test('gate exposes pulse only, guards repeated taps, and never turns a broker receipt into motor readiness', async () => {
   const pending = deferred(); const props = { modelCode: 'GATE', deviceId: 'fixture-GATE', initialSwitches: {}, switchReportedAt: {}, lastSeenAt: iso(), isOnline: true, canControl: true };
   const f = fixture('GateControllerLayout', props, { pulseGate: () => pending.promise }); assert.doesNotMatch(f.text(), /Manual Toggle|MOTOR READY|GPIO 13/); assert.match(f.text(), /STATE UNKNOWN/);
-  const trigger = button(f, 'Gate Trigger Switch'); trigger.props.onClick(); trigger.props.onClick(); assert.equal(f.calls.length, 1); assert.equal(f.calls[0].method, 'pulseGate'); pending.resolve(receipt()); await settle(); f.render(); assert.match(f.text(), /PULSE REQUESTED/); assert.match(f.text(), /Gate position is not reported/);
-  f.advance(3001); f.render(); assert.match(f.text(), /not confirmed by fresh device reports/);
+  const trigger = button(f, 'Gate Trigger Switch'); trigger.props.onClick(); trigger.props.onClick(); f.render(); assert.equal(f.calls.length, 1); assert.equal(f.calls[0].method, 'pulseGate'); assert.match(f.text(), /Sending…/); assert.doesNotMatch(f.text(), /Request sent|Device reported/);
+  pending.resolve(receipt()); await settle(); f.render(); assert.match(f.text(), /Request sent/); assert.doesNotMatch(f.text(), /Sending…|Device reported/); assert.match(f.text(), /Gate position is not reported/);
+  f.advance(3001); f.render(); assert.match(f.text(), /No matching device report/);
 });
 
 test('gate requires current access/fresh heartbeat and a new ON then OFF report rather than equal cached stamps', async () => {
   const props = { modelCode: 'GATE', deviceId: 'fixture-GATE', initialSwitches: { '1': false }, switchReportedAt: { '1': iso(-1000) }, lastSeenAt: iso(), isOnline: true, canControl: true };
   const f = fixture('GateControllerLayout', props); const trigger = button(f, 'Gate Trigger Switch'); trigger.props.onClick(); await settle(); f.render();
-  f.emit({ switches: { '1': false }, last_seen_at: iso(500), switch_reported_at: { '1': iso(-1000) } }); f.render(); assert.match(f.text(), /PULSE REQUESTED/);
-  f.advance(500); f.emit({ switches: { '1': true }, switch_reported_at: { '1': iso(500) } }); f.render(); f.advance(1500); f.emit({ switches: { '1': false }, switch_reported_at: { '1': iso(2000) } }); f.render(); assert.doesNotMatch(f.text(), /PULSE REQUESTED|AWAITING DEVICE/); assert.match(f.text(), /REPORTED OFF/);
+  f.emit({ switches: { '1': false }, last_seen_at: iso(500), switch_reported_at: { '1': iso(-1000) } }); f.render(); assert.match(f.text(), /Request sent/);
+  f.advance(500); f.emit({ switches: { '1': true }, switch_reported_at: { '1': iso(500) } }); f.render(); f.advance(1500); f.emit({ switches: { '1': false }, switch_reported_at: { '1': iso(2000) } }); f.render(); assert.doesNotMatch(f.text(), /Sending…|Request sent/); assert.match(f.text(), /Reported OFF/);
   props.canControl = false; f.render(); trigger.props.onClick(); assert.equal(f.calls.length, 1);
 });

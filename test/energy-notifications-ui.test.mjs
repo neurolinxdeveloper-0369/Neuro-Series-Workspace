@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import * as notificationState from '../src/utils/notificationState.ts';
+import * as commandStatus from '../src/utils/commandStatus.ts';
 
 const code = new Map(await Promise.all([
   ['useNotifications', 'hooks'], ['HistoryPanel', 'components'], ['EnergyGraphCard', 'components'], ['NotificationCenter', 'components'],
@@ -25,7 +26,7 @@ function fixture(name, initial = {}, deps = {}) {
   };
   const addEventListener = (type, handler) => { const set = events.get(type) ?? new Set(); set.add(handler); events.set(type, set); };
   const removeEventListener = (type, handler) => events.get(type)?.delete(handler);
-  const context = vm.createContext({ ...react, ...notificationState, Date, BigInt, console,
+  const context = vm.createContext({ ...react, ...notificationState, ...commandStatus, Date, BigInt, console,
     fixtureJsx: (type, attributes, ...children) => { const props = { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) }; return typeof type === 'function' ? type(props) : { type, props }; }, fixtureFragment: 'Fragment',
     Modal: 'Modal', Zap: 'Zap', authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -138,6 +139,16 @@ test('history changes hide previous device records synchronously and reject late
   await settle(); f.render(); assert.match(f.text(), /Private A/); f.props.id = 'b'; f.render(); assert.doesNotMatch(f.text(), /Private A/);
   f.props.id = 'c'; f.render(); await settle(); f.render(); late.resolve({ entries: [{ id: '2', channel: 2, target: true, outcome: 'reported', device: 'Old B' }] }); await settle(); f.render();
   assert.doesNotMatch(f.text(), /Old B/); f.unmount();
+});
+
+test('actual device history separates broker delivery from reported state and treats legacy failure/unknown status conservatively',async()=>{
+  const entries=['sent','observed','failed','unexpected'].map((outcome,index)=>({id:String(index),channel:index+1,target:true,outcome,device:'History '+index,created_at:new Date().toISOString()}));
+  const f=fixture('HistoryPanel',{kind:'device',id:'fixture',canManage:true,refreshRevision:0,onClose(){}},{get:async()=>({entries})});
+  await settle();f.render();const rows=f.nodes().filter(node=>node.type==='li');
+  const content=node=>Array.isArray(node)?node.map(content).join(' '):node&&typeof node==='object'?content(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
+  assert.match(content(rows[0]),/Request sent/);assert.doesNotMatch(content(rows[0]),/Device reported/);
+  assert.match(content(rows[1]),/Device reported/);assert.match(content(rows[2]),/Unconfirmed/);assert.match(content(rows[3]),/Unconfirmed/);
+  assert.doesNotMatch(f.text(),/successfully|physically confirmed/i);f.unmount();
 });
 
 test('energy history distinguishes meter report time and receipt-time limitations; threshold draft survives refresh', async () => {

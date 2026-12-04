@@ -1,5 +1,6 @@
 import { validateSchedule } from '../server/src/modules/routines/schedule';
 import { scheduleEditorPayload, scheduleTimeInputValue } from './utils/scheduleEditor';
+import { nextScheduleActionLabel } from './utils/schedulePreview';
 import { ScheduleTimeFields } from './components/ScheduleTimeFields';
 import { RoutinesScreen } from './components/RoutinesScreen';
 import { SceneRunResults, SceneRetryReview } from './components/SceneRunResults';
@@ -75,7 +76,7 @@ import { AiAssistantModal } from './components/AiAssistantModal';
 import { getAssetUrl } from './utils/assets';
 import { authStorage, authApi } from './services/auth';
 import { homeApi, homeStorage, type Home as UserHome, type Room } from './services/home';
-import { deviceApi, type ManagedDevice } from './services/device';
+import { deviceApi, type Device, type ManagedDevice } from './services/device';
 import { DynamicDeviceLayout } from './components/DynamicDeviceLayout';
 import { realtimeSocket } from './services/socket';
 import { routineApi, type SmartRoutine, type RoutineAction, type SceneRunResult } from './services/routine';
@@ -206,7 +207,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const [routineDraftIcon, setRoutineDraftIcon] = useState<SmartRoutine['icon']>('sun');
   const [routineDraftRoomId, setRoutineDraftRoomId] = useState<string>('all');
   const [routineDraftScheduleTime, setRoutineDraftScheduleTime] = useState<string>('06:30');
-  const [routineDraftScheduleOffTime, setRoutineDraftScheduleOffTime] = useState<string>('22:00');
+  const [routineDraftScheduleOffTime, setRoutineDraftScheduleOffTime] = useState<string>('');
+  const [routineDraftOffEnabled, setRoutineDraftOffEnabled] = useState(false);
   const [routineDraftRepeatDays, setRoutineDraftRepeatDays] = useState<string[]>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
   const [routineDraftActions, setRoutineDraftActions] = useState<RoutineAction[]>([]);
   const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
@@ -227,6 +229,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const [devices, setDevices] = useState<any[]>([]);
   const [selectedDeviceForControl, setSelectedDeviceForControl] = useState<any | null>(null);
   const activeHomeId = activeHome?.id;
+  const mainContent = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { mainContent.current?.scrollTo({ top: 0 }); }, [activeTab, activeHomeId]);
   const currentHomeId = useRef(activeHomeId);
   useLayoutEffect(() => { currentHomeId.current = activeHomeId; }, [activeHomeId]);
   const activeHomeRef = useRef<UserHome | null>(null);
@@ -287,7 +291,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         roomSelectionHome.current = homeId;
         setRooms(homeRooms);
         setActiveRoomTab(previous => !firstLoad && (previous === 'all' || homeRooms.some(room => room.id === previous))
-          ? previous : homeRooms[0]?.id ?? 'all');
+          ? previous : 'all');
         setDeviceRoomFilter(previous => previous === 'all' || homeRooms.some(room => room.id === previous) ? previous : 'all');
         setRoutineRoomFilter(previous => previous === 'all' || homeRooms.some(room => room.id === previous) ? previous : 'all');
         updateLoadState('rooms', { loading: false, loaded: true, error: '' });
@@ -592,7 +596,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setRoutineDraftIcon(initialType === 'scene' ? 'sun' : 'clock');
     setRoutineDraftRoomId('all');
     setRoutineDraftScheduleTime('06:30');
-    setRoutineDraftScheduleOffTime('22:00');
+    setRoutineDraftScheduleOffTime('');
+    setRoutineDraftOffEnabled(false);
     setRoutineDraftRepeatDays(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
     setRoutineDraftActions([]);
     setIsRoutineModalOpen(true);
@@ -608,6 +613,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setRoutineDraftRoomId(routine.roomId || 'all');
     setRoutineDraftScheduleTime(scheduleTimeInputValue(routine.scheduleTime));
     setRoutineDraftScheduleOffTime(scheduleTimeInputValue(routine.scheduleOffTime));
+    setRoutineDraftOffEnabled(!!scheduleTimeInputValue(routine.scheduleOffTime));
     setRoutineDraftRepeatDays(routine.repeatDays || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
     setRoutineDraftActions(routine.actions ? [...routine.actions] : []);
     setIsRoutineModalOpen(true);
@@ -619,6 +625,10 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setRoutineEditError('');
     if (!routineDraftActions.length) {
       setRoutineEditError('Choose at least one device action.');
+      return;
+    }
+    if (routineDraftType === 'schedule' && routineDraftOffEnabled && !routineDraftScheduleOffTime.trim()) {
+      setRoutineEditError('Choose an OFF time or turn off “Add an OFF time”.');
       return;
     }
     const scheduleError = validateSchedule({ type: routineDraftType, scheduleTime: routineDraftScheduleTime, scheduleOffTime: routineDraftScheduleOffTime, repeatDays: routineDraftRepeatDays });
@@ -812,7 +822,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   // Home Selector Dropdown Capsule (Used across all screen headers)
   const renderHomeSelectorDropdown = () => (
-    <div className="relative" data-dropdown>
+    <div className="relative min-w-0 max-w-[170px] sm:max-w-xs" data-dropdown>
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -820,7 +830,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           setIsPlusMenuOpen(false);
           setIsDotsMenuOpen(false);
         }}
-        className="h-10 sm:h-11 px-4 sm:px-5 rounded-full bg-white/90 hover:bg-white text-slate-900 font-bold text-sm sm:text-base font-sans flex items-center gap-2 transition-all shadow-sm border border-white/80 cursor-pointer max-w-[170px] sm:max-w-xs"
+        className="h-10 sm:h-11 w-full min-w-0 px-4 sm:px-5 rounded-full bg-white/90 hover:bg-white text-slate-900 font-bold text-sm sm:text-base font-sans flex items-center gap-2 transition-all shadow-sm border border-white/80 cursor-pointer"
       >
         <span className="truncate">
           {activeHome?.name || (currentUser?.full_name ? `${currentUser.full_name.split(' ')[0]} Home` : 'My Home')}
@@ -1303,13 +1313,13 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         /* Logged-In Header: Row 1 = Quick Actions & Home Switcher; Row 2 = Search & Room Tabs */
         <header className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex flex-col pointer-events-none px-4 sm:px-6 md:px-8">
           {/* Row 1: Quick Actions & Home Selector */}
-          <div className="w-full flex items-center justify-between">
+          <div className="w-full flex items-center justify-between gap-2">
             {/* Top-Left: QR Code Button + Home Selector Dropdown */}
-            <div className="flex items-center gap-2 sm:gap-3 pointer-events-auto select-none">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 pointer-events-auto select-none">
             {/* QR Code Icon Button */}
             {canManageLocation && <button
               onClick={() => setIsInviteMemberOpen(true)}
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center transition-all duration-200 hover:scale-105 active:scale-95 shadow-sm border border-white/80 cursor-pointer"
+              className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center transition-all duration-200 hover:scale-105 active:scale-95 shadow-sm border border-white/80 cursor-pointer"
               aria-label="Share home"
             >
               <QrCode className="w-5 h-5 text-slate-800" strokeWidth={2.3} />
@@ -1320,7 +1330,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           </div>
 
           {/* Top-Right: Plus and Three-Dots Action Capsules */}
-          <div className="flex items-center pointer-events-auto select-none gap-2">
+          <div className="flex shrink-0 items-center pointer-events-auto select-none gap-2">
             {renderContextualPlusDropdown()}
 
             {/* Three Dots Button */}
@@ -1408,7 +1418,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       )}
 
       {/* 4. Mobile & Tablet Content (Explore Slider + Pure White Cards based on activeTab; Menu has all content cleared) */}
-      <main className={`explore-slider-wrapper ${activeTab === 'explore' ? 'explore-page-content' : activeTab === 'menu' ? 'menu-page-content' : activeTab === 'routines' ? 'routines-page-content' : ''} ${isSignedIn && activeTab === 'home' ? 'top-header-2rows' : 'top-header-1row'} fixed inset-x-0 top-[7.5rem] sm:top-32 bottom-20 sm:bottom-6 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start z-20 px-4 sm:px-6 sm:pl-24 pb-8 space-y-3.5`}>
+      <main ref={mainContent} className={`explore-slider-wrapper ${activeTab === 'explore' ? 'explore-page-content' : activeTab === 'menu' ? 'menu-page-content' : activeTab === 'routines' ? 'routines-page-content' : ''} ${isSignedIn && activeTab === 'home' ? 'top-header-2rows' : 'top-header-1row'} fixed inset-x-0 top-[7.5rem] sm:top-32 bottom-20 sm:bottom-6 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start z-20 px-4 sm:px-6 sm:pl-24 pb-8 space-y-3.5`}>
         {isSignedIn && homesLoadFailed && (
           <div role="alert" className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white p-4 text-sm text-slate-800 shadow-sm">
             <p>Could not load your homes. Check your connection and try again.</p>
@@ -1467,6 +1477,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               />
             )}
 
+            </>)}
             {isSignedIn && <div className="w-full max-w-sm shrink-0 sm:max-w-md md:max-w-2xl lg:max-w-5xl">{renderQuickControls()}</div>}
             {/* When NO devices exist in home, show the Quick Devices onboarding card */}
             {devices.length === 0 && isSignedIn && !canManageLocation ? <p className="w-full max-w-lg rounded-3xl bg-white p-5 text-sm text-slate-600">No devices are shared with you in this home. Ask the owner to add devices or update your access.</p> : devices.length === 0 ? (
@@ -1536,7 +1547,6 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 );
               })()
             )}
-            </>)}
           </>
         )}
 
@@ -1805,6 +1815,11 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         homes={homes} initialHomeId={activeHomeId} currentUserId={accountId}
         onClose={() => setIsHomeManagementOpen(false)} onHomeUpdated={homeUpdated} onHomeDeleted={homeDeleted}
         onDeviceUpdated={deviceUpdated} onDeviceDeleted={deviceDeleted}
+        onRoomsChanged={id => {
+          if (!inCurrentHome(homeCheckpoint) || id !== currentHomeId.current) return;
+          homeScope.invalidate('rooms'); homeScope.invalidate('devices'); homeScope.invalidate('routines');
+          void loadRooms(id); void loadDevices(id); void loadRoutines(id);
+        }}
         onCreateHome={() => { setIsHomeManagementOpen(false); setAllowSetupHomeClose(true); setIsSetupHomeOpen(true); }}
         onOpenHome={id => { const home = homesRef.current.find(item => item.id === id); if (home) { activateHome(home); setActiveTab('home'); setIsHomeManagementOpen(false); } }} />}
 
@@ -1869,11 +1884,14 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         key={`${activeHomeId || 'no-home'}:${homeCheckpoint.generation}`}
         onDeviceAdded={(_roomName, newDevice) => {
           if (!inCurrentHome(homeCheckpoint)) return;
+          if (newDevice && newDevice.home_id !== currentHomeId.current) return;
           if (activeHome) void loadDevices(activeHome.id);
           if (newDevice) {
             setDevices((prev) => {
-              const exists = prev.some((d) => d.id === newDevice.id || (d.mac_4 === newDevice.mac_4 && d.model_code === newDevice.model_code));
-              return exists ? prev : [newDevice, ...prev];
+              const matches = (d: Device) => d.id === newDevice.id || (d.mac_4 === newDevice.mac_4 && d.model_code === newDevice.model_code);
+              return prev.some(matches)
+                ? prev.map(device => matches(device) ? mergeDeviceSnapshot({ ...device, ...newDevice }, device) : device)
+                : [{ ...newDevice, is_online: isDeviceOnline(newDevice) }, ...prev];
             });
           }
           setActiveRoomTab(newDevice?.room_id || 'all');
@@ -1977,7 +1995,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 15. Create / Edit Routine Modal (Scene & Time Schedule Automations) */}
       {isRoutineModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in select-none">
-          <div className="bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 max-h-[92vh] flex flex-col justify-between overflow-hidden">
+          <div role="dialog" aria-modal="true" aria-labelledby="routine-editor-title" className="bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 max-h-[92vh] flex flex-col justify-between overflow-hidden">
             {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1985,7 +2003,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   <Sparkles className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900">
+                  <h3 id="routine-editor-title" className="text-base font-extrabold text-slate-900">
                     {editingRoutine ? 'Edit Routine / Scene' : 'Create Routine / Scene'}
                   </h3>
                   <p className="text-[11px] text-slate-400">Configure scene group or scheduled action</p>
@@ -1994,6 +2012,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               <button
                 type="button"
                 onClick={() => setIsRoutineModalOpen(false)}
+                aria-label="Close routine editor"
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -2125,7 +2144,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               {/* Time Schedule Options (if schedule selected) */}
               {routineDraftType === 'schedule' && (
                 <div className="bg-sky-50/70 rounded-2xl p-3.5 border border-sky-100 space-y-3">
-                  <p className="text-xs leading-relaxed text-slate-600">Saving or enabling this schedule waits for the selected ON/OFF times. It does not switch devices immediately. Missed minutes are skipped; review Routine history for skipped events and gaps in monitoring.</p>
+                  <p className="text-xs leading-relaxed text-slate-600">Runs at the times below in India Standard Time (IST). Saving sends no command itself. If the selected minute is now, a scheduled request may still be sent.</p>
                   <div className="flex items-center justify-between pb-1 border-b border-sky-100">
                     <div>
                       <span className="text-xs font-bold text-slate-800 block">Switch State Schedule (IST)</span>
@@ -2137,10 +2156,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   </div>
 
                   <ScheduleTimeFields onTime={routineDraftScheduleTime} offTime={routineDraftScheduleOffTime}
+                    offEnabled={routineDraftOffEnabled} onOffEnabledChange={enabled => { setRoutineDraftOffEnabled(enabled); if (!enabled) setRoutineDraftScheduleOffTime(''); }}
                     onOnTimeChange={setRoutineDraftScheduleTime} onOffTimeChange={setRoutineDraftScheduleOffTime} disabled={isSavingRoutine} />
 
                   <div>
                     <span className="text-[11px] font-bold text-slate-500 block mb-1">Repeat Days:</span>
+                    {!routineDraftRepeatDays.length && <p className="mb-2 text-xs text-slate-600">Every day — no specific days selected.</p>}
                     <div className="flex items-center gap-1">
                       {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => {
                         const isDaySelected = routineDraftRepeatDays.includes(day);
@@ -2148,6 +2169,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                           <button
                             key={day}
                             type="button"
+                            aria-label={{ Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' }[day]}
+                            aria-pressed={isDaySelected}
                             onClick={() => {
                               if (isDaySelected) {
                                 setRoutineDraftRepeatDays(routineDraftRepeatDays.filter(d => d !== day));
@@ -2167,6 +2190,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                       })}
                     </div>
                   </div>
+                  <p role="status" className="rounded-xl bg-white/80 p-2.5 text-xs leading-relaxed text-slate-700">{nextScheduleActionLabel({ type: 'schedule', isActive: editingRoutine?.isActive !== false, scheduleTime: routineDraftScheduleTime, scheduleOffTime: routineDraftScheduleOffTime, repeatDays: routineDraftRepeatDays }, currentDateTime)}</p>
                 </div>
               )}
 

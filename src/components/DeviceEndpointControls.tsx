@@ -3,6 +3,7 @@ import { getControllableRelayChannels, getRelayControl } from '../../server/src/
 import { deviceApi, type Device } from '../services/device';
 import { authStorage } from '../services/auth';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { commandStatusLabel, commandStatusDescription } from '../utils/commandStatus';
 
 type Pending = { channel: number; target: boolean; requestedAt: number; baseline: number; expiresAt: number; sequence: number };
 
@@ -38,11 +39,11 @@ export function DeviceEndpointControls({ device, online, readOnlyReason }: { dev
     const stamp = Date.parse(device.switch_reported_at?.[String(pending.channel)] || '');
     const fresh = Number.isFinite(stamp) && stamp > pending.baseline && stamp >= pending.requestedAt && stamp <= Date.now() + 5000 && Date.now() - stamp <= 12000;
     if (fresh && device.switches?.[String(pending.channel)] === pending.target) {
-      active.current = null; setPending(null); setMessage('A matching relay state was reported by the device.'); return;
+      active.current = null; setPending(null); setMessage(commandStatusLabel('reported') + '. ' + commandStatusDescription('reported')); return;
     }
     const timer = setTimeout(() => {
       if (!current() || active.current !== pending) return;
-      active.current = null; setPending(null); setMessage('No fresh device confirmation within 3 seconds. Check the equipment and its connection before retrying.');
+      active.current = null; setPending(null); setMessage(commandStatusLabel('unconfirmed') + '. ' + commandStatusDescription('unconfirmed', 'report'));
     }, Math.max(0, pending.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   }, [pending, device.switches, device.switch_reported_at]);
@@ -50,15 +51,15 @@ export function DeviceEndpointControls({ device, online, readOnlyReason }: { dev
   async function send(channel: number, target: boolean) {
     if (active.current || !canSend(channel)) return;
     const request: Pending = { channel, target, requestedAt: Date.now(), baseline: Date.parse(device.switch_reported_at?.[String(channel)] || '') || -Infinity, expiresAt: Date.now() + 3000, sequence: ++sequence.current };
-    active.current = request; setPending(request); setConfirm(null); setMessage('');
+    active.current = request; setPending(request); setConfirm(null); setMessage(commandStatusLabel('sending') + ' ' + commandStatusDescription('sending'));
     try {
       const result = await deviceApi.controlSwitch(device.device_id || device.id, channel, target ? 'on' : 'off');
       if (!current() || active.current !== request) return;
       if (!result.success) throw new Error('Not accepted');
-      setMessage('Broker accepted the command. Waiting for a fresh device report.');
+      setMessage(commandStatusLabel('sent') + '. ' + commandStatusDescription('sent'));
     } catch {
       if (!current() || active.current !== request) return;
-      active.current = null; setPending(null); setMessage('Command delivery could not be confirmed. Check the equipment before trying again.');
+      active.current = null; setPending(null); setMessage(commandStatusLabel('unconfirmed') + '. ' + commandStatusDescription('unconfirmed'));
     }
   }
 

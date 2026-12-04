@@ -15,6 +15,17 @@ const voiceSource = await readFile(new URL('../../src/utils/voiceInput.ts', impo
 vm.runInNewContext(ts.transpileModule(voiceSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: voiceModule, exports: voiceModule.exports, setTimeout, clearTimeout });
 const freshnessSource = await readFile(new URL('../../src/utils/deviceFreshness.ts', import.meta.url), 'utf8');
 vm.runInNewContext(ts.transpileModule(freshnessSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: freshnessModule, exports: freshnessModule.exports });
+async function frontendUtility(name, dependencies = {}) {
+  const module = { exports: {} };
+  const utilitySource = await readFile(new URL('../../src/utils/' + name + '.ts', import.meta.url), 'utf8');
+  vm.runInNewContext(ts.transpileModule(utilitySource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
+    { module, exports: module.exports, require: id => { assert.ok(id in dependencies, id); return dependencies[id]; } });
+  return module.exports;
+}
+const commandStatus = await frontendUtility('commandStatus');
+const reportSummary = await frontendUtility('deviceReportSummary', {
+  '../../server/src/config/device-models.ts': deviceModels, './deviceFreshness.ts': freshnessModule.exports, './commandStatus.ts': commandStatus,
+});
 const source = await readFile(new URL('../../src/components/AiAssistantModal.tsx', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 const notificationSource = await readFile(new URL('../../src/hooks/useNotifications.ts', import.meta.url), 'utf8');
@@ -37,6 +48,8 @@ function fixture() {
     '../../server/src/config/device-models': deviceModels,
     '../utils/deviceFreshness': freshnessModule.exports,
     '../utils/voiceInput': voiceModule.exports,
+    '../utils/commandStatus': commandStatus,
+    '../utils/deviceReportSummary': reportSummary,
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { module, exports: module.exports, require: name => { assert.ok(name in dependencies, name); return dependencies[name]; },
@@ -52,7 +65,8 @@ function fixture() {
     return node.props?.children === undefined ? undefined : find(predicate, node.props.children);
   }
   return { response, commands, writes, logout: () => { identity = 'session-b'; }, close: () => effects.forEach(cleanup => cleanup()),
-    send: () => find(node => node.type === 'button' && text(node).includes('Living Room Switches'), tree).props.onClick(),
+    send: () => find(node => node.type === 'button' && text(node).includes('Raise Complaint'), tree).props.onClick(),
+    report: () => find(node => node.type === 'button' && text(node).includes('Living Room Switches'), tree).props.onClick(),
     control: () => find(node => node.type === 'button' && text(node).includes('Turn off all'), tree).props.onClick(),
     mic: () => find(node => node.type === 'button' && node.props.title === 'Voice command', tree)?.props.onClick(),
     get recognition() { return recognition; }, get chatCalls() { return chatCalls; },
@@ -69,10 +83,10 @@ test('a late failed AI request cannot run local device actions after logout or m
   }
 });
 
-test('read-only AI fallback stays available in its original live session and explicit controls use the validated local path', async () => {
-  const h = fixture(); const work = h.send(); h.response.reject(new Error('offline'));
-  await work; assert.deepEqual(h.commands, []); assert.equal(h.chatCalls, 1);
-  await h.control(); assert.deepEqual(h.commands, [['panel-a', 0, false]]); assert.equal(h.chatCalls, 1); h.close();
+test('read-only AI reports and explicit controls use the validated local path without a provider', async () => {
+  const h = fixture(); await h.report();
+  assert.deepEqual(h.commands, []); assert.equal(h.chatCalls, 0);
+  await h.control(); assert.deepEqual(h.commands, [['panel-a', 0, false]]); assert.equal(h.chatCalls, 0); h.close();
 });
 
 test('a delayed AI reply and an obsolete voice callback cannot enter a later session', async () => {

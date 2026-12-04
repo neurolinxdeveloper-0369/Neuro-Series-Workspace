@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../services/api';
 import { authStorage } from '../services/auth';
 import { Modal } from './Modal';
+import { commandStatusLabel, deliveryStatus } from '../utils/commandStatus';
 
 type Outcome = 'sent' | 'pending' | 'observed' | 'unconfirmed' | 'failed' | 'reported';
 type Command = { id: string; deviceId?: string; hardwareId?: string; channel: number; target: boolean; outcome: Outcome; created_at?: string; observed_at?: string; failure?: string; device?: string };
@@ -15,8 +16,8 @@ const energyReasons:Record<string,string>={baseline:'First reading establishes a
   cross_day_interval:'The interval spans midnight in IST and cannot be divided honestly between days.',future_clock_skew:'The device timestamp is ahead of receipt time.'};
 
 const labels: Record<Outcome, string> = {
-  pending: 'Awaiting broker acknowledgement', sent: 'Broker accepted — awaiting telemetry', observed: 'Matching state reported',
-  unconfirmed: 'No matching state reported', failed: 'Failed', reported: 'State changed on device',
+  pending: commandStatusLabel('sending'), sent: commandStatusLabel('sent'), observed: commandStatusLabel('reported'),
+  unconfirmed: commandStatusLabel('unconfirmed'), failed: commandStatusLabel('unconfirmed'), reported: commandStatusLabel('reported'),
 };
 
 function when(date: string) {
@@ -27,7 +28,7 @@ function CommandList({ commands, showTarget = true }: { commands: Command[]; sho
   return <ul className="divide-y divide-slate-200">
     {commands.map(item => <li key={item.id} className="space-y-1 py-3 text-sm">
       {showTarget && <p className="font-semibold">{item.device ? item.device + ' · ' : ''}Switch {item.channel} {item.target ? 'on' : 'off'}</p>}
-      <p className="text-slate-700">{labels[item.outcome]}{item.failure ? ' · ' + item.failure : ''}</p>
+      <p className="text-slate-700">{Object.hasOwn(labels, item.outcome) ? labels[item.outcome] : commandStatusLabel('unconfirmed')}{item.failure ? ' · ' + item.failure : ''}</p>
       {item.created_at && item.outcome !== 'reported' && <p className="text-xs text-slate-600">Requested {when(item.created_at)}</p>}
       {item.observed_at && <p className="text-xs text-slate-600">Reported {when(item.observed_at)}</p>}
     </li>)}
@@ -59,7 +60,7 @@ export function RoutineRunDetails({ run }: { run: Run }) {
       const command = run.commands[commandIndex];
       // Legacy sent:false did not distinguish failures before and after publication.
       const delivery = result.delivery ?? (result.sent ? 'broker_accepted' : 'unconfirmed');
-      const label = delivery === 'broker_accepted' ? 'Broker accepted command' : delivery === 'not_sent' ? 'Command not sent' : 'Command delivery unconfirmed';
+      const label = commandStatusLabel(deliveryStatus(delivery));
       return <li key={result.index ?? index} className="space-y-1 py-3 text-sm">
         <p className="font-semibold">{result.device || 'Device'}{result.channel ? ' · Switch ' + result.channel : ''}{result.switchName ? ' · ' + result.switchName : ''}{target === undefined ? '' : target ? ' ON' : ' OFF'}</p>
         <p className={delivery === 'broker_accepted' ? 'text-slate-700' : 'text-rose-800'}>{label}{result.code ? ' · ' + result.code : ''}</p>

@@ -18,6 +18,8 @@ import type { SceneRunResult, SmartRoutine } from '../services/routine';
 import type { CommandReceipt } from '../services/device';
 import { getControllableRelayChannels } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { deliverySummary } from '../utils/commandStatus';
+import { deviceReportSummary } from '../utils/deviceReportSummary';
 import { VoiceInputController, voiceStateMessage, type VoiceState, type VoiceRecognition } from '../utils/voiceInput';
 
 // Brand-accurate WhatsApp SVG Icon
@@ -54,7 +56,7 @@ interface AiAssistantModalProps {
   onNavigateTab?: (tabId: 'devices' | 'explore' | 'home' | 'menu' | 'routines') => void;
 }
 
-const DEFAULT_GREETING = "Hello! I'm your Neuro AI Assistant ⚡. I can report exact switch states in your rooms, signal strength (RSSI), run group controls, diagnose issues, or connect you directly with WhatsApp Support. What would you like to know?";
+const DEFAULT_GREETING = "Hello! I can help you review device reports, request switch or scene controls, and find support. A device report is needed to verify its state. What would you like to do?";
 
 const QUICK_PROMPTS = [
   { label: 'Living Room Switches', query: 'How many switches are turned on in living room?' },
@@ -222,7 +224,7 @@ export const AiAssistantModal = ({
         const notSent = result.results.filter(action => action.delivery === 'not_sent').length;
         const unconfirmed = result.results.filter(action => action.delivery === 'unconfirmed').length;
         return {
-          text: `${scene.name}: ${accepted} command(s) accepted by the broker, ${notSent} not sent, ${unconfirmed} delivery unconfirmed. Review scene results for each switch. Device state is confirmed only by telemetry.`,
+          text: `${scene.name}: ${deliverySummary({ sent: accepted, notSent, unconfirmed })} Review scene results for each switch. A device report is still needed.`,
           action: { type: 'scene', label: `Reviewed scene request: ${scene.name}` },
         };
       }
@@ -258,171 +260,11 @@ export const AiAssistantModal = ({
           } catch { unconfirmed++; }
         }
       }));
-      return { text: `${accepted} command(s) accepted by the broker, ${skipped} unavailable, ${unconfirmed} delivery unconfirmed. Device state is confirmed only by telemetry. Review device activity before retrying.`, action: { type: 'control', label: 'Reviewed device commands' } };
+      return { text: `${deliverySummary({ sent: accepted, notSent: skipped, unconfirmed })} A device report is still needed. Review device activity before retrying.`, action: { type: 'control', label: 'Reviewed device commands' } };
     }
 
-    // 1. Specific Room & Switch Status Breakdown (e.g. Living room, switches on, which are on, scene controlled)
-    if (
-      q.includes('living room') ||
-      q.includes('bedroom') ||
-      q.includes('kitchen') ||
-      q.includes('how many switches are turned on') ||
-      q.includes('how many switches') ||
-      q.includes('switches are on') ||
-      q.includes('what are there') ||
-      q.includes('which switches are on') ||
-      q.includes('switch status')
-    ) {
-      // Find requested room or default to Living room
-      let targetRoomName = 'Living room';
-      if (rooms && rooms.length > 0) {
-        const matched = rooms.find((r: any) => q.includes(r.name.toLowerCase()));
-        if (matched) targetRoomName = matched.name;
-      }
-      
-      const targetRoomObj = (rooms || []).find((r: any) => r.name.toLowerCase() === targetRoomName.toLowerCase());
-      const targetRoomId = targetRoomObj?.id;
-
-      // Filter devices in target room
-      let roomDevices = devices.filter((d: any) => 
-        (targetRoomId && d.room_id === targetRoomId) || 
-        (d.room_name && d.room_name.toLowerCase() === targetRoomName.toLowerCase())
-      );
-      if (roomDevices.length === 0 && devices.length > 0) {
-        roomDevices = [devices[0]];
-        targetRoomName = roomDevices[0].room_name || targetRoomName;
-      }
-
-      // Build scene mapping for all switches
-      const sceneActionMap = new Map<string, string[]>();
-      routines.forEach((r: any) => {
-        (r.actions || []).forEach((act: any) => {
-          const key = `${act.deviceId || act.device_id}_${act.channel}`;
-          const cur = sceneActionMap.get(key) || [];
-          if (!cur.includes(r.name)) cur.push(r.name);
-          sceneActionMap.set(key, cur);
-        });
-      });
-
-      const switchList: Array<{
-        deviceId: string;
-        channel: number;
-        name: string;
-        isOn: boolean;
-        scenes: string[];
-      }> = [];
-
-      roomDevices.forEach((dev: any) => {
-        const devId = dev.device_id || dev.id;
-        const count = dev.model_code === 'TP6' ? 6 : dev.model_code === 'TP4' ? 4 : dev.model_code === 'TP2' ? 2 : dev.model_code === 'TP1' ? 1 : 8;
-        const rawConfigs = dev.switch_configs || [];
-        const rawSwitches = dev.switches || dev.status?.switches || {};
-
-        for (let i = 1; i <= count; i++) {
-          const cfg = rawConfigs.find((c: any) => c.index === i - 1);
-          const channelKey = `${devId}_${i}`;
-          let isSwOn = false;
-          if (Array.isArray(rawSwitches)) {
-            isSwOn = Boolean(rawSwitches[i - 1]);
-          } else if (typeof rawSwitches === 'object') {
-            isSwOn = Boolean(rawSwitches[String(i)] ?? rawSwitches[i]);
-          }
-          
-          switchList.push({
-            deviceId: devId,
-            channel: i,
-            name: cfg?.name || (i === 1 ? 'Light 2' : i === 2 ? 'Light 3' : i === 4 ? 'Fan 1' : `Switch ${i}`),
-            isOn: isSwOn,
-            scenes: sceneActionMap.get(channelKey) || [],
-          });
-        }
-      });
-
-      const onSwitches = switchList.filter((s) => s.isOn);
-      const offSwitches = switchList.filter((s) => !s.isOn);
-
-      let text = `💡 **Real-time Switch Status — ${targetRoomName}:**\n\n` +
-        `• **Total Switches:** ${switchList.length} capacitive channels\n` +
-        `• **Turned ON:** ${onSwitches.length} active\n` +
-        `• **Turned OFF:** ${offSwitches.length} idle\n\n`;
-
-      if (onSwitches.length > 0) {
-        text += `🟢 **Active Switches (Turned ON):**\n` +
-          onSwitches.map((s) => {
-            const sc = s.scenes.length > 0 ? ` *(Controlled by Scene: "${s.scenes.join(', ')}")*` : '';
-            return `• **ID ${s.channel} ${s.name}**: was ON 🟢${sc}`;
-          }).join('\n') + '\n\n';
-      } else {
-        text += `🟢 **Active Switches:** None currently turned ON.\n\n`;
-      }
-
-      if (offSwitches.length > 0) {
-        text += `⚪ **Remaining Switches in OFF Position:**\n` +
-          offSwitches.map((s) => {
-            const sc = s.scenes.length > 0 ? ` *(Configured in Scene: "${s.scenes.join(', ')}")*` : '';
-            return `• **ID ${s.channel} ${s.name}**: in OFF position ⚪${sc}`;
-          }).join('\n');
-      }
-
-      const sceneSwitches = switchList.filter((s) => s.scenes.length > 0);
-      if (sceneSwitches.length > 0) {
-        text += `\n\n🎬 **Scene Automations:**\n` +
-          sceneSwitches.map((s) => `• ID ${s.channel} ${s.name} is controlled by Scene **"${s.scenes.join(', ')}"**`).join('\n');
-      }
-
-      return { text };
-    }
-
-    // 2. Wi-Fi RSSI & Signal Strength
-    if (q.includes('rssi') || q.includes('wifi') || q.includes('wi-fi') || q.includes('signal') || q.includes('strength')) {
-      if (devices.length === 0) {
-        return {
-          text: `📶 **Wi-Fi Telemetry:** No touch switches currently connected in **${currentHomeName}**.`,
-        };
-      }
-      return {
-        text: `📶 **Live Wi-Fi Signal Strength & RSSI Telemetry:**\n\n` +
-          devices.map((d: any) => {
-            const rssiVal = typeof d.rssi === 'number' ? d.rssi : -58;
-            const rating = rssiVal >= -50 ? '🟢 Excellent' : rssiVal >= -65 ? '🔵 Good' : rssiVal >= -75 ? '🟡 Fair' : '🔴 Weak';
-            return `**${d.custom_name || d.name || 'Touch Panel'}** (${d.room_name || 'Living room'}):\n` +
-              `• **Wi-Fi Signal:** \`${rssiVal} dBm\` (${rating})\n` +
-              `• **Frequency Band:** \`2.4 GHz Wi-Fi\` (IEEE 802.11b/g/n)\n` +
-              (d.ip_address ? `• **IP Address:** \`${d.ip_address}\`\n` : '') +
-              `• **Status:** ${d.is_online !== false && d.status?.online !== false ? '🟢 Active Heartbeat' : '🔴 Offline'}\n` +
-              (rssiVal < -75 ? `⚠️ *Tip: Signal strength is weak (below -75 dBm). Move your router closer or use a 2.4 GHz range booster.*` : '✨ *Signal quality is optimal for instantaneous touch sync.*');
-          }).join('\n\n'),
-      };
-    }
-
-    // 3. Location Profile & Rooms
-    if (q.includes('location') || q.includes('profile') || q.includes('home profile') || q.includes('rooms')) {
-      const roomNames = rooms && rooms.length > 0 ? rooms.map((r: any) => r.name) : ['Living room', 'Master Bedroom'];
-      return {
-        text: `📍 **Location Profile & Smart Home Configuration:**\n\n` +
-          `• **Home Profile:** **${currentHomeName}**\n` +
-          `• **Profile Status:** 🟢 Active (Home Profile)\n` +
-          `• **Timezone:** \`Asia/Kolkata (IST)\`\n` +
-          `• **Configured Rooms (${roomNames.length}):** ${roomNames.join(', ')}\n` +
-          `• **Total Hardware:** ${devices.length} Touch Panel(s)\n` +
-          `• **Active Automations:** ${routines.length} Scene(s) & Schedulers\n` +
-          `• **Cloud Telemetry:** EMQX MQTT Broker Active\n\n` +
-          `*Your location profile synchronizes capacitive touch latency, room assignments, and scheduling automations.*`,
-      };
-    }
-
-    // 4. Group Control
-    if (q.includes('group control') || q.includes('group') || q.includes('room control') || q.includes('all switches in')) {
-      const roomNames = rooms && rooms.length > 0 ? rooms.map((r: any) => r.name) : ['Living room', 'Master Bedroom'];
-      return {
-        text: `👥 **Group Control Capabilities in ${currentHomeName}:**\n\n` +
-          `You can control multiple switches simultaneously as a group:\n` +
-          `• **By Room:** Command *"Turn on Living room"* or *"Turn off all in Living room"*\n` +
-          `• **By Appliance Group:** Command *"Turn on all lights"* or *"Turn off all fans"*\n` +
-          `• **Whole Home:** Command *"Turn off all"* to power down all capacitive channels instantly.\n\n` +
-          `Currently, you have **${roomNames.length} Room Groups** (${roomNames.join(', ')}) ready for group control.`,
-      };
-    }
+    const report = deviceReportSummary(userInput, devices, rooms, currentHomeName, routines.length);
+    if (report !== undefined) return { text: report };
 
     // 5. Problem Solving, Troubleshooting & WhatsApp Contact Support
     if (
@@ -459,21 +301,6 @@ export const AiAssistantModal = ({
       };
     }
 
-    // 6. Total devices inquiry
-    if (q.includes('total device') || q.includes('how many device') || q.includes('devices count') || q.includes('all device') || q === 'devices') {
-      const onlineDevs = devices.filter((d) => d.is_online !== false && d.status?.online !== false).length;
-      const offlineDevs = devices.length - onlineDevs;
-      return {
-        text: `📊 **Real-time Device Summary for ${currentHomeName}:**\n\n` +
-          `• **Total Devices:** ${devices.length} registered\n` +
-          `• **Online Active:** ${onlineDevs} device(s)\n` +
-          `• **Offline:** ${offlineDevs} device(s)\n\n` +
-          (devices.length > 0 
-            ? `**Hardware in Home:**\n` + devices.map((d: any) => `• **${d.custom_name || d.name || 'Touch Panel'}** (${d.model_code || 'TP8'}) in *${d.room_name || 'Living room'}* — ${d.is_online !== false && d.status?.online !== false ? '🟢 Online' : '🔴 Offline'}`).join('\n')
-            : 'No smart devices registered yet. Tap **+** to add one.'),
-      };
-    }
-
     // 10. Navigation commands
     if (q.includes('routines') || q.includes('go to routines') || q.includes('open routines')) {
       if (onNavigateTab) onNavigateTab('routines');
@@ -499,7 +326,7 @@ export const AiAssistantModal = ({
 
     // 11. Default Fallback
     return {
-      text: `I'm your **Neuro AI Assistant**, connected live to **${currentHomeName}**.\n\nYou can ask me:\n• *"How many switches are turned on in living room?"*\n• *"Wi-Fi signal strength and RSSI"*\n• *"Location profile & group control"*\n• *"Why is my device not working?"* (includes one-tap WhatsApp complaint button)\n• *"Turn on lights"* or *"Turn off all"*`,
+      text: `I'm your **Neuro AI Assistant**, helping you review **${currentHomeName}**.\n\nYou can ask me:\n• *"How many switches are turned on in living room?"*\n• *"Wi-Fi signal strength and RSSI"*\n• *"Location profile & group control"*\n• *"Why is my device not working?"* (includes one-tap WhatsApp complaint button)\n• *"Turn on lights"* or *"Turn off all"*`,
     };
   };
 
@@ -512,6 +339,7 @@ export const AiAssistantModal = ({
     const sceneRequest = isSceneRequest(query);
     const deviceControlRequest = controlIntent(query) !== undefined;
     const commandRequest = sceneRequest || deviceControlRequest;
+    const reportRequest = deviceReportSummary(query, devices, rooms, currentHomeName, routines.length) !== undefined;
     if (!query || isTyping || !current() || scenePending.current) return;
     voiceRef.current?.cancel();
     if (commandRequest) scenePending.current = true;
@@ -531,15 +359,15 @@ export const AiAssistantModal = ({
     try {
       let aiText = '';
       let actionObj: ChatMessage['actionTaken'] | undefined;
-      let providerName = ollamaStatus.available ? `Ollama (${ollamaStatus.model})` : 'Neuro Engine (Real-Time Grounded)';
+      let providerName = ollamaStatus.available ? `Ollama (${ollamaStatus.model})` : 'Device report assistant';
 
       // Scene controls always use the explicit, reviewed run API. A provider reply is not a run acknowledgement.
-      if (commandRequest) {
+      if (commandRequest || reportRequest) {
         const localRes = await generateAiResponse(query);
         if (!current()) return;
         aiText = localRes.text;
         actionObj = localRes.action;
-        providerName = sceneRequest ? 'Neuro AI (Scene request)' : 'Neuro AI (Device commands)';
+        providerName = sceneRequest ? 'Scene request' : deviceControlRequest ? 'Device request' : 'Device reports';
       } else try {
         const historyPayload = messages.slice(-5).map((m) => ({
           role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
@@ -550,7 +378,7 @@ export const AiAssistantModal = ({
         if (!current()) return;
         if (res && res.reply) {
           aiText = res.reply;
-          providerName = res.provider === 'ollama' ? `Ollama (${res.model || 'llama3.2'})` : 'Neuro Engine (Real-Time Grounded)';
+          providerName = res.provider === 'ollama' ? `Ollama (${res.model || 'llama3.2'})` : 'Device report assistant';
           if (res.action) {
             actionObj = {
               type: res.action.type,

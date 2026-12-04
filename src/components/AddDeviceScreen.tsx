@@ -1,5 +1,3 @@
-import { ApplianceIcon } from './ApplianceIcon';
-import { ROOM_PRESETS } from '../../server/src/config/room-presets';
 import { useState, useEffect, useRef } from 'react';
 import { 
   ChevronLeft, 
@@ -8,7 +6,6 @@ import {
   QrCode, 
   Radar, 
   Check, 
-  Loader2,
   Wifi,
   X,
   ChevronRight,
@@ -26,11 +23,7 @@ import {
   Cpu,
   HelpCircle,
   Flashlight,
-  Info,
   RefreshCw,
-  Layers,
-  Eye,
-  EyeOff,
   Image as ImageIcon
 } from 'lucide-react';
 import { Camera } from '@capacitor/camera';
@@ -41,8 +34,7 @@ import { homeApi, type Home, type Room } from '../services/home';
 import { authStorage } from '../services/auth';
 import { ProvisioningFlow, ProvisioningFailure, type Receipt } from '../services/provisioningFlow';
 import { resolveDeviceFromSsid, MODEL_REGISTRY } from './DynamicDeviceLayout';
-import { HARDWARE_ICONS } from '../utils/icons';
-import { getAssetUrl } from '../utils/assets';
+import { setupNetworkFromInput } from '../utils/pairingSetup';
 
 export interface DeviceModelItem {
   id: string;
@@ -177,7 +169,7 @@ const isSetupSsid = (ssid: unknown): ssid is string => {
   return Boolean(match && MODEL_REGISTRY[match[1].toUpperCase()]);
 };
 
-type ScreenView = 'main' | 'catalog' | 'qr_scanner' | 'scan_nearby' | 'connect_device' | 'assign_room' | 'provision_form' | 'provision_success';
+type ScreenView = 'main' | 'catalog' | 'qr_scanner' | 'scan_nearby' | 'connect_device' | 'device_details' | 'provision_form' | 'provision_success';
 type PreparedHomeSetup = {
   homeId: string;
   config: PairingConfig | null;
@@ -269,32 +261,15 @@ export const AddDeviceScreen = ({
     return () => { active = false; setupCache.current = null; };
   }, [isOpen, nativeProvisioning, homeId]);
 
-  // Floor resolution: if activeHome has floors (> 1), allow selecting floor before room
-  const floorCount = activeHome?.floor_count || 1;
-  const hasMultipleFloors = floorCount > 1;
-  const floorOptions = Array.from({ length: Math.max(1, floorCount) }, (_, i) => {
-    if (i === 0) return 'Ground Floor';
-    if (i === 1) return '1st Floor';
-    if (i === 2) return '2nd Floor';
-    if (i === 3) return '3rd Floor';
-    return `${i}th Floor`;
-  });
-  const [selectedFloor, setSelectedFloor] = useState<string>(floorOptions[0] || 'Ground Floor');
-
   // Provisioning Form State
   const [customDeviceName, setCustomDeviceName] = useState('');
-  const [selectedDeviceIcon, setSelectedDeviceIcon] = useState<string>('');
-  const [isIconPickerOpen, setIsIconPickerOpen] = useState(false);
   const [selectedRoomId, setSelectedRoomId] = useState('');
   const [selectedRoomName, setSelectedRoomName] = useState('Living room');
-  const [newRoomName, setNewRoomName] = useState('');
-  const [isCreatingNewRoom, setIsCreatingNewRoom] = useState(false);
   
   // Wi-Fi Configuration
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPassword, setWifiPassword] = useState('');
   const [showWifiPassword, setShowWifiPassword] = useState(false);
-  const [isCustomWifi, setIsCustomWifi] = useState(false);
   const [hasLoadedSavedWifi, setHasLoadedSavedWifi] = useState(false);
   const [savedDbWifi, setSavedDbWifi] = useState<{ ssid: string; password?: string } | null>(null);
 
@@ -318,8 +293,9 @@ export const AddDeviceScreen = ({
           if (Array.isArray(results)) {
             // Filter Wi-Fi networks (exclude device configuration hotspots and unknown SSIDs)
             const filtered = results.filter((r: any) => {
-              if (!r.ssid || !r.ssid.trim()) return false;
+              if (typeof r.ssid !== 'string' || !r.ssid.trim()) return false;
               if (r.ssid === '<unknown ssid>') return false;
+              if (typeof r.frequency === 'number' && (r.frequency < 2400 || r.frequency >= 2500)) return false;
               // Exclude NEURO device hotspots from router selection list (case-insensitive)
               if (r.ssid.toUpperCase().includes('NEURO')) return false;
               return true;
@@ -351,6 +327,12 @@ export const AddDeviceScreen = ({
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [provisionRecovery, setProvisionRecovery] = useState<'check' | 'edit-wifi' | 'rejoin' | 'retry' | 'stop' | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
+  const [verifiedDevice, setVerifiedDevice] = useState<Device | null>(null);
+  const verifiedDeviceRef = useRef(verifiedDevice); verifiedDeviceRef.current = verifiedDevice;
+  const [detailsRooms, setDetailsRooms] = useState<Room[]>([]);
+  const [detailsSaving, setDetailsSaving] = useState(false);
+  const [detailsError, setDetailsError] = useState('');
+  const detailsBusy = useRef<symbol | null>(null);
   const displayProvisionError = provisionError?.replace(/^API Error \[\d{3}\]:\s*/i, '');
   // Helper to send Device ID, Wi-Fi credentials & MQTT details to hardware at 192.168.4.1/api/wifi/configure
   // The server confirms readiness from a fresh MQTT report after registration.
@@ -455,23 +437,15 @@ export const AddDeviceScreen = ({
     setMac4(m4);
     setGeneratedDeviceId(devId);
     setCustomDeviceName(`${model.name}`);
-    setSelectedDeviceIcon('');
+    setVerifiedDevice(null); setDetailsError(''); setDetailsSaving(false); detailsBusy.current = null;
     
     // Default room
-    if (rooms.length > 0) {
-      setSelectedRoomId(rooms[0].id);
-      setSelectedRoomName(rooms[0].name);
-    } else {
-      setSelectedRoomId('');
-      setSelectedRoomName('Living room');
-    }
-    setIsCreatingNewRoom(false);
-    setNewRoomName('');
+    setSelectedRoomId(''); setSelectedRoomName('');
 
     // Default Wi-Fi credentials from Home or DB
     setWifiSsid(defaultWifiSsid);
     setWifiPassword('');
-    setIsCustomWifi(false);
+    setShowWifiPassword(false);
 
     if (homeId && loadSavedWifi) {
       homeApi.getHomeWifiCredentials(homeId).then((creds) => {
@@ -568,7 +542,7 @@ export const AddDeviceScreen = ({
   };
 
   const handleSetUpDevice = async (ssid: string) => {
-    if (!nativeProvisioning) return;
+    if (!nativeProvisioning || !isSetupCurrent(setupGeneration.current)) return;
     if (setupInFlight.current) return;
     setProvisionError(null);
     if (!homeId) {
@@ -582,13 +556,18 @@ export const AddDeviceScreen = ({
     setHotspotReady(false);
     setScanFeedbackMessage('Preparing setup for ' + ssid + '…');
     setSetupProgress('Approve the Wi-Fi connection request on your phone…');
-    initiateDeviceFromSsid(ssid, false);
+    const resolved = resolveDeviceFromSsid(ssid);
+    const model = DEVICE_CATALOG.find(item => item.modelCode === resolved.modelCode);
+    if (!model || !resolved.mac4) { setupInFlight.current = false; setIsJoiningHotspot(false); return; }
+    initiateDeviceSetup(model, resolved.mac4, false);
     const generation = setupGeneration.current;
     setCurrentView('connect_device');
     const cached = setupCache.current?.homeId === homeId ? setupCache.current : null;
     pairingConfig.current = cached?.config || null;
     setWifiSsid(cached?.wifi?.ssid || defaultWifiSsid);
     setWifiPassword(cached?.wifi?.password || '');
+    setHasLoadedSavedWifi(!!cached?.wifi?.ssid);
+    setSavedDbWifi(cached?.wifi?.ssid ? {ssid:cached.wifi.ssid,password:cached.wifi.password || ''} : null);
     try {
       await joinHotspot(ssid, generation);
     } catch (error) {
@@ -608,7 +587,7 @@ export const AddDeviceScreen = ({
   const [manualSsidInput, setManualSsidInput] = useState('');
 
   // SSID Layout Resolver: extracts model notation from SSID and resolves layout before room assignment
-  const initiateDeviceFromSsid = (ssidString: string, loadSavedWifi = true) => {
+  const initiateDeviceFromSsid = (ssidString: string) => {
     if (!ssidString) return;
     if (!nativeProvisioning) {
       setBrowserQrResult(ssidString);
@@ -616,17 +595,10 @@ export const AddDeviceScreen = ({
       setCurrentView('main');
       return;
     }
-    const resolved = resolveDeviceFromSsid(ssidString);
-    const matched = DEVICE_CATALOG.find(d => d.modelCode.toUpperCase() === resolved.modelCode.toUpperCase()) || {
-      id: `dev_${resolved.modelCode.toLowerCase()}`,
-      name: resolved.name,
-      category: resolved.category as any,
-      modelCode: resolved.modelCode,
-      ssidFormat: `NEURO-${resolved.modelCode}-[MAC4]`,
-      type: 'switch' as const,
-      icon: Sliders
-    };
-    initiateDeviceSetup(matched, resolved.mac4, loadSavedWifi);
+    const ssid = setupNetworkFromInput(ssidString);
+    if (!ssid) { setCameraError('This QR code does not identify a supported Neuro setup network. Scan the device label or choose a nearby device.'); return; }
+    stopCamera();
+    void handleSetUpDevice(ssid);
   };
 
   // Camera Management
@@ -715,7 +687,11 @@ export const AddDeviceScreen = ({
           }
 
           if (detectedText) {
-            console.log('✅ QR Code successfully scanned:', detectedText);
+            if (nativeProvisioning && !setupNetworkFromInput(detectedText)) {
+              setCameraError('This QR code does not identify a supported Neuro setup network. Scan the device label or choose a nearby device.');
+              animationFrameId = requestAnimationFrame(scanFrame);
+              return;
+            }
             isScanning = false;
             try {
               if (navigator.vibrate) navigator.vibrate(80);
@@ -743,10 +719,13 @@ export const AddDeviceScreen = ({
   const handleQrImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const generation = setupGeneration.current;
     const reader = new FileReader();
     reader.onload = () => {
+      if (!isSetupCurrent(generation)) return;
       const img = new Image();
       img.onload = () => {
+        if (!isSetupCurrent(generation)) return;
         const canvas = document.createElement('canvas');
         canvas.width = img.width;
         canvas.height = img.height;
@@ -758,7 +737,6 @@ export const AddDeviceScreen = ({
             inversionAttempts: 'attemptBoth'
           });
           if (code && code.data && code.data.trim()) {
-            console.log('✅ QR Decoded from uploaded photo:', code.data);
             try {
               if (navigator.vibrate) navigator.vibrate(80);
             } catch {}
@@ -775,31 +753,37 @@ export const AddDeviceScreen = ({
 
   const startCamera = async () => {
     const request = ++cameraRequest.current;
+    const generation = setupGeneration.current;
+    const current = () => request === cameraRequest.current && isSetupCurrent(generation);
+    if (!current()) return;
     setCameraError(null);
     try {
       // 1. Native platform camera permissions prompt (Android & iOS)
       if (Capacitor.isNativePlatform()) {
         try {
           const status = await Camera.checkPermissions();
+          if (!current()) return;
           if (status.camera !== 'granted') {
             const req = await Camera.requestPermissions({ permissions: ['camera'] });
+            if (!current()) return;
             if (req.camera === 'denied') {
               setCameraError('Camera permission was denied. Please allow camera access in device settings.');
               return;
             }
           }
         } catch (capErr) {
+          if (!current()) return;
           console.warn('Native camera permission fallback:', capErr);
         }
       }
 
       // 2. Browser MediaDevices stream
-      if (request !== cameraRequest.current) return;
+      if (!current()) return;
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: 'environment' } }
         });
-        if (request !== cameraRequest.current) {
+        if (!current()) {
           stream.getTracks().forEach(track => track.stop());
           return;
         }
@@ -815,7 +799,7 @@ export const AddDeviceScreen = ({
         setCameraError('Camera API not available on this device.');
       }
     } catch (err: any) {
-      if (request !== cameraRequest.current) return;
+      if (!current()) return;
       console.error('Camera stream error:', err);
       setCameraError(nativeProvisioning
         ? 'Camera permission not granted or device camera is busy. You can proceed with "Add without QR code".'
@@ -896,7 +880,7 @@ export const AddDeviceScreen = ({
   useEffect(() => {
     if (!isOpen) return;
     if (currentView !== 'scan_nearby') {
-      if (currentView === 'provision_form' && !selectedHotspot) scanAll24GhzNetworks();
+      if (currentView === 'provision_form' && !provisioningFlow.attempt) scanAll24GhzNetworks();
       return;
     }
     runNearbyScan();
@@ -937,6 +921,7 @@ export const AddDeviceScreen = ({
     setScanFeedbackMessage(null);
     pairingConfig.current = null;
     setWifiPassword('');
+    setShowWifiPassword(false);
     setHotspotReady(false);
     setProvisionError(null);
     (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.();
@@ -951,8 +936,6 @@ export const AddDeviceScreen = ({
     if (!current()) return;
     setIsProvisioning(true);
     setProvisionError(null); setProvisionRecovery(null);
-    let roomId = selectedRoomId;
-    let roomName = selectedRoomName;
     try {
       const finished = await provisioningFlow.run({ homeId, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword }, {
       isCurrent: current,
@@ -979,35 +962,38 @@ export const AddDeviceScreen = ({
         // Switching off the setup network can take a moment on phones without cellular data.
         await new Promise(resolve => setTimeout(resolve, 700));
         if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
-        if (isCreatingNewRoom && newRoomName.trim()) {
-          const created = await homeApi.createRoom(homeId, newRoomName.trim());
-          if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
-          roomId = created.id;
-          roomName = created.name;
-          setSelectedRoomId(roomId);
-          setSelectedRoomName(roomName);
-          setIsCreatingNewRoom(false);
-          onRoomAdded(created);
-        }
         return deviceApi.provisionDevice({
           deviceId: generatedDeviceId,
           homeId,
-          roomId: roomId || null,
+          roomId: null,
           modelCode: activeModel.modelCode,
           mac4,
-          customName: customDeviceName.trim() || activeModel.name,
-          icon: selectedDeviceIcon || undefined,
+          customName: activeModel.name,
           wifiSsid: wifiSsid.trim(),
-          firmwareVersion: 'v1.2.4-neuro',
           ipAddress: receipt.ipAddress,
         });
       },
       status: result => deviceApi.getPairingStatus(result.deviceId, result.verificationFrom),
       });
       if (!finished || !current()) return;
-      onDeviceAdded(roomName, { ...finished.result.device, is_online: true, last_seen_at: finished.lastSeenAt, endpoints: finished.result.endpoints });
+      const ready = { ...finished.result.device, is_online: true, last_seen_at: finished.lastSeenAt, endpoints: finished.result.endpoints };
       leaveNearbySetup();
-      setCurrentView('provision_success');
+      setVerifiedDevice(ready);
+      setCustomDeviceName(ready.custom_name || activeModel.name);
+      setSelectedRoomId(ready.room_id || '');
+      setSelectedRoomName(rooms.find(room => room.id === ready.room_id)?.name || '');
+      setDetailsRooms(rooms);
+      setDetailsError('');
+      setCurrentView('device_details');
+      onDeviceAdded(rooms.find(room => room.id === ready.room_id)?.name || '', ready);
+      const detailsGeneration = setupGeneration.current;
+      void homeApi.getRooms(homeId).then(available => {
+        if (!isSetupCurrent(detailsGeneration)) return;
+        setDetailsRooms(available);
+        for (const room of available) if (!rooms.some(existing => existing.id === room.id)) onRoomAdded(room);
+      }).catch(() => {
+        if (isSetupCurrent(detailsGeneration)) setDetailsError('The device is online. The room list could not refresh; keep its current room or try saving later.');
+      });
     } catch (err) {
       if (!current()) return;
       const failure = err instanceof ProvisioningFailure ? err : new ProvisioningFailure('server-unreachable', 'check');
@@ -1040,6 +1026,43 @@ export const AddDeviceScreen = ({
     setSetupProgress('Correct the home Wi-Fi details, then rejoin the device setup Wi-Fi before sending again.');
   };
 
+  const saveDeviceDetails = async () => {
+    const device = verifiedDevice;
+    const generation = setupGeneration.current;
+    const current = () => isSetupCurrent(generation) && verifiedDeviceRef.current?.id === device?.id;
+    if (!device || detailsBusy.current || !current() || device.home_id !== homeId) return;
+    const name = customDeviceName.trim();
+    if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) { setDetailsError('Enter a device name of up to 80 characters.'); return; }
+    const roomId = selectedRoomId || null;
+    if (roomId !== null && roomId !== device.room_id && !detailsRooms.some(room => room.id === roomId && room.home_id === homeId)) { setDetailsError('Choose an existing room in this home.'); return; }
+    const work = Symbol('device-details');
+    detailsBusy.current = work; setDetailsSaving(true); setDetailsError('');
+    try {
+      const updated = await deviceApi.updateDetails(device.id, name, roomId);
+      if (!current()) return;
+      if (updated.id !== device.id || updated.device_id !== device.device_id || updated.home_id !== homeId) throw new Error('Invalid device details response');
+      const next = { ...device, ...updated };
+      setVerifiedDevice(next);
+      setCustomDeviceName(updated.custom_name);
+      setSelectedRoomName(detailsRooms.find(room => room.id === updated.room_id)?.name || '');
+      setCurrentView('provision_success');
+      onDeviceAdded(detailsRooms.find(room => room.id === updated.room_id)?.name || '', next);
+    } catch {
+      if (current()) setDetailsError('Your device setup is complete. The name or room change could not be confirmed. Save again or finish with its current details.');
+    } finally {
+      if (detailsBusy.current === work) {
+        detailsBusy.current = null;
+        if (current()) setDetailsSaving(false);
+      }
+    }
+  };
+
+  const finishDeviceSetup = () => {
+    if (!verifiedDevice || detailsBusy.current || !isSetupCurrent(setupGeneration.current)) return;
+    setCustomDeviceName(verifiedDevice.custom_name || activeModel.name);
+    setCurrentView('provision_success');
+  };
+
   const recoveryActions = !isProvisioning && (provisioningFlow.attempt || provisionRecovery === 'rejoin') && <div className="mt-4 space-y-3 rounded-xl bg-white p-4 text-sm">
     {provisioningFlow.attempt && provisionRecovery !== 'stop' && <>
       <p>If the home Wi-Fi details are wrong, use your model’s instructions to return the device to setup mode. Edit the Wi-Fi details and rejoin its setup network. Keep the existing device record.</p>
@@ -1054,6 +1077,7 @@ export const AddDeviceScreen = ({
     setSelectedHotspot(''); setHotspotReady(false); setIsJoiningHotspot(false); setIsProvisioning(false);
     setProvisionError(null); setProvisionRecovery(null); setWifiPassword(''); setShowWifiPassword(false);
     setHasLoadedSavedWifi(false); setSavedDbWifi(null);
+    setVerifiedDevice(null); setDetailsRooms([]); setDetailsSaving(false); setDetailsError(''); detailsBusy.current = null;
     return () => {
       setupGeneration.current++;
       hotspotCheckRequest.current++; provisioningFlow.cancel();
@@ -1185,23 +1209,23 @@ export const AddDeviceScreen = ({
             <button
               onClick={() => {
                 setActiveModel(DEVICE_CATALOG[0]);
-                setCurrentView('qr_scanner');
+                setCurrentView('scan_nearby');
               }}
-              className="w-full py-4 rounded-full bg-slate-200/90 hover:bg-slate-300 text-slate-900 font-bold text-sm sm:text-base transition-all active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2"
+              className="w-full py-4 rounded-full bg-sky-700 hover:bg-sky-800 text-white font-bold text-sm sm:text-base transition-all active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2"
             >
-              <QrCode className="w-4 h-4 text-slate-800" />
-              <span>Scan QR code</span>
+              <Radar className="w-4 h-4" />
+              <span>Find nearby device</span>
             </button>
 
             <button
               onClick={() => {
                 setActiveModel(DEVICE_CATALOG[0]);
-                setCurrentView('scan_nearby');
+                setCurrentView('qr_scanner');
               }}
               className="w-full py-4 rounded-full bg-slate-200/90 hover:bg-slate-300 text-slate-900 font-bold text-sm sm:text-base transition-all active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2"
             >
-              <Radar className="w-4 h-4 text-slate-800" />
-              <span>Find nearby device</span>
+              <QrCode className="w-4 h-4 text-slate-800" />
+              <span>Scan QR code instead</span>
             </button>
           </div>
         </div>
@@ -1317,7 +1341,7 @@ export const AddDeviceScreen = ({
             {/* Footer link */}
             {!catalogOnly && <div className="text-center pb-6">
               <button
-                onClick={() => initiateDeviceSetup(DEVICE_CATALOG[0])}
+                onClick={() => { setCurrentView('scan_nearby'); setManualSsidInput(''); }}
                 className="text-sm font-bold text-[#0284c7] hover:underline cursor-pointer"
               >
                 Enter a setup code manually
@@ -1449,34 +1473,6 @@ export const AddDeviceScreen = ({
                 </div>
               </div>
 
-              {/* Quick Scan / Test Presets */}
-              <div className="pt-3 text-left">
-                <div className="text-[11px] font-bold text-slate-600 mb-1.5 flex items-center justify-between">
-                  <span>Quick Test Scanned SSIDs:</span>
-                  <span className="text-[10px] text-sky-600 font-normal">Tap to resolve layout</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { ssid: 'NEURO-TP8-BC88', label: 'TP8 (8 Switches)' },
-                    { ssid: 'NEURO-EMS1-A1B2', label: 'EMS1 (1ph Meter + Switch)' },
-                    { ssid: 'NEURO-EM1-4A12', label: 'EM1 (1ph Meter)' },
-                    { ssid: 'NEURO-TNK-55BB', label: 'TNK (Water Tank)' },
-                    { ssid: 'NEURO-IR1-8899', label: 'IR1 (Smart IR)' },
-                    { ssid: 'NEURO-MTR-1020', label: 'MTR (Motor)' },
-                    { ssid: 'NEURO-CRT-7711', label: 'CRT (Curtains)' },
-                  ].map(p => (
-                    <button
-                      key={p.ssid}
-                      type="button"
-                      onClick={() => initiateDeviceFromSsid(p.ssid)}
-                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-sky-500 hover:bg-sky-50 text-slate-700 hover:text-sky-700 text-[11px] font-mono font-semibold shadow-xs transition-colors cursor-pointer"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               {/* Manual SSID Input Resolver */}
               <div className="pt-2">
                 <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-slate-200 shadow-xs">
@@ -1600,6 +1596,7 @@ export const AddDeviceScreen = ({
             onClick={() => { leaveNearbySetup(); setCurrentView('scan_nearby'); }}
             className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
           <h1 className="text-center text-xl font-bold">Connect your device</h1>
+          <p className="mt-2 text-center text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'}</p>
           <p className="mt-3 break-all text-center text-sm font-semibold text-sky-800">{selectedHotspot}</p>
           <p role="status" className="my-4 rounded-2xl bg-white p-4 text-sm">
             {isJoiningHotspot ? setupProgress : hotspotReady
@@ -1620,48 +1617,9 @@ export const AddDeviceScreen = ({
             <button type="button" onClick={() => void checkHotspot()} className="min-h-11 rounded-xl bg-white px-3 font-semibold text-sky-700">Check connection</button>
           </div>}
           <button type="button" disabled={!hotspotReady || isJoiningHotspot} onClick={async () => {
-            if (await checkHotspot()) setCurrentView('assign_room');
+            if (await checkHotspot()) setCurrentView('provision_form');
           }} className="min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">
             Continue with {selectedHotspot}
-          </button>
-        </section>
-      )}
-
-      {currentView === 'assign_room' && selectedHotspot && (
-        <section className="mx-auto w-full max-w-md p-5 pb-12">
-          <button type="button" aria-label="Back" data-screen-back onClick={() => setCurrentView('connect_device')}
-            className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
-          <h1 className="mb-5 text-xl font-bold">Assign to a room</h1>
-          <label className="mb-4 block text-sm font-semibold">Device name
-            <input value={customDeviceName} onChange={event => setCustomDeviceName(event.target.value)}
-              className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
-          </label>
-          <label className="block text-sm font-semibold">Room
-            <select value={isCreatingNewRoom ? '__new__' : selectedRoomId} onChange={event => {
-              const value = event.target.value;
-              const presetName = value.startsWith('__preset__') ? value.slice(10) : null;
-              setIsCreatingNewRoom(value === '__new__' || presetName !== null);
-              if (presetName !== null) setNewRoomName(presetName);
-              if (value !== '__new__' && presetName === null) {
-                setSelectedRoomId(value);
-                setSelectedRoomName(rooms.find(room => room.id === value)?.name || '');
-              }
-            }} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
-              <option value="">Choose a room</option>
-              {rooms.map(room => <option key={room.id} value={room.id}>{room.name}</option>)}
-              {ROOM_PRESETS.filter(preset => !rooms.some(room => room.name.toLowerCase() === preset.name.toLowerCase())).map(preset => <option key={preset.name} value={'__preset__' + preset.name}>{preset.name} (new room)</option>)}
-              <option value="__new__">Create a new room</option>
-            </select>
-          </label>
-          {isCreatingNewRoom && <label className="mt-4 block text-sm font-semibold">New room name
-            <input value={newRoomName} onChange={event => setNewRoomName(event.target.value)}
-              list="assign-room-presets" className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
-            <datalist id="assign-room-presets">{ROOM_PRESETS.map(room => <option key={room.name} value={room.name} />)}</datalist>
-          </label>}
-          <button type="button" disabled={!customDeviceName.trim() || (isCreatingNewRoom ? !newRoomName.trim() : !selectedRoomId)}
-            onClick={() => setCurrentView('provision_form')}
-            className="mt-6 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">
-            Continue to home Wi-Fi
           </button>
         </section>
       )}
@@ -1670,10 +1628,11 @@ export const AddDeviceScreen = ({
         <section className="mx-auto w-full max-w-md p-5 pb-12">
           <button type="button" aria-label="Back" data-screen-back disabled={isProvisioning} onClick={() => {
             if (provisioningFlow.attempt) { leaveNearbySetup(); setCurrentView('scan_nearby'); }
-            else setCurrentView('assign_room');
+            else setCurrentView('connect_device');
           }}
             className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
           <h1 className="text-2xl font-bold">Set up {activeModel.name}</h1>
+          <p className="mt-2 text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'} · Name and room come after setup.</p>
           <p role="status" className="mb-5 mt-2 text-sm">{isProvisioning ? setupProgress : isJoiningHotspot ? 'Approve the connection on your phone…' : provisioningFlow.attempt ? 'Setup was sent. A fresh device report is needed to finish.' : hotspotReady ? 'Device Wi-Fi connected.' : 'Check the home Wi-Fi details, then join ' + selectedHotspot + ' to continue.'}</p>
           {!provisioningFlow.attempt && !hotspotReady && !isJoiningHotspot && (
             <div className="mb-5 flex flex-wrap gap-4">
@@ -1684,551 +1643,63 @@ export const AddDeviceScreen = ({
           )}
           {!provisioningFlow.attempt && (
             <fieldset disabled={isProvisioning} className="mb-5 space-y-3">
+              {/* Quick Saved Wi-Fi Chip: changing networks never reuses another router's password. */}
+              {hasLoadedSavedWifi && savedDbWifi?.ssid && <button type="button" onClick={() => {
+                if (isProvisioning || provisioningFlow.attempt) return;
+                credentialRevision.current++;
+                setWifiSsid(savedDbWifi.ssid); setWifiPassword(savedDbWifi.password || '');
+              }} className="min-h-11 w-full rounded-xl border border-sky-200 bg-white p-3 text-left text-sm text-sky-800">Use saved home Wi-Fi: {savedDbWifi.ssid}</button>}
+              {scanned24GhzNetworks.length > 0 && <details className="rounded-xl border border-slate-200 bg-white p-3">
+                <summary className="min-h-11 cursor-pointer text-sm font-medium">Choose a nearby home network</summary>
+                <div className="max-h-44 overflow-y-auto">{scanned24GhzNetworks.map(net => <button key={net.ssid} type="button" onClick={() => {
+                  credentialRevision.current++;
+                  if (wifiSsid !== net.ssid) { setWifiSsid(net.ssid); setWifiPassword(savedDbWifi?.ssid === net.ssid ? savedDbWifi.password || '' : ''); }
+                }} className="block min-h-11 w-full break-all border-t border-slate-100 py-2 text-left text-sm">{net.ssid}{wifiSsid === net.ssid ? ' · Selected' : ''}</button>)}</div>
+              </details>}
               <label className="block text-sm font-medium">Home Wi-Fi (2.4 GHz)
-                <input value={wifiSsid} onChange={event => { credentialRevision.current++; setWifiSsid(event.target.value); setWifiPassword(''); }} autoCapitalize="none"
+                <input value={wifiSsid} onChange={event => { credentialRevision.current++; setWifiSsid(event.target.value); setWifiPassword(''); }} autoCapitalize="none" autoCorrect="off" spellCheck={false}
                   className="mt-1 w-full rounded-xl border p-3" />
               </label>
               <label className="block text-sm font-medium">Wi-Fi password
-                <input type="password" value={wifiPassword} onChange={event => { credentialRevision.current++; setWifiPassword(event.target.value); }} autoComplete="off"
+                <input id="setup-wifi-password" type={showWifiPassword ? 'text' : 'password'} value={wifiPassword} onChange={event => { credentialRevision.current++; setWifiPassword(event.target.value); }} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                   className="mt-1 w-full rounded-xl border p-3" />
               </label>
+              <button type="button" aria-controls="setup-wifi-password" aria-pressed={showWifiPassword} onClick={() => setShowWifiPassword(!showWifiPassword)} className="min-h-11 text-sm font-medium text-sky-800">{showWifiPassword ? 'Hide password' : 'Show password'}</button>
+              <p className="text-xs text-slate-600">Leave the password empty only for an open network. Use the home router’s 2.4 GHz network.</p>
+              <button type="button" disabled={isScanningWifi} onClick={scanAll24GhzNetworks} className="flex min-h-11 items-center gap-2 text-sm font-medium text-sky-800"><RefreshCw className="size-4" />{isScanningWifi ? 'Refreshing networks…' : 'Refresh home networks'}</button>
             </fieldset>
           )}
           {provisionError && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{displayProvisionError}</p>}
           <button type="button" onClick={() => void handleContinueProvisioning()}
             disabled={isProvisioning || isJoiningHotspot || provisionRecovery === 'stop' || !wifiSsid.trim() || (!hotspotReady && !provisioningFlow.attempt)}
             className="w-full rounded-full bg-sky-700 p-3.5 font-bold text-white disabled:opacity-50">
-            {isProvisioning ? 'Setting up…' : provisioningFlow.attempt ? 'Check again' : 'Send setup to ' + selectedHotspot}
+            {isProvisioning ? 'Verifying device…' : provisioningFlow.attempt ? 'Check again' : 'Allow and continue'}
           </button>
           {recoveryActions}
         </section>
       )}
 
-      {/* ------------------- VIEW 5: ASSIGN ROOM & WI-FI PROVISIONING FORM ------------------- */}
-      {currentView === 'provision_form' && !selectedHotspot && (
-        <div className="w-full max-w-md mx-auto flex-1 shrink-0 flex flex-col justify-between p-5 sm:p-6 pb-8 animate-in fade-in duration-200">
-          <div>
-            {/* Header */}
-            <div className="relative flex items-center justify-between mb-5 pt-2">
-              <button
-                onClick={() => setCurrentView('catalog')}
-                className="w-10 h-10 rounded-full bg-white flex items-center justify-center text-slate-800 shadow-sm hover:bg-slate-100 transition-colors cursor-pointer"
-                aria-label="Back" data-screen-back
-              >
-                <ChevronLeft className="w-6 h-6" strokeWidth={2.5} />
-              </button>
-
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                Connect Device
-              </h1>
-              <div className="w-10" />
-            </div>
-
-            <fieldset disabled={isProvisioning || !!provisioningFlow.attempt} className="min-w-0 border-0 p-0">
-            {/* Clean Device Name & Model Card */}
-            <div className="bg-white rounded-[28px] p-5 shadow-sm border border-slate-100/90 mb-4">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsIconPickerOpen(true)}
-                    className="w-12 h-12 rounded-2xl bg-sky-50 flex items-center justify-center text-[#0284c7] border border-sky-100 shadow-xs relative group cursor-pointer hover:bg-sky-100/80 transition-colors"
-                    title="Tap to change device icon"
-                  >
-                    {selectedDeviceIcon ? (
-                      <img 
-                        src={getAssetUrl('ICONS/' + selectedDeviceIcon)} 
-                        alt="Selected Icon" 
-                        className="w-8 h-8 object-contain"
-                      />
-                    ) : (
-                      <activeModel.icon className="w-6 h-6 text-[#0284c7]" strokeWidth={2.2} />
-                    )}
-                    <span className="absolute -bottom-1 -right-1 w-5 h-5 bg-[#0284c7] text-white rounded-full flex items-center justify-center text-[9px] font-bold shadow-xs">
-                      ✎
-                    </span>
-                  </button>
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">{customDeviceName.trim() || activeModel.name}</h2>
-                    <span className="inline-flex items-center text-xs font-mono font-bold text-[#0284c7] bg-sky-50 px-2 py-0.5 rounded-md border border-sky-100 mt-0.5">
-                      Model: {activeModel.modelCode}
-                    </span>
-                  </div>
-                </div>
-
-                <span className="text-xs font-bold text-[#0284c7] bg-sky-50 px-3 py-1 rounded-full border border-sky-100">
-                  {activeModel.modelCode}
-                </span>
-              </div>
-
-              {/* Custom Device Name Input */}
-              <div>
-                <label className="text-xs font-bold text-slate-600 block mb-1.5">
-                  Device Name
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={customDeviceName}
-                    onChange={(e) => setCustomDeviceName(e.target.value)}
-                    placeholder={`e.g. Living Room ${activeModel.modelCode}`}
-                    className="flex-1 px-3.5 py-2.5 rounded-2xl border border-slate-200 text-sm text-slate-800 outline-none focus:border-[#0284c7] font-sans"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setIsIconPickerOpen(true)}
-                    className="px-3 py-2.5 rounded-2xl border border-slate-200 hover:border-sky-400 bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                    title="Select device icon"
-                  >
-                    <ImageIcon className="w-4 h-4 text-[#0284c7]" />
-                    <span>Icon</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Room Assignment & Connection Inputs */}
-            <div className="bg-white rounded-[28px] p-5 shadow-sm border border-slate-100/90 space-y-4 mb-4">
-              {/* Floor Selection (Visible if property has multiple floors) */}
-              {hasMultipleFloors && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                      <Layers className="w-3.5 h-3.5 text-[#0284c7]" />
-                      <span>Select Floor ({floorCount} Floors)</span>
-                    </label>
-                    <span className="text-[11px] font-semibold text-[#0284c7] font-sans">
-                      {selectedFloor}
-                    </span>
-                  </div>
-                  <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
-                    {floorOptions.map((fl) => (
-                      <button
-                        key={fl}
-                        type="button"
-                        onClick={() => {
-                          setSelectedFloor(fl);
-                          if (isCreatingNewRoom && !newRoomName) {
-                            setNewRoomName(`${fl} - `);
-                          }
-                        }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                          selectedFloor === fl
-                            ? 'bg-[#0284c7] text-white shadow-xs'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/60'
-                        }`}
-                      >
-                        {fl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Assign to Room with Room Icons */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
-                    <span>Assign to Room</span>
-                    <span className="text-sm">{getRoomEmoji(selectedRoomName)}</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsCreatingNewRoom(!isCreatingNewRoom)}
-                    className="text-xs font-semibold text-[#0284c7] hover:underline cursor-pointer"
-                  >
-                    {isCreatingNewRoom ? 'Choose from list' : '+ Add custom room'}
-                  </button>
-                </div>
-
-                {isCreatingNewRoom ? (
-                  <input
-                    type="text"
-                    value={newRoomName}
-                    onChange={(e) => {
-                      setNewRoomName(e.target.value);
-                      setSelectedRoomName(e.target.value);
-                    }}
-                    placeholder={hasMultipleFloors ? `e.g. ${selectedFloor} - Bedroom` : "e.g. Master Bedroom, Balcony..."}
-                    className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 text-sm text-slate-800 outline-none focus:border-[#0284c7] font-sans"
-                    autoFocus
-                  />
-                ) : (
-                  <div className="space-y-2">
-                    {/* Room selection chips with icons */}
-                    <div className="flex flex-wrap gap-1.5">
-                      {ROOM_PRESETS.map((preset) => {
-                        const isSel = selectedRoomName.toLowerCase() === preset.name.toLowerCase();
-                        return (
-                          <button
-                            key={preset.name}
-                            type="button"
-                            onClick={() => {
-                              setSelectedRoomName(preset.name);
-                              const found = rooms.find(r => r.name.toLowerCase() === preset.name.toLowerCase());
-                              setSelectedRoomId(found ? found.id : '');
-                              setIsCreatingNewRoom(!found);
-                              setNewRoomName(found ? '' : preset.name);
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                              isSel 
-                                ? 'bg-[#0284c7] text-white shadow-xs' 
-                                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                            }`}
-                          >
-                            <span>{getRoomEmoji(preset.name)}</span>
-                            <span>{preset.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* If database has additional rooms */}
-                    {rooms.length > 0 && (
-                      <select
-                        value={selectedRoomId}
-                        onChange={(e) => {
-                          setSelectedRoomId(e.target.value);
-                          const found = rooms.find(r => r.id === e.target.value);
-                          if (found) setSelectedRoomName(found.name);
-                        }}
-                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs text-slate-700 outline-none focus:border-[#0284c7] bg-slate-50 cursor-pointer font-sans"
-                      >
-                        <option value="">Or select from existing rooms...</option>
-                        {rooms.map((rm) => (
-                          <option key={rm.id} value={rm.id}>
-                            {getRoomEmoji(rm.name)} {rm.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Wi-Fi Details Choice (All 2.4GHz Networks / Saved DB Wi-Fi / Manual SSID) */}
-              <div className="border-t border-slate-100 pt-3 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Wifi className="w-3.5 h-3.5 text-[#0284c7]" />
-                    <span>Send Wi-Fi Details (2.4GHz)</span>
-                  </label>
-                  <div className="flex items-center gap-2">
-                    {typeof window !== 'undefined' && (window as any).AndroidWifiBridge && (
-                      <button
-                        type="button"
-                        onClick={scanAll24GhzNetworks}
-                        disabled={isScanningWifi}
-                        className="text-[11px] font-semibold text-[#0284c7] hover:text-[#0369a1] flex items-center gap-1 cursor-pointer"
-                        title="Re-scan 2.4GHz Wi-Fi networks"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isScanningWifi ? 'animate-spin' : ''}`} />
-                        <span>Refresh</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomWifi(!isCustomWifi)}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
-                    >
-                      {isCustomWifi ? 'Show Networks' : '+ Enter Manually'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* If User clicked Enter Manually */}
-                {isCustomWifi ? (
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 animate-in fade-in">
-                    <div>
-                      <span className="text-[11px] font-bold text-slate-600 block mb-1">
-                        Wi-Fi Network SSID (2.4GHz)
-                      </span>
-                      <input
-                        type="text"
-                        value={wifiSsid}
-                        disabled={isProvisioning || !!provisioningFlow.attempt}
-                        onChange={(e) => { credentialRevision.current++; setWifiSsid(e.target.value); setWifiPassword(''); }}
-                        placeholder="Enter 2.4GHz Wi-Fi network name"
-                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-800 outline-none focus:border-[#0284c7] font-sans"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  /* Available 2.4GHz Networks List + Saved DB Network */
-                  <div className="space-y-2.5">
-                    {/* Quick Saved Wi-Fi Chip (if available from DB) */}
-                    {hasLoadedSavedWifi && savedDbWifi?.ssid && (
-                      <div 
-                        onClick={() => {
-                          if (isProvisioning || provisioningFlow.attempt) return;
-                          credentialRevision.current++;
-                          setWifiSsid(savedDbWifi.ssid);
-                          setWifiPassword(savedDbWifi.password || '');
-                        }}
-                        className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
-                          wifiSsid === savedDbWifi.ssid 
-                            ? 'bg-sky-50/80 border-[#0284c7] shadow-xs' 
-                            : 'bg-slate-50 hover:bg-slate-100/70 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <span className={`w-2.5 h-2.5 rounded-full ${wifiSsid === savedDbWifi.ssid ? 'bg-[#0284c7] ring-2 ring-sky-200' : 'bg-slate-300'}`} />
-                          <div>
-                            <span className="text-xs font-bold text-slate-800 font-mono block">
-                              {savedDbWifi.ssid}
-                            </span>
-                            <span className="text-[10px] text-emerald-600 font-medium">
-                              Saved in Home Settings &bull; Auto-configured
-                            </span>
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full">
-                          Saved DB Wi-Fi
-                        </span>
-                      </div>
-                    )}
-
-                    {/* All Scanned 2.4GHz Networks List (Show ALL networks, not top 5) */}
-                    {scanned24GhzNetworks.length > 0 ? (
-                      <div>
-                        <div className="flex items-center justify-between px-1 mb-1.5">
-                          <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-                            All Nearby 2.4GHz Networks ({scanned24GhzNetworks.length})
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-medium">
-                            Select router to connect
-                          </span>
-                        </div>
-                        <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs">
-                          {scanned24GhzNetworks.map((net, idx) => {
-                            const isSelected = wifiSsid === net.ssid;
-                            const isStrong = (net.level || -100) > -65;
-                            const isMedium = (net.level || -100) > -78;
-                            return (
-                              <button
-                                key={`${net.ssid}-${idx}`}
-                                type="button"
-                                disabled={isProvisioning || !!provisioningFlow.attempt}
-                                onClick={() => {
-                                  credentialRevision.current++;
-                                  if (wifiSsid !== net.ssid) {
-                                    setWifiSsid(net.ssid);
-                                    setWifiPassword(savedDbWifi?.ssid === net.ssid ? savedDbWifi.password || '' : '');
-                                  }
-                                }}
-                                className={`w-full px-3.5 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
-                                  isSelected ? 'bg-sky-50/70 font-semibold text-slate-900' : 'hover:bg-slate-50 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                                  <Wifi className={`w-4 h-4 flex-shrink-0 ${
-                                    isSelected 
-                                      ? 'text-[#0284c7]' 
-                                      : isStrong 
-                                        ? 'text-emerald-500' 
-                                        : isMedium 
-                                          ? 'text-sky-500' 
-                                          : 'text-slate-400'
-                                  }`} />
-                                  <div className="min-w-0">
-                                    <span className="text-xs font-mono font-bold block truncate">
-                                      {net.ssid}
-                                    </span>
-                                    <span className="text-[10px] text-slate-400 block">
-                                      Signal: {net.level || -60} dBm &bull; 2.4GHz
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-2 flex-shrink-0">
-                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100/60 text-[#0284c7]">
-                                    2.4GHz
-                                  </span>
-                                  {isSelected ? (
-                                    <span className="w-5 h-5 rounded-full bg-[#0284c7] text-white flex items-center justify-center">
-                                      <Check className="w-3 h-3" strokeWidth={3} />
-                                    </span>
-                                  ) : (
-                                    <span className="w-4 h-4 rounded-full border border-slate-300" />
-                                  )}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      /* Fallback when scan results haven't loaded yet or on web */
-                      <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-100 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                            <span className="text-xs font-bold text-slate-800 font-mono">
-                              {wifiSsid || defaultWifiSsid || 'HomeWiFi'}
-                            </span>
-                          </div>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full">
-                            {hasLoadedSavedWifi ? 'Saved in DB Table' : 'Home Default Wi-Fi'}
-                          </span>
-                        </div>
-                        {typeof window !== 'undefined' && (window as any).AndroidWifiBridge && (
-                          <button
-                            type="button"
-                            onClick={scanAll24GhzNetworks}
-                            disabled={isScanningWifi}
-                            className="text-xs font-semibold text-[#0284c7] hover:underline flex items-center gap-1.5 pt-1 cursor-pointer"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isScanningWifi ? 'animate-spin' : ''}`} />
-                            <span>Scan for 2.4GHz Wi-Fi networks</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Wi-Fi Password Input (shared for both selected & custom SSID) */}
-                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-700">
-                      Wi-Fi Password for <span className="font-mono text-[#0284c7]">{wifiSsid || 'Selected Network'}</span>
-                    </span>
-                    {hasLoadedSavedWifi && savedDbWifi?.password && wifiPassword === savedDbWifi.password && (
-                      <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">
-                        Saved password
-                      </span>
-                    )}
-                  </div>
-                  <div className="relative flex items-center">
-                    <input
-                      type={showWifiPassword ? 'text' : 'password'}
-                      value={wifiPassword}
-                      disabled={isProvisioning || !!provisioningFlow.attempt}
-                      onChange={(e) => { credentialRevision.current++; setWifiPassword(e.target.value); }}
-                      placeholder="Enter Wi-Fi password"
-                      className="w-full px-3 py-2 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 outline-none focus:border-[#0284c7]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowWifiPassword(!showWifiPassword)}
-                      className="absolute right-2.5 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-                      title={showWifiPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showWifiPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-slate-500 leading-snug px-1">
-                  Phone will send these credentials to the hardware device via <span className="font-mono text-[#0284c7] font-semibold">http://192.168.4.1/api/wifi/configure</span> to join your 2.4GHz home network.
-                </p>
-              </div>
-
-              {/* MQTT Broker Configuration Info */}
-              <div className="p-3 rounded-2xl bg-sky-50/50 border border-sky-100 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <Router className="w-4 h-4 text-[#0284c7]" />
-                  <div>
-                    <span className="text-xs font-bold text-slate-800 block">MQTT Broker Sync</span>
-                    <span className="text-[11px] text-slate-500">Device connection settings are supplied securely during setup.</span>
-                  </div>
-                </div>
-                <span className="text-[10px] font-bold text-[#0284c7] bg-white px-2 py-0.5 rounded-full border border-sky-100 shadow-xs">
-                  Included
-                </span>
-              </div>
-
-            </div>
-            </fieldset>
-          </div>
-
-          {/* Error Banner if Provisioning Failed */}
-          {provisionError && (
-            <div className="mt-3 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5 animate-in fade-in">
-              <Info className="w-4 h-4 text-rose-500 flex-shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold block">Provisioning Notice:</span>
-                <span>{displayProvisionError}</span>
-              </div>
-            </div>
-          )}
-
-          {/* Continue Button */}
-          <div className="mt-auto pt-4">
-            <button
-              onClick={handleContinueProvisioning}
-              disabled={isProvisioning || provisionRecovery === 'stop' || !wifiSsid.trim()}
-              className="w-full py-4 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold text-base shadow-lg shadow-sky-500/25 transition-all active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {isProvisioning ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>{setupProgress}</span>
-                </>
-              ) : (
-                <span>{provisioningFlow.attempt ? 'Check again' : 'Allow and continue'}</span>
-              )}
-            </button>
-            {recoveryActions}
-          </div>
-        </div>
-      )}
-
-      {/* ------------------- MODAL: DEVICE ICON PICKER ------------------- */}
-      {isIconPickerOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in select-none">
-          <div className="w-full max-w-md bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Select Device Icon</h3>
-                <p className="text-xs text-slate-400">Choose an icon for this hardware node</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsIconPickerOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between pb-2 mb-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedDeviceIcon('');
-                  setIsIconPickerOpen(false);
-                }}
-                className="text-xs font-bold text-[#0284c7] hover:underline cursor-pointer"
-              >
-                Reset to Default Model Icon
-              </button>
-              <span className="text-[11px] text-slate-400 font-mono">
-                {HARDWARE_ICONS.length} Icons available
-              </span>
-            </div>
-
-            <div className="flex-1 overflow-y-auto grid grid-cols-4 sm:grid-cols-5 gap-3 p-1">
-              {HARDWARE_ICONS.slice(0, 60).map((iconFile, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDeviceIcon(iconFile);
-                    setIsIconPickerOpen(false);
-                  }}
-                  className={`aspect-square rounded-2xl p-2 flex flex-col items-center justify-center transition-all cursor-pointer border ${
-                    selectedDeviceIcon === iconFile
-                      ? 'bg-sky-50 border-[#0284c7] ring-2 ring-sky-400/40'
-                      : 'bg-slate-50 border-slate-200/70 hover:border-sky-300 hover:bg-sky-50/50'
-                  }`}
-                >
-                  <ApplianceIcon filename={iconFile} alt={"Icon " + (idx + 1)} white={false} lazy className="w-9 h-9" />
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {currentView === 'device_details' && verifiedDevice?.home_id === homeId && <section className="mx-auto w-full max-w-md p-5 pb-12">
+        <div className="mb-5 flex items-center gap-3"><Check className="size-8 rounded-full bg-emerald-100 p-1.5 text-emerald-700" /><h1 className="text-xl font-bold">Device connected</h1></div>
+        <p className="mb-2 text-sm text-slate-700">A fresh online report was verified for this device in {activeHome?.name || 'your selected home'}.</p>
+        <p className="mb-5 text-sm text-slate-600">Optional: choose a name and room now, or keep its current details and change them later in Devices.</p>
+        <fieldset disabled={detailsSaving} className="space-y-4">
+          <label className="block text-sm font-semibold">Device name
+            <input value={customDeviceName} maxLength={80} onChange={event => setCustomDeviceName(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
+          </label>
+          <label className="block text-sm font-semibold">Room
+            <select value={selectedRoomId} onChange={event => {setSelectedRoomId(event.target.value);setSelectedRoomName(detailsRooms.find(room=>room.id===event.target.value)?.name || '');}} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
+              <option value="">Unassigned</option>
+              {verifiedDevice.room_id && !detailsRooms.some(room=>room.id===verifiedDevice.room_id) && <option value={verifiedDevice.room_id}>Current room</option>}
+              {detailsRooms.filter(room=>room.home_id===homeId).map(room=><option key={room.id} value={room.id}>{room.name}</option>)}
+            </select>
+          </label>
+          <p className="text-xs text-slate-600">Create additional rooms in Home settings. Switch icons can be customized from supported device controls.</p>
+        </fieldset>
+        {detailsError && <p role="alert" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{detailsError}</p>}
+        <button type="button" disabled={detailsSaving || !customDeviceName.trim()} onClick={() => void saveDeviceDetails()} className="mt-6 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">{detailsSaving ? 'Saving details…' : 'Save details and finish'}</button>
+        <button type="button" disabled={detailsSaving} onClick={finishDeviceSetup} className="mt-3 min-h-11 w-full font-semibold text-sky-800 disabled:opacity-50">Keep current details</button>
+      </section>}
 
       {/* ------------------- VIEW 6: PROVISIONING CONFIRMATION & SUCCESS ------------------- */}
       {currentView === 'provision_success' && (
@@ -2240,8 +1711,9 @@ export const AddDeviceScreen = ({
               <Check className="w-10 h-10" strokeWidth={3} />
             </div>
 
-            <h1 className="mb-2 text-2xl font-bold">Device setup is ready</h1>
-            <p className="text-sm">{customDeviceName || activeModel.name} is online and ready to use.</p>
+            <h1 className="mb-2 text-2xl font-bold">Device setup complete</h1>
+            <p className="text-sm">{customDeviceName || activeModel.name}{selectedRoomName ? ' · ' + selectedRoomName : ''}</p>
+            <p className="mt-3 text-sm text-slate-600">A fresh online report was verified during setup. View its current status in Devices.</p>
           </div>
 
           {/* Finish & View Dashboard */}

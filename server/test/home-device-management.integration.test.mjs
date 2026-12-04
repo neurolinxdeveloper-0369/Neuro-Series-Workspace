@@ -41,6 +41,41 @@ test('owner management preserves home scope and atomically removes cloud registr
     users.push(...(await db.query('INSERT INTO users(email,full_name) SELECT email,email FROM unnest($1::text[]) email RETURNING id', [['owner', 'controller', 'viewer', 'other'].map(role => 'mgmt-' + role + '-' + suffix + '@example.test')])).rows.map(row => row.id));
     const [owner, controller, viewer, other] = users;
 
+    await context.test('owner room rename preserves assignments and access, normalizes unambiguous legacy routines and rejects cross-home changes', async () => {
+      const h = await home(owner), another = await home(owner), foreign = await home(other);
+      const first = await room(h, 'Bedroom'), elsewhere = await room(another), foreignRoom = await room(foreign);
+      const d = await device(h, first);
+      const legacy = await routine(owner, h, [action(d.id)], 'Bedroom');
+      const stable = await routine(owner, h, [action(d.id)], first);
+      const all = await routine(owner, h, [action(d.id)], 'all');
+      await db.query("UPDATE rooms SET image_path='/custom-room-art.png' WHERE id=$1", [first]);
+      await db.query("INSERT INTO home_members(home_id,user_id,role,room_ids) VALUES($1,$2,'control',$4),($1,$3,'view',$4)", [h,controller,viewer,[first]]);
+      const path = '/homes/' + h + '/rooms/' + first;
+      assert.equal((await request(null, path, 'PATCH', {name:'No access'})).status,401);
+      for (const member of [controller,viewer,other]) assert.equal((await request(member,path,'PATCH',{name:'No access'})).status,404);
+      for (const body of [{},[],{name:null},{name:' '},{name:'bad\nname'},{name:'a'.repeat(101)},{name:'Room',homeId:another}]) assert.equal((await request(owner,path,'PATCH',body)).status,400);
+      for (const id of [elsewhere,foreignRoom,randomUUID()]) assert.equal((await request(owner,'/homes/'+h+'/rooms/'+id,'PATCH',{name:'Wrong home'})).status,404);
+      assert.equal((await request(owner,'/homes/'+h+'/rooms/not-a-uuid','PATCH',{name:'Room'})).status,400);
+      await assert.rejects(homeService.renameRoom(h,first,other,'No direct access'),error=>error.status===404);
+      const response = await request(owner,path,'PATCH',{name:'  Reading room  '});
+      assert.equal(response.status,200,await response.clone().text());
+      const saved = (await response.json()).room;
+      assert.equal(saved.id,first);assert.equal(saved.home_id,h);assert.equal(saved.name,'Reading room');assert.equal(saved.image_path,'/custom-room-art.png');
+      assert.equal((await db.query('SELECT room_id FROM devices WHERE id=$1',[d.id])).rows[0].room_id,first);
+      assert.deepEqual((await db.query('SELECT room_ids FROM home_members WHERE home_id=$1 AND user_id=$2',[h,controller])).rows[0].room_ids,[first]);
+      for (const savedRoutine of [legacy,stable]) assert.equal((await db.query('SELECT room_id FROM routines WHERE id=$1',[savedRoutine.id])).rows[0].room_id,first);
+      assert.equal((await db.query('SELECT room_id FROM routines WHERE id=$1',[all.id])).rows[0].room_id,'all');
+      const ambiguous = await room(h,'Duplicate');await room(h,'Duplicate');
+      const old = await routine(owner,h,[action(d.id)],'Duplicate');
+      assert.equal((await request(owner,'/homes/'+h+'/rooms/'+ambiguous,'PATCH',{name:'Unclear room'})).status,409);
+      assert.equal((await db.query('SELECT name FROM rooms WHERE id=$1',[ambiguous])).rows[0].name,'Duplicate');
+      assert.equal((await db.query('SELECT room_id FROM routines WHERE id=$1',[old.id])).rows[0].room_id,'Duplicate');
+      const allNamed = await room(h,'all');
+      assert.equal((await request(owner,'/homes/'+h+'/rooms/'+allNamed,'PATCH',{name:'Entry'})).status,200);
+      assert.equal((await db.query('SELECT room_id FROM routines WHERE id=$1',[all.id])).rows[0].room_id,'all');
+      assert.equal(hardwareSends,0);
+    });
+
     await context.test('strict home rename and partial device changes preserve canonical state and owner permissions', async () => {
       const h = await home(owner), another = await home(owner), foreign = await home(other);
       const first = await room(h), second = await room(h, 'Kitchen'), foreignRoom = await room(another);

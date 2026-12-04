@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
+import * as commandStatus from '../src/utils/commandStatus.ts';
+import { nextScheduleActionLabel } from '../src/utils/schedulePreview.ts';
 
 // Evaluate actual component event handlers and JSX with inert hooks. There is no
 // DOM, backend, broker or physical command available to these tests.
@@ -21,7 +23,7 @@ function fixture(name, props, dependencies = {}) {
   };
   const fixtureJsx = (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } });
   const icons = Object.fromEntries(['CalendarDays','Clock3','Filter','House','Layers','LoaderCircle','Moon','MoreVertical','Play','Plus','Shield','Sparkles','Sun','Zap','CheckCircle2','CircleHelp','XCircle','ArrowRight','Power'].map(icon => [icon, icon]));
-  const context = vm.createContext({ ...react, ...icons, fixtureJsx, fixtureFragment: 'Fragment', Modal: 'Modal', authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid }, formatScheduleTimeToIst: value => value, getOffTargets: () => dependencies.offTargets || [], deviceApi: { controlSwitch: dependencies.controlSwitch || (async () => { throw new Error('Unexpected device command'); }) } });
+  const context = vm.createContext({ ...react, ...icons, ...commandStatus, nextScheduleActionLabel, fixtureJsx, fixtureFragment: 'Fragment', Modal: 'Modal', authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid }, formatScheduleTimeToIst: value => value, getOffTargets: () => dependencies.offTargets || [], deviceApi: { controlSwitch: dependencies.controlSwitch || (async () => { throw new Error('Unexpected device command'); }) } });
   vm.runInContext(sources.get(name === 'SceneRetryReview' ? 'SceneRunResults' : name) + `\nglobalThis.Component = ${name};`, context);
   const render = () => { cursor = 0; effects = []; tree = context.Component(props); const pending = effects; effects = []; pending.forEach(effect => effect()); };
   const nodes = () => { const result = []; function visit(node) { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) result.push(node); visit(node.props?.children); } visit(tree); return result; };
@@ -92,34 +94,34 @@ const count = (f, className) => f.textOf(f.nodes().find(node => node.props.class
 
 test('a single accepted command shows its exact device/switch/channel/target without claiming physical success', () => {
   const f = resultFixture([action(0)]);
-  assert.match(f.text(), /Command accepted/); assert.equal(count(f, 'scene-count-accepted'), '1 Accepted'); assert.match(f.text(), /Device 0/); assert.match(f.text(), /Light 0.*Channel.*1/); assert.match(f.text(), /fixture-device-0/); assert.match(f.text(), /ON/); assert.match(f.text(), /does not confirm a physical switch change/); assert.doesNotMatch(f.text(), /successfully turned|device confirmed|switched on/i);
+  assert.match(f.text(), /Request sent/); assert.equal(count(f, 'scene-count-accepted'), '1 Request sent'); assert.match(f.text(), /Device 0/); assert.match(f.text(), /Light 0.*Channel.*1/); assert.match(f.text(), /fixture-device-0/); assert.match(f.text(), /ON/); assert.match(f.text(), /does not confirm a physical switch change/); assert.doesNotMatch(f.text(), /successfully turned|device confirmed|switched on/i);
 });
 
 test('mixed outcomes retain every action and separate accepted, not-sent and uncertain delivery counts', () => {
   const f = resultFixture([action(0, 'broker_accepted', { code: 'HISTORY_UNAVAILABLE' }), action(1, 'not_sent', { code: 'DEVICE_OFFLINE' }), action(2, 'unconfirmed', { code: 'COMMAND_UNCONFIRMED' }), action(3, 'not_sent', { code: 'DEVICE_UNAVAILABLE' })]);
-  assert.equal(count(f, 'scene-count-accepted'), '1 Accepted'); assert.equal(count(f, 'scene-count-failed'), '2 Not sent'); assert.equal(count(f, 'scene-count-unconfirmed'), '1 Unconfirmed'); assert.equal(f.nodes().filter(node => node.type === 'li').length, 4);
-  assert.match(f.text(), /Some commands accepted/); assert.match(f.text(), /Device is offline/); assert.match(f.text(), /history could not be saved/); assert.match(f.text(), /may still reach the device/); assert.match(f.text(), /OFF/);
+  assert.equal(count(f, 'scene-count-accepted'), '1 Request sent'); assert.equal(count(f, 'scene-count-failed'), '2 Not sent'); assert.equal(count(f, 'scene-count-unconfirmed'), '1 Unconfirmed'); assert.equal(f.nodes().filter(node => node.type === 'li').length, 4);
+  assert.match(f.text(), /Some requests sent/); assert.match(f.text(), /Device is offline/); assert.match(f.text(), /history could not be saved/); assert.match(f.text(), /may still reach the device/); assert.match(f.text(), /OFF/);
 });
 
 test('all-failed and all-unconfirmed reports preserve distinct truthful outcomes', () => {
   const failed = resultFixture([action(0, 'not_sent', { code: 'DEVICE_OFFLINE' }), action(1, 'not_sent', { code: 'INVALID_ACTION' })]);
-  assert.match(failed.text(), /No commands accepted/); assert.equal(count(failed, 'scene-count-failed'), '2 Not sent');
-  const uncertain = resultFixture([action(0, 'unconfirmed')]); assert.match(uncertain.text(), /Delivery unconfirmed/); assert.equal(count(uncertain, 'scene-count-unconfirmed'), '1 Unconfirmed'); assert.match(uncertain.text(), /Check its activity before deciding/);
+  assert.match(failed.text(), /No requests sent/); assert.equal(count(failed, 'scene-count-failed'), '2 Not sent');
+  const uncertain = resultFixture([action(0, 'unconfirmed')]); assert.match(uncertain.text(), /Unconfirmed/); assert.equal(count(uncertain, 'scene-count-unconfirmed'), '1 Unconfirmed'); assert.match(uncertain.text(), /Check its activity before deciding/);
 });
 
 test('history persistence failure warns globally even without a per-action history code', () => {
   const result = { ...report([action(0)]), historySaved: false };
-  const f = resultFixture(result.results, { result }); assert.match(f.text(), /history could not be saved completely/); assert.match(f.text(), /could repeat commands/); assert.equal(count(f, 'scene-count-accepted'), '1 Accepted');
+  const f = resultFixture(result.results, { result }); assert.match(f.text(), /history could not be saved completely/); assert.match(f.text(), /could repeat commands/); assert.equal(count(f, 'scene-count-accepted'), '1 Request sent');
 });
 
 test('untrusted raw reasons stay hidden and contradictory acknowledgements remain unconfirmed', () => {
   const f = resultFixture([action(0, 'not_sent', { code: 'UNKNOWN', reason: 'token=do-not-render' }), action(1, 'broker_accepted', { sent: false })]);
-  assert.doesNotMatch(f.text(), /do-not-render/); assert.match(f.text(), /This command was not sent/); assert.equal(count(f, 'scene-count-accepted'), '0 Accepted'); assert.equal(count(f, 'scene-count-unconfirmed'), '1 Unconfirmed');
+  assert.doesNotMatch(f.text(), /do-not-render/); assert.match(f.text(), /This command was not sent/); assert.equal(count(f, 'scene-count-accepted'), '0 Request sent'); assert.equal(count(f, 'scene-count-unconfirmed'), '1 Unconfirmed');
 });
 
 test('unknown prototype-like codes and an unsupported physical-confirmation claim cannot become accepted action rows',()=>{
   const f=resultFixture([action(0,'not_sent',{code:'__proto__',reason:'private-untrusted-detail'}),action(1,'broker_accepted',{hardwareConfirmed:true})]);
-  assert.equal(count(f,'scene-count-accepted'),'0 Accepted');assert.equal(count(f,'scene-count-unconfirmed'),'1 Unconfirmed');
+  assert.equal(count(f,'scene-count-accepted'),'0 Request sent');assert.equal(count(f,'scene-count-unconfirmed'),'1 Unconfirmed');
   assert.match(f.text(),/This command was not sent/);assert.doesNotMatch(f.text(),/private-untrusted-detail/);
 });
 
@@ -142,9 +144,9 @@ test('QuickControls uses and awaits the shared scene callback, coalesces taps an
   const pending = deferred(); const calls = [];
   const f = fixture('QuickControls', quickProps({ onRunScene: scene => { calls.push(scene.id); return pending.promise; } }));
   const button = quickScene(f); button.props.onClick(); button.props.onClick(); quickScene(f, 'second routine').props.onClick();
-  assert.deepEqual(calls, ['first']); f.render(); assert.equal(quickScene(f).props.disabled, true); assert.match(f.text(), /Sending first routine commands/);
+  assert.deepEqual(calls, ['first']); f.render(); assert.equal(quickScene(f).props.disabled, true); assert.match(f.text(), /Sending… first routine requests/);
   pending.resolve(report([action(0), action(1, 'not_sent', { code: 'DEVICE_OFFLINE' }), action(2, 'unconfirmed')])); await settle(); f.render();
-  assert.match(f.text(), /1 accepted, 1 not sent, 1 unconfirmed/); assert.match(f.text(), /Physical device state is not confirmed/); assert.doesNotMatch(f.text(), /successfully|could not run completely/); assert.equal(quickScene(f).props.disabled, false);
+  assert.match(f.text(), /1 request sent, 1 not sent, 1 unconfirmed/); assert.match(f.text(), /A device report is still needed/); assert.doesNotMatch(f.text(), /successfully|could not run completely/); assert.equal(quickScene(f).props.disabled, false);
 });
 
 test('QuickControls never exposes schedules as manual scenes and hides scene controls for shared read-only access', () => {
@@ -178,7 +180,7 @@ test('All Off rechecks current access, registration and online status before eac
   const f = fixture('QuickControls', quickProps(), dependencies);
   f.nodes().find(node => node.props['aria-label'] === 'Turn all devices off in All rooms').props.onClick();
   assert.equal(commands, 4); dependencies.offTargets = []; f.render(); pending.resolve({ success: true }); await settle(); f.render();
-  assert.equal(commands, 4); assert.match(f.text(), /access or registration changed/); assert.match(f.text(), /Physical device state is not confirmed/);
+  assert.equal(commands, 4); assert.match(f.text(), /access or registration changed/); assert.match(f.text(), /A device report is still needed/);
 });
 
 test('starting a new uncertain scene request requires explicit checked consent; history and cancellation send nothing', () => {

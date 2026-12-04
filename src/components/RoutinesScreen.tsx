@@ -4,6 +4,7 @@ import { formatScheduleTimeToIst, type SmartRoutine } from '../services/routine'
 import { authStorage } from '../services/auth';
 import type { Room } from '../services/home';
 import { Modal } from './Modal';
+import { nextScheduleActionLabel } from '../utils/schedulePreview';
 import './RoutinesScreen.css';
 
 export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canManage, onCreate, onEdit, onToggle, onRun, onHistory, runningId }: {
@@ -77,6 +78,7 @@ export function RoutinesScreen({ routines, rooms, roomFilter, onRoomFilter, canM
           <span className={'routine-reference-icon ' + theme}><Icon aria-hidden="true" /></span>
           <div className="routine-reference-copy"><h2>{routine.name}</h2><p>{description}</p>
             <div className="routine-reference-tags">{routine.type === 'schedule' ? <><span><CalendarDays size={12} />{repeat}</span>{routine.scheduleTime && <span><Clock3 size={12} />ON {formatScheduleTimeToIst(routine.scheduleTime)}</span>}{routine.scheduleOffTime && <span><Clock3 size={12} />OFF {formatScheduleTimeToIst(routine.scheduleOffTime)}</span>}</> : <span><Layers size={12} />On tap</span>}</div>
+            {routine.type === 'schedule' && <p className="mt-2 text-xs leading-relaxed text-slate-600">{nextScheduleActionLabel(routine)}</p>}
             {routine.type === 'scene' && canManage && <button type="button" className="routine-run-scene" aria-label={`Run ${routine.name} scene`} disabled={anyRunning} onClick={() => void runScene(routine)}>{(runningId || localRunning) === routine.id ? <><LoaderCircle aria-hidden="true" className="routine-run-spinner" />Sending commands…</> : <><Play aria-hidden="true" />Run scene</>}</button>}
           </div>
           <div className="routine-reference-actions"><button type="button" role="switch" aria-checked={routine.isActive !== false} aria-label={(routine.isActive === false ? 'Enable ' : 'Pause ') + routine.name} disabled={!canManage || busy.has(routine.id) || anyRunning}

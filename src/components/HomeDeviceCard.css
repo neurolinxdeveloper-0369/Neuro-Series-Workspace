@@ -1,0 +1,9 @@
+.home-device-card{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"badges badges" "art art" "copy open";align-items:end;gap:8px;min-width:0;width:100%;min-height:168px;padding:12px;cursor:pointer}
+.home-device-badges{grid-area:badges;display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:5px;min-width:0;width:100%}
+.home-device-room{display:inline-flex;align-items:flex-start;gap:4px;min-width:0;max-width:100%;border-radius:12px;background:#ffffffe6;padding:4px 7px;font-size:10px;font-weight:600;color:#425369;line-height:1.35}
+.home-device-room>span:last-child{min-width:0;overflow-wrap:anywhere}
+.home-device-art{grid-area:art;display:flex;align-items:center;justify-content:center;min-width:0;height:64px}.home-device-art img{max-width:100%;width:112px;height:64px}
+.home-device-copy{grid-area:copy;min-width:0;align-self:end}.home-device-copy h3{line-height:1.35;overflow-wrap:anywhere}.home-device-copy p{overflow-wrap:anywhere;line-height:1.4}
+.home-device-open{grid-area:open;display:flex;align-items:center;flex-direction:column;gap:5px;max-width:56px;overflow-wrap:anywhere;align-self:end}
+.home-device-card.is-list{grid-template-columns:minmax(0,1fr) 72px 38px;grid-template-areas:"badges badges badges" "copy art open";min-height:118px;column-gap:10px}.home-device-card.is-list .home-device-art img{width:72px;height:64px}
+@media(max-width:359px){.home-device-card{padding:10px;gap:6px}.home-device-card.is-list{grid-template-columns:minmax(0,1fr) 58px 32px;column-gap:7px}.home-device-room{font-size:9px}.home-device-open{max-width:38px}}

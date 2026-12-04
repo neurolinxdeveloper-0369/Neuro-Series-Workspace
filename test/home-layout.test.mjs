@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { test } from 'node:test';
+import { transformWithOxc } from 'vite';
+import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
+import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
+
+const sources=new Map(await Promise.all(['HomeDeviceCard','SmartHomeOverview','MenuTabContent'].map(async name=>[name,(await transformWithOxc(await readFile(new URL('../src/components/'+name+'.tsx',import.meta.url),'utf8'),name+'.tsx',{jsx:{runtime:'classic',pragma:'fixtureJsx'}})).code.replace(/^import [^\n]*\n/gm,'').replace(/^export /gm,'')])));
+const text=node=>Array.isArray(node)?node.map(text).join(' '):node&&typeof node==='object'?text(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
+function component(name,props){
+  let cursor=0,tree;const hooks=[];
+  const icons=Object.fromEntries(['ArrowRight','Cpu','House','Sparkles','Zap','Bell','ChevronRight','Grid2X2','Headset','Layers','Power','Settings','UserRound'].map(value=>[value,value]));
+  const context=vm.createContext({...icons,isDeviceOnline,connectionStatusLabel,getAssetUrl:value=>value,getRoomEmoji:()=>'🏠',Modal:'Modal',useState:initial=>{const index=cursor++;if(!(index in hooks))hooks[index]=typeof initial==='function'?initial():initial;return[hooks[index],value=>{hooks[index]=value;}];},fixtureJsx:(type,props,...children)=>({type,props:{...props,children}})});
+  vm.runInContext(sources.get(name)+'\nglobalThis.Component='+name+';',context);
+  const render=()=>{cursor=0;tree=context.Component(props);};
+  const nodes=()=>{const result=[];const walk=node=>{if(Array.isArray(node))return node.forEach(walk);if(!node||typeof node!=='object')return;result.push(node);walk(node.props?.children);};walk(tree);return result;};
+  render();return{render,nodes,text:()=>text(tree).replace(/\s+/g,' ').trim(),button:label=>nodes().find(node=>node.type==='button'&&text(node).replace(/\s+/g,' ').trim()===label)};
+}
+const device={id:'record-a',home_id:'home-a',device_id:'hardware-a-very-long-registered-identifier',custom_name:'Bedroom ceiling lights and bedside switches',model_code:'TP8',is_online:true,last_seen_at:new Date().toISOString()};
+
+test('populated Home summary keeps actual device navigation and omits onboarding and assistant cards',()=>{
+  let opens=0,explore=0;const f=component('SmartHomeOverview',{devices:[device],rooms:[{id:'room-a'}],homeName:'Long family home name that remains available',onOpenDevices:()=>opens++,onExplore:()=>explore++,onAssistant(){}});
+  assert.match(f.text(),/Long family home name/);assert.match(f.text(),/1 device/);assert.doesNotMatch(f.text(),/Explore devices|AI assistant|Touch panels/);
+  f.button('All devices').props.onClick();assert.equal(opens,1);assert.equal(explore,0);
+  const empty=component('SmartHomeOverview',{devices:[],rooms:[],homeName:'Empty home',onOpenDevices(){},onExplore:()=>explore++});
+  assert.match(empty.text(),/Explore devices/);assert.equal(empty.button('Open assistant').props.disabled,true);empty.button('See all').props.onClick();assert.equal(explore,1);
+});
+
+test('device cards retain complete names/identifiers and open offline read-only details without claiming a command',()=>{
+  let opens=0;const props={device:{...device,can_control:false,last_seen_at:new Date(Date.now()-60000).toISOString()},roomName:'A long upstairs bedroom room name',list:true,onOpen:()=>opens++};
+  const f=component('HomeDeviceCard',props);assert.match(f.text(),/Offline/);assert.ok(f.text().includes(props.roomName));assert.ok(f.text().includes(device.custom_name));assert.ok(f.text().includes(device.device_id));
+  f.nodes().find(node=>node.type==='button').props.onClick();assert.equal(opens,1);f.nodes().find(node=>node.type==='img').props.onError();f.render();assert.equal(f.nodes().some(node=>node.type==='img'),false);assert.ok(f.text().includes(device.custom_name));
+});
+
+test('Menu routes owners to real management and join flows and asks guests to sign in first',()=>{
+  const actions=[];const props={isSignedIn:true,user:{full_name:'A long full profile name',email:'a-long-profile-address@example.test'},onBrowse(){},onJoin:()=>actions.push('join'),onSettings:()=>actions.push('settings'),onHelp(){},onHomeManagement:()=>actions.push('management')};
+  const f=component('MenuTabContent',props);
+  f.nodes().find(node=>node.type==='button'&&text(node).includes('Home Management')).props.onClick();f.nodes().find(node=>node.type==='button'&&text(node).includes('Join a home')).props.onClick();assert.deepEqual(actions,['management','join']);assert.equal(f.nodes().some(node=>node.type==='Modal'),false);
+  const guest=component('MenuTabContent',{...props,isSignedIn:false});guest.nodes().find(node=>node.type==='button'&&text(node).includes('Home Management')).props.onClick();guest.nodes().find(node=>node.type==='button'&&text(node).includes('Join a home')).props.onClick();assert.deepEqual(actions,['management','join','settings','settings']);assert.doesNotMatch(guest.text(),/Logout/);
+});

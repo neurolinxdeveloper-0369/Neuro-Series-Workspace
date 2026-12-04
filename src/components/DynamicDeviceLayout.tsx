@@ -2,6 +2,7 @@ import { ApplianceIcon } from './ApplianceIcon';
 import { SwitchCommandState } from '../../server/src/utils/switch-command-state';
 import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, registeredEndpointProfile } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { commandStatusLabel, commandStatusDescription, connectionStatusLabel, type CommandStatus } from '../utils/commandStatus';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
 import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
 import { useState, useRef, useEffect } from 'react';
@@ -884,15 +885,15 @@ export const TouchPanelLayout = ({
         ))}
       </div>
 
-      {Object.entries(switchErrors).map(([channel, message]) => <p key={channel} role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">Switch {channel}: {message}</p>)}
+      {Object.entries(switchErrors).map(([channel, message]) => <p key={channel} role="alert" className="mt-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">Switch {channel}: {commandStatusLabel('unconfirmed')}. {message}</p>)}
       {/* Footer Status Hint */}
       <div className="mt-6 mb-4 rounded-2xl border border-sky-100/70 bg-white/45 px-3 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 font-sans">
         <span className="flex items-center gap-1.5 text-slate-600">
           <Info className="w-3.5 h-3.5 text-[#0284c7]" />
-          <span>Tap circle to request a change &bull; Long-press to customize</span>
+          <span>{connectionStatusLabel(isOnline)} &bull; Tap to request a change &bull; Long-press to customize</span>
         </span>
         <span className="whitespace-nowrap font-mono font-bold text-[#0284c7]">
-          {switches.filter(s => s.state).length} / {switchCount} ON
+          {switches.filter(s => s.state).length} / {switchCount} shown ON
         </span>
       </div>
       <p className="mt-2 text-center text-[10px] leading-relaxed text-slate-500">Shown states may include pending requests. Each change waits up to 3 seconds for a fresh device report.</p>
@@ -1003,11 +1004,11 @@ export const EnergyMeterLayout = ({
     const stamp = Date.parse(device?.switch_reported_at?.['1'] || '');
     const reported = typeof device?.relay === 'boolean' ? device.relay : device?.switches?.['1'] ?? initialSwitches?.['1'];
     if (reported === request.target && Number.isFinite(stamp) && stamp > request.baseline && stamp >= request.at && stamp <= Date.now() + 5000 && Date.now() - stamp <= 12000) {
-      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage('A matching relay state was reported by the device.'); return;
+      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage(commandStatusLabel('reported') + '. ' + commandStatusDescription('reported')); return;
     }
     const timer = setTimeout(() => {
       if (!isCurrent() || relayRequest.current !== request) return;
-      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage('Relay command not confirmed within 3 seconds. Check the meter before trying again.');
+      relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false); setToastMessage(commandStatusLabel('unconfirmed') + '. ' + commandStatusDescription('unconfirmed', 'report'));
     }, Math.max(0, request.at + 3000 - Date.now()));
     return () => clearTimeout(timer);
   }, [requestedRelay, device, initialSwitches, isOnline, canControl, relayAllowed]);
@@ -1017,17 +1018,17 @@ export const EnergyMeterLayout = ({
     if (!isCurrent() || !getDeviceModel(modelCode)?.hasSwitch || !hasRelayReading || !access.current.isOnline || !access.current.canControl || !access.current.relayAllowed || !deviceId || relayRequest.current || navigator.onLine === false) return;
     const next = !relayOn;
     const request = { target: next, at: Date.now(), baseline: Date.parse(device?.switch_reported_at?.['1'] || '') || -Infinity };
-    relayRequest.current = request; setRequestedRelay(next); setToastMessage(null);
+    relayRequest.current = request; setRequestedRelay(next); setToastMessage(commandStatusLabel('sending') + ' ' + commandStatusDescription('sending'));
     setIsControllingRelay(true);
     try {
       const result = await deviceApi.controlSwitch(deviceId, 1, next ? 'on' : 'off');
       if (!isCurrent() || relayRequest.current !== request) return;
       if (!result.success) throw new Error('Not accepted');
-      setToastMessage('Broker accepted the relay command. Waiting for a fresh device report.');
+      setToastMessage(commandStatusLabel('sent') + '. ' + commandStatusDescription('sent'));
     } catch {
       if (!isCurrent() || relayRequest.current !== request) return;
       relayRequest.current = null; setRequestedRelay(null); setIsControllingRelay(false);
-      setToastMessage('Relay delivery could not be confirmed. Check the meter before trying again.');
+      setToastMessage(commandStatusLabel('unconfirmed') + '. ' + commandStatusDescription('unconfirmed'));
     }
   };
 
@@ -1041,9 +1042,9 @@ export const EnergyMeterLayout = ({
       if (!isCurrent()) return;
       if (!result.success) throw new Error('Not accepted');
       setShowResetModal(false);
-      setToastMessage('Energy reset requested. Waiting for the next meter reading.');
+      setToastMessage(commandStatusLabel('sent') + '. Waiting for the next meter reading; this receipt does not confirm a reset.');
     } catch {
-      if (isCurrent()) setToastMessage('Reset delivery could not be confirmed. Check the meter reading before trying again.');
+      if (isCurrent()) setToastMessage(commandStatusLabel('unconfirmed') + '. Check the meter reading before trying again.');
     } finally {
       resetBusy.current = false; if (isCurrent()) setIsResetting(false);
     }
@@ -1098,7 +1099,7 @@ export const EnergyMeterLayout = ({
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-[11px] font-mono">
             <span className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
-            <span className={isOnline ? 'text-emerald-700' : 'text-rose-700'}>{isOnline ? 'LIVE' : 'OFFLINE'}</span>
+            <span className={isOnline ? 'text-emerald-700' : 'text-rose-700'}>{connectionStatusLabel(isOnline)}</span>
           </div>
           <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-600">
             <Wifi className="w-3 h-3 text-sky-700" />
@@ -1177,7 +1178,7 @@ export const EnergyMeterLayout = ({
                       ? 'bg-emerald-500/20 text-emerald-700 border border-emerald-500/40'
                       : 'bg-rose-500/20 text-rose-700 border border-rose-500/40'
                   }`}>
-                    {!hasRelayReading ? 'Unknown' : relayOn ? 'REPORTED ON' : 'REPORTED OFF'}
+                    {!hasRelayReading ? 'Unknown' : commandStatusLabel('reported') + (relayOn ? ' ON' : ' OFF')}
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-600 mt-0.5">
@@ -1463,6 +1464,7 @@ export const GateControllerLayout = ({
   const [isTriggering, setIsTriggering] = useState(false);
   const [pulseError, setPulseError] = useState('');
   const [pulseUnconfirmed, setPulseUnconfirmed] = useState(false);
+  const [pulseDelivery, setPulseDelivery] = useState<CommandStatus | null>(null);
   const [triggerCount, setTriggerCount] = useState<number>(() => {
     try { const stored = localStorage.getItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`)); return stored ? parseInt(stored, 10) || 0 : 0; } catch { return 0; }
   });
@@ -1477,7 +1479,7 @@ export const GateControllerLayout = ({
     if (!pending || stamp <= pending.baseline || stamp < pending.at) return;
     if (value) pending.sawOn = true;
     if (!value && pending.sawOn) {
-      request.current = null; setIsTriggering(false); setPulseUnconfirmed(false); setPulseError('');
+      request.current = null; setIsTriggering(false); setPulseUnconfirmed(false); setPulseError(''); setPulseDelivery('reported');
       if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
     }
   };
@@ -1488,6 +1490,7 @@ export const GateControllerLayout = ({
   }, []);
   useEffect(() => {
     if (isOnline && canControl) return;
+    if (request.current) setPulseDelivery('unconfirmed');
     request.current = null; setIsTriggering(false);
     if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
   }, [isOnline, canControl]);
@@ -1504,20 +1507,21 @@ export const GateControllerLayout = ({
     const latest = live.current;
     if (!isCurrent() || !latest.canControl || !getDeviceModel(latest.modelCode)?.gatePulse || !deviceId || request.current || navigator.onLine === false || !isDeviceOnline({ is_online: latest.isOnline, last_seen_at: latest.lastSeenAt })) return;
     const pending = { at: Date.now(), baseline: lastReport.current, sawOn: false };
-    request.current = pending; setIsTriggering(true); setPulseUnconfirmed(true); setPulseError('');
+    request.current = pending; setIsTriggering(true); setPulseUnconfirmed(true); setPulseError(''); setPulseDelivery('sending');
     pulseTimeoutRef.current = setTimeout(() => {
       if (!isCurrent() || request.current !== pending) return;
-      request.current = null; setIsTriggering(false); setPulseError('The gate pulse was not confirmed by fresh device reports. Check the gate before trying again.');
+      request.current = null; setIsTriggering(false); setPulseDelivery('unconfirmed'); setPulseError(commandStatusDescription('unconfirmed', 'report'));
     }, 3000);
     try {
       const result = await deviceApi.pulseGate(deviceId);
       if (!isCurrent() || request.current !== pending) return;
       if (!result.success || result.delivery !== 'broker_accepted' || result.hardwareConfirmed !== false) throw new Error('Not accepted');
+      setPulseDelivery('sent');
       setTriggerCount(previous => { const next = previous + 1; try { localStorage.setItem(deviceCacheKey(cacheAccount, `gate:${deviceId || modelCode}`), String(next)); } catch {} return next; });
       setLastActionTime(formatIstTime(new Date(), true));
     } catch {
       if (!isCurrent() || request.current !== pending) return;
-      request.current = null; setIsTriggering(false); setPulseError('Gate delivery could not be confirmed. Check the gate before trying again.');
+      request.current = null; setIsTriggering(false); setPulseDelivery('unconfirmed'); setPulseError(commandStatusDescription('unconfirmed'));
       if (pulseTimeoutRef.current) clearTimeout(pulseTimeoutRef.current);
     }
   };
@@ -1573,7 +1577,7 @@ export const GateControllerLayout = ({
               : 'bg-slate-50 text-slate-600 border-slate-200'
           }`}>
             <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-400 animate-ping' : 'bg-slate-400'}`} />
-            {pulseError ? 'UNCONFIRMED' : isTriggering ? 'PULSE REQUESTED' : pulseUnconfirmed ? 'AWAITING DEVICE' : (isOn === undefined ? 'STATE UNKNOWN' : isOn ? 'REPORTED ON' : 'REPORTED OFF')}
+            {pulseDelivery ? commandStatusLabel(pulseDelivery) : isOn === undefined ? 'State unknown' : commandStatusLabel('reported') + (isOn ? ' ON' : ' OFF')}
           </span>
         </div>
 
@@ -1704,7 +1708,7 @@ export const GateControllerLayout = ({
         </div>
 
         <div className="bg-white/90 backdrop-blur-sm rounded-2xl p-2.5 px-3 border border-sky-100 shadow-xs flex flex-col justify-between">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Accepted Requests</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 font-mono">Requests sent</span>
           <span className="text-xs sm:text-sm font-extrabold text-[#0284c7] mt-0.5 font-mono">{triggerCount} Requests</span>
         </div>
       </div>

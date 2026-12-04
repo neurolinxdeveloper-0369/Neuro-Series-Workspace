@@ -198,6 +198,18 @@ homeRouter.post('/:id/rooms', async (req: AuthenticatedRequest, res: Response) =
   }
 });
 
+// PATCH /api/homes/:id/rooms/:roomId - Owner-only room rename
+homeRouter.patch('/:id/rooms/:roomId', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name')) {
+      return res.status(400).json({ success: false, error: 'Choose a room name to change.' });
+    }
+    const room = await homeService.renameRoom(String(req.params.id), String(req.params.roomId), req.user!.id, body.name);
+    return res.json({ success: true, room });
+  } catch (error) { return managementError(res, error); }
+});
+
 // DELETE /api/homes/:id/rooms/:roomId - Delete a room
 homeRouter.delete('/:id/rooms/:roomId', async (req: AuthenticatedRequest, res: Response) => {
   try {

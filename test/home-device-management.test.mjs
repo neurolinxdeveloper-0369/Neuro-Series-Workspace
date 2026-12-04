@@ -5,7 +5,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import { storage } from './helpers/session-fixture.mjs';
-import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
+import { isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry } from '../src/utils/deviceFreshness.ts';
+import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
 
 const homeSource = await readFile(new URL('../src/services/home.ts', import.meta.url), 'utf8');
 const deviceSource = await readFile(new URL('../src/services/device.ts', import.meta.url), 'utf8');
@@ -13,7 +14,7 @@ const deviceSource = await readFile(new URL('../src/services/device.ts', import.
 function serviceFixture() {
   const calls = []; let result;
   const localStorage = storage({ neuro_active_home_id: 'home-a' });
-  const api = Object.fromEntries(['get', 'put', 'patch', 'del'].map(method => [method, async (...args) => { calls.push({ method, args }); return result; }]));
+  const api = Object.fromEntries(['get', 'post', 'put', 'patch', 'del'].map(method => [method, async (...args) => { calls.push({ method, args }); return result; }]));
   const context = vm.createContext({ api, localStorage, window: {}, Capacitor: { isNativePlatform: () => false } });
   for (const source of [homeSource, deviceSource]) vm.runInContext(stripTypeScriptTypes(source).replace(/^import [^\n]*\r?\n/gm, '').replace(/^export /gm, ''), context);
   vm.runInContext('globalThis.result = {homeApi,deviceApi};', context);
@@ -78,6 +79,8 @@ class MockApiError extends Error { constructor(message, status) { super(message)
 
 function componentFixture(name, props, overrides = {}) {
   let validSession = true; let tree; let cursor = 0; const hooks = []; let effects = [];
+  const frames = new Set(), ready = new Set(), timers = new Map(); let nextTimer = 0;
+  const realtimeSocket = { subscribe: handler => { frames.add(handler); return () => frames.delete(handler); }, onReady: handler => { ready.add(handler); return () => ready.delete(handler); } };
   const react = {
     useState(initial) { const index = cursor++; if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial; return [hooks[index], value => { hooks[index] = typeof value === 'function' ? value(hooks[index]) : value; }]; },
     useRef(value) { const index = cursor++; return hooks[index] ||= { current: value }; },
@@ -87,14 +90,16 @@ function componentFixture(name, props, overrides = {}) {
   const jsx = (type, props, ...children) => ({ type, props: { ...props, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } });
   const authStorage = { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => validSession };
   const api = { getRooms: async () => [], getDevicesByHome: async () => [], ...overrides };
-  const icons = Object.fromEntries(['ArrowLeft','ArrowUpRight','Check','Cpu','DoorOpen','House','Pencil','Plus','RefreshCw','Search','Trash2'].map(key => [key, key]));
-  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, ApiError: MockApiError, Modal: 'Modal', isDeviceOnline, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, HTMLElement: class {}, AbortController, console });
+  const icons = Object.fromEntries(['ArrowLeft','ArrowUpRight','Check','Cpu','DoorOpen','House','Pencil','Plus','RefreshCw','Search','ShieldCheck','Trash2'].map(key => [key, key]));
+  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, realtimeSocket, ApiError: MockApiError, Modal: 'Modal', InviteMemberModal: 'InviteMemberModal', isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry, connectionStatusLabel, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, window: { setInterval: handler => { const id = ++nextTimer; timers.set(id, handler); return id; }, clearInterval: id => timers.delete(id) }, HTMLElement: class {}, AbortController, Date, console });
   vm.runInContext(componentSource.find(([key]) => key === name)[1] + (name === 'DeviceManagement' ? '\nglobalThis.TestComponent = DeviceManagementForm;' : '\nglobalThis.TestComponent = HomeManagementScreen;'), context);
   const render = () => { cursor = 0; effects = []; tree = context.TestComponent(props); const pending = effects; effects = []; for (const effect of pending) effect(); return tree; };
   const nodes = () => { const all = []; function visit(node) { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) all.push(node); visit(node.props?.children); } visit(tree); return all; };
   const text = () => { function content(node) { if (Array.isArray(node)) return node.map(content).join(' '); if (node && typeof node === 'object') return content(node.props?.children); return typeof node === 'string' || typeof node === 'number' ? String(node) : ''; } return content(tree); };
   render();
-  return { render, nodes, text, invalidate: () => { validSession = false; }, unmount: () => { for (const hook of hooks) hook?.cleanup?.(); } };
+  return { render, nodes, text, invalidate: () => { validSession = false; }, unmount: () => { for (const hook of hooks) hook?.cleanup?.(); }, frames, ready,
+    emit: (id, state) => { for (const handler of [...frames]) handler(id, state); }, reconnect: () => { for (const handler of [...ready]) handler(); },
+    tick: () => { for (const handler of [...timers.values()]) handler(); }, timerCount: () => timers.size };
 }
 
 test('device editor rejects an unavailable room, synchronous double-submit and a late session result', async () => {
@@ -163,4 +168,106 @@ test('a home rename result after session invalidation cannot reach the parent', 
   const save = f.nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
   f.invalidate(); pending.resolve({ ...home(), name: 'Later name' }); await save; await settle();
   assert.equal(updated, 0);
+});
+
+test('room helpers bind canonical replies to the selected home and room and reject uncertain deletion', async () => {
+  const f=serviceFixture();f.respond({success:true,room:room()});
+  await f.homeApi.createRoom('home-a',' Living room ');assert.equal(f.calls[0].method,'post');assert.equal(f.calls[0].args[0],'/homes/home-a/rooms');assert.equal(f.calls[0].args[1].name,'Living room');
+  await f.homeApi.updateRoomName('home-a','room-a',' New name ');assert.equal(f.calls[1].method,'patch');assert.equal(f.calls[1].args[0],'/homes/home-a/rooms/room-a');assert.equal(JSON.stringify(f.calls[1].args[1]),JSON.stringify({name:'New name'}));
+  for(const value of ['', ' ', 'x'.repeat(101),'bad\nroom']){await assert.rejects(f.homeApi.createRoom('home-a',value));await assert.rejects(f.homeApi.updateRoomName('home-a','room-a',value));}
+  assert.equal(f.calls.length,2);
+  for(const value of [{success:false,room:room()},{success:true,room:room('other','other-home')},{success:true,room:{...room(),id:''}}]){f.respond(value);await assert.rejects(f.homeApi.createRoom('home-a','Room'));await assert.rejects(f.homeApi.updateRoomName('home-a','room-a','Room'));}
+  for(const value of [{success:true},{success:true,deleted:{kind:'room',id:'other'}},{success:false,deleted:{kind:'room',id:'room-a'}}]){f.respond(value);await assert.rejects(f.homeApi.deleteRoom('home-a','room-a'));}
+  f.respond({success:true,deleted:{kind:'room',id:'room-a'}});assert.equal(await f.homeApi.deleteRoom('home-a','room-a'),true);
+});
+
+const nodeText=node=>Array.isArray(node)?node.map(nodeText).join(' '):node&&typeof node==='object'?nodeText(node.props?.children):typeof node==='string'?node:'';
+const button=(f,label)=>f.nodes().find(node=>node.type==='button'&&nodeText(node).replace(/\s+/g,' ').trim()===label);
+
+test('Home Management exposes real access and room actions only to the owner and rejects captured handlers after role loss',async()=>{
+  for(const role of ['view','control']){
+    const member=componentFixture('HomeManagementScreen',{homes:[{...home('home-a','other'),role}],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){}},{getRooms:async()=>[room()]});
+    await settle();member.render();assert.doesNotMatch(member.text(),/Manage access|Add room|Rename room|Delete room/);assert.equal(member.nodes().some(node=>node.type==='InviteMemberModal'),false);
+  }
+  const props={homes:[home()],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){}};
+  const f=componentFixture('HomeManagementScreen',props,{getRooms:async()=>[room()],getDevicesByHome:async()=>[device()]});await settle();f.render();
+  const open=button(f,'Manage access').props.onClick,add=button(f,'Add room').props.onClick;open();f.render();
+  const access=f.nodes().find(node=>node.type==='InviteMemberModal');assert.equal(access.props.home.id,'home-a');assert.equal(access.props.rooms[0].id,'room-a');assert.equal(access.props.devices[0].id,'dev-a');access.props.onClose();
+  props.homes=[home('home-a','other')];f.render();open();add();f.render();assert.equal(f.nodes().some(node=>node.type==='InviteMemberModal'||node.type==='form'),false);
+});
+
+test('room create/rename update local canonical rooms and reject duplicate or obsolete completions',async()=>{
+  const created=deferred(),calls=[],changed=[];
+  const f=componentFixture('HomeManagementScreen',{homes:[home()],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){},onRoomsChanged:id=>changed.push(id)}, {
+    getRooms:async()=>[room()],createRoom:async(...args)=>{calls.push(args);return created.promise;},updateRoomName:async(...args)=>{calls.push(args);return{...room(),name:'Renamed room'};},
+  });await settle();f.render();button(f,'Add room').props.onClick();f.render();
+  const field=f.nodes().find(node=>node.type==='input'&&node.props.required);field.props.onChange({target:{value:'Office'}});f.render();const form=f.nodes().find(node=>node.type==='form');form.props.onSubmit({preventDefault(){}});form.props.onSubmit({preventDefault(){}});assert.equal(calls.length,1);
+  created.resolve({...room('room-b'),name:'Office'});await settle();f.render();assert.match(f.text(),/Room created/);assert.deepEqual(changed,['home-a']);assert.match(f.text(),/Office/);
+  f.nodes().find(node=>node.props?.['aria-label']==='Rename room Living room').props.onClick();f.render();f.nodes().find(node=>node.type==='input'&&node.props.required).props.onChange({target:{value:'Renamed room'}});f.render();f.nodes().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});await settle();f.render();assert.equal(calls[1][1],'room-a');assert.match(f.text(),/Renamed room/);assert.deepEqual(changed,['home-a','home-a']);
+  for(const exit of ['session','unmount','home-return']){
+    const pending=deferred();let late=0;const props={homes:[home()],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){},onRoomsChanged:()=>late++};
+    const other=componentFixture('HomeManagementScreen',props,{createRoom:()=>pending.promise});await settle();other.render();button(other,'Add room').props.onClick();other.render();other.nodes().find(node=>node.type==='input'&&node.props.required).props.onChange({target:{value:'Late room'}});other.render();other.nodes().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+    if(exit==='session')other.invalidate();else if(exit==='unmount')other.unmount();else{props.homes=[home('home-b')];other.render();other.render();props.homes=[home()];other.render();other.render();}
+    pending.resolve({...room('late'),name:'Late room'});await settle();assert.equal(late,0,exit);
+  }
+});
+
+test('deleting one of identically named rooms requires typed confirmation, preserves the review on failure and unassigns only its devices',async()=>{
+  let rejection=true;const removed=[],changed=[];
+  const f=componentFixture('HomeManagementScreen',{homes:[home()],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){},onRoomsChanged:id=>changed.push(id)}, {
+    getRooms:async()=>[room(),room('room-b')],getDevicesByHome:async()=>[{...device(),room_id:'room-b'}],deleteRoom:async(...args)=>{removed.push(args);if(rejection)throw new Error('A firmware update is active.');return true;},
+  });await settle();f.render();f.nodes().filter(node=>node.props?.['aria-label']==='Delete room Living room')[1].props.onClick();f.render();assert.match(f.text(),/Devices stay registered.*become unassigned/);
+  f.nodes().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});assert.equal(removed.length,0);
+  f.nodes().filter(node=>node.type==='input').at(-1).props.onChange({target:{value:'Living room'}});f.render();f.nodes().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});await settle();f.render();assert.equal(removed[0][1],'room-b');assert.match(f.text(),/firmware update is active/);assert.ok(f.nodes().some(node=>node.type==='Modal'));assert.deepEqual(changed,[]);
+  rejection=false;f.nodes().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});await settle();f.render();assert.equal(f.nodes().filter(node=>node.props?.['aria-label']==='Delete room Living room').length,1);assert.match(f.text(),/Unassigned/);assert.match(f.text(),/hardware-dev-a/);assert.deepEqual(changed,['home-a']);
+});
+
+const status=f=>nodeText(f.nodes().find(node=>node.props?.className?.split(' ').includes('hm-status'))).trim();
+const selectedDevices=f=>f.nodes().find(node=>node.type==='InviteMemberModal').props.devices;
+const managementProps=()=>({homes:[home()],currentUserId:'owner',onClose(){},onHomeUpdated(){},onHomeDeleted(){}});
+
+test('Home Management keeps receiving fresh reports while access is open and never invents a heartbeat from metadata',async context=>{
+  context.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-04T10:00:00Z')});
+  const initial={...device(),last_seen_at:new Date().toISOString(),switches:{1:false},power:5};
+  const f=componentFixture('HomeManagementScreen',managementProps(),{getDevicesByHome:async()=>[initial]});await settle();f.render();assert.equal(status(f),'Online');
+  context.mock.timers.tick(13000);
+  f.emit(initial.device_id,{deviceId:initial.device_id,is_online:true,last_seen_at:new Date().toISOString(),switches:{1:true},switch_reported_at:{1:new Date().toISOString()},power:21});f.render();
+  button(f,'Manage access').props.onClick();f.render();assert.equal(status(f),'Online');assert.equal(selectedDevices(f)[0].power,21);assert.equal(selectedDevices(f)[0].switches[1],true);
+  const reported=selectedDevices(f)[0].last_seen_at;
+  f.emit(initial.device_id,{is_online:true,last_seen_at:new Date(Date.now()-4000).toISOString(),power:0,switches:{1:false},switch_reported_at:{1:new Date(Date.now()-4000).toISOString()}});f.render();assert.equal(selectedDevices(f)[0].power,21);assert.equal(selectedDevices(f)[0].switches[1],true);
+  context.mock.timers.tick(13000);f.tick();f.render();assert.equal(status(f),'Offline');
+  f.emit(initial.device_id,{custom_name:'Updated display name',is_online:true});f.render();assert.equal(status(f),'Offline');assert.equal(selectedDevices(f)[0].last_seen_at,reported);assert.equal(selectedDevices(f)[0].custom_name,'Updated display name');
+  f.unmount();assert.equal(f.frames.size,0);assert.equal(f.ready.size,0);assert.equal(f.timerCount(),0);
+});
+
+test('Home Management reconnect refresh merges slow snapshots with newer telemetry and keeps canonical metadata authoritative',async context=>{
+  context.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-04T10:00:00Z')});
+  const pending=deferred();let reads=0;const initial={...device(),last_seen_at:new Date(Date.now()-4000).toISOString(),switches:{1:false},switch_reported_at:{1:new Date(Date.now()-4000).toISOString()},power:5};
+  const f=componentFixture('HomeManagementScreen',managementProps(),{getRooms:async()=>[room(),room('room-b')],getDevicesByHome:async()=>++reads===1?[initial]:pending.promise});await settle();f.render();
+  f.reconnect();f.render();assert.equal(reads,2);
+  f.emit(initial.device_id,{is_online:true,last_seen_at:new Date().toISOString(),switches:{1:true},switch_reported_at:{1:new Date().toISOString()},power:22});f.render();
+  pending.resolve([{...initial,custom_name:'Canonical renamed device',room_id:'room-b',can_control:false}]);await settle();f.render();button(f,'Manage access').props.onClick();f.render();
+  const saved=selectedDevices(f)[0];assert.equal(saved.custom_name,'Canonical renamed device');assert.equal(saved.room_id,'room-b');assert.equal(saved.can_control,false);assert.equal(saved.switches[1],true);assert.equal(saved.power,22);assert.equal(saved.last_seen_at,new Date().toISOString());assert.equal(status(f),'Online');
+  f.unmount();
+});
+
+test('reconnect refresh waits for an open access editor and resumes after it closes without losing live status',async()=>{
+  let reads=0;const initial={...device(),last_seen_at:new Date().toISOString()};
+  const f=componentFixture('HomeManagementScreen',managementProps(),{getDevicesByHome:async()=>{reads++;return[initial];}});await settle();f.render();button(f,'Manage access').props.onClick();f.render();
+  f.reconnect();f.render();assert.equal(reads,1);assert.ok(f.nodes().some(node=>node.type==='InviteMemberModal'));
+  f.emit(initial.device_id,{is_online:true,last_seen_at:new Date().toISOString()});f.render();assert.equal(status(f),'Online');
+  f.nodes().find(node=>node.type==='InviteMemberModal').props.onClose();f.render();f.render();await settle();f.render();assert.equal(reads,2);assert.equal(f.nodes().some(node=>node.type==='InviteMemberModal'),false);f.unmount();
+});
+
+test('telemetry subscriptions are isolated across home return, logout and unmount, with no leaked timers or ready callbacks',async()=>{
+  const props={...managementProps(),homes:[home(),home('home-b')]};let reads=0;
+  const f=componentFixture('HomeManagementScreen',props,{getDevicesByHome:async id=>{reads++;return[{...device('dev-'+id,id),is_online:false,last_seen_at:new Date(Date.now()-60000).toISOString()}];}});await settle();f.render();
+  const oldFrame=[...f.frames][0],oldReady=[...f.ready][0];
+  f.nodes().find(node=>node.type==='select').props.onChange({target:{value:'home-b'}});f.render();await settle();f.render();assert.equal(f.frames.size,1);assert.equal(f.ready.size,1);assert.equal(f.timerCount(),1);
+  f.nodes().find(node=>node.type==='select').props.onChange({target:{value:'home-a'}});f.render();await settle();f.render();const count=reads;
+  oldFrame('hardware-dev-home-a',{is_online:true,last_seen_at:new Date().toISOString()});oldReady();f.render();assert.equal(status(f),'Offline');assert.equal(reads,count);
+  f.emit('hardware-dev-home-b',{is_online:true,last_seen_at:new Date().toISOString()});f.emit('hardware-dev-home-a',{home_id:'home-b',is_online:true,last_seen_at:new Date().toISOString()});f.render();assert.equal(status(f),'Offline');
+  f.emit('hardware-dev-home-a',{is_online:true,last_seen_at:new Date().toISOString()});f.render();assert.equal(status(f),'Online');
+  f.invalidate();f.emit('hardware-dev-home-a',{custom_name:'Private obsolete update',is_online:false,last_seen_at:new Date().toISOString()});f.reconnect();f.render();assert.doesNotMatch(f.text(),/Private obsolete update/);assert.equal(reads,count);
+  f.unmount();assert.equal(f.frames.size,0);assert.equal(f.ready.size,0);assert.equal(f.timerCount(),0);
 });

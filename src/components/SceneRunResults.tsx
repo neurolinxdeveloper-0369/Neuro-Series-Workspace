@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, XCircle } from 'lucide-react';
 import type { SceneActionResult, SceneRunResult } from '../services/routine';
 import { Modal } from './Modal';
+import { commandStatusLabel, deliveryStatus } from '../utils/commandStatus';
 import './SceneRunResults.css';
 
 const reasons: Record<string, string> = {
@@ -31,17 +32,17 @@ export function SceneRunResults({ sceneName, result, onClose, onHistory }: {
     counts[delivery === 'broker_accepted' ? 'accepted' : delivery === 'not_sent' ? 'notSent' : 'unconfirmed']++;
   }
   const heading = counts.accepted && counts.accepted === result.results.length
-    ? result.results.length === 1 ? 'Command accepted' : 'Commands accepted'
-    : counts.accepted ? 'Some commands accepted'
-      : counts.unconfirmed ? 'Delivery unconfirmed' : 'No commands accepted';
+    ? result.results.length === 1 ? 'Request sent' : 'Requests sent'
+    : counts.accepted ? 'Some requests sent'
+      : counts.unconfirmed ? 'Unconfirmed' : 'No requests sent';
 
   return <Modal title="Scene results" onClose={onClose}>
     <div className="scene-run-results">
       <header className="scene-results-heading"><p>{sceneName}</p><h3>{heading}</h3></header>
       <div className="scene-result-counts" role="status" aria-live="polite">
-        <div className="scene-count-accepted"><strong>{counts.accepted}</strong><span>Accepted</span></div>
-        <div className="scene-count-failed"><strong>{counts.notSent}</strong><span>Not sent</span></div>
-        <div className="scene-count-unconfirmed"><strong>{counts.unconfirmed}</strong><span>Unconfirmed</span></div>
+        <div className="scene-count-accepted"><strong>{counts.accepted}</strong><span>{commandStatusLabel('sent')}</span></div>
+        <div className="scene-count-failed"><strong>{counts.notSent}</strong><span>{commandStatusLabel('not_sent')}</span></div>
+        <div className="scene-count-unconfirmed"><strong>{counts.unconfirmed}</strong><span>{commandStatusLabel('unconfirmed')}</span></div>
       </div>
       <p className="scene-delivery-note">Broker acceptance confirms delivery to the broker. It does not confirm a physical switch change. Check device activity for reported state.</p>
       {result.replayed && <p className="scene-delivery-note" role="status">These are saved results from the earlier request. No new scene commands were sent.</p>}
@@ -58,7 +59,7 @@ export function SceneRunResults({ sceneName, result, onClose, onHistory }: {
             <div className="scene-action-topline"><h4>{action.device || 'Device'}</h4><span className={`scene-action-target ${action.target === 'on' ? 'is-on' : ''}`}>{action.target === 'on' ? 'ON' : 'OFF'}</span></div>
             <p className="scene-action-switch">{action.switchName || `Switch ${action.channel}`}<span> · Channel {action.channel}</span></p>
             <p className="scene-action-identity">{action.deviceId}</p>
-            <p className="scene-action-status"><Icon aria-hidden="true" />{accepted ? 'Broker accepted' : unknown ? 'Delivery unconfirmed' : 'Not sent'}</p>
+            <p className="scene-action-status"><Icon aria-hidden="true" />{commandStatusLabel(deliveryStatus(delivery))}</p>
             {reason && <p className="scene-action-reason">{reason}</p>}
           </li>;
         })}
