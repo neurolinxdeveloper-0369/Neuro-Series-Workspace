@@ -12,6 +12,10 @@ Neuro Series uses a shared React client for web, Capacitor Android and Capacitor
 
 ## Deployment and pairing
 
+Production `docker-compose.yml` uses published frontend/API images and requires `NEURO_IMAGE_TAG` to be a full release commit SHA. The CI webhook supplies that tag only after validation and both image pushes; it does not build from source on Portainer. Configure the stack from this repository's compose file. An unset tag stops deployment instead of selecting `latest`. Manual rollback should select a previously published SHA for both services.
+
+The pipeline verifies `/neuro-series/build-info.json`, `/neuro-series/api/health` and the WebSocket upgrade after redeployment. Both build revisions must match the submitted commit; generic healthy responses alone do not complete deployment. Local builds report `development` unless explicitly built with `BUILD_REVISION`.
+
 Set a randomly generated `JWT_SECRET` of at least 32 bytes. Deploy the frontend and backend together because telemetry connections now authenticate. Existing sessions require sign-in again.
 
 Set SMTP and OpenWA credentials for the sign-in methods you offer, and configure the matching Google client IDs if you offer Google sign-in. Supply broker service credentials in `MQTT_USERNAME` and `MQTT_PASSWORD`. Set separate device credentials in `MQTT_DEVICE_USERNAME` and `MQTT_DEVICE_PASSWORD` and configure their broker permissions for device traffic only. The application retrieves device credentials during pairing. Existing installations using credentials previously present in the repository or artifacts should rotate them, along with any deployment webhook that used the old fallback.

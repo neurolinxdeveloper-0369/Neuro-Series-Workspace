@@ -134,7 +134,7 @@ jobs:
         env:
           SECRET_WEBHOOK: ${{ secrets.PORTAINER_WEBHOOK_URL }}
         run: |
-          WEBHOOK_URL="${SECRET_WEBHOOK:-https://portainer.neurolinx.in/api/stacks/webhooks/995f07b2-8d4f-4801-94f2-cde4005505ff}"
+          WEBHOOK_URL=$(node --experimental-strip-types --input-type=module -e 'import { deploymentWebhookUrl } from "./scripts/verify-deployment.mjs"; process.stdout.write(deploymentWebhookUrl(process.env.SECRET_WEBHOOK || "https://portainer.neurolinx.in/api/stacks/webhooks/995f07b2-8d4f-4801-94f2-cde4005505ff", process.env.GITHUB_SHA));')
           echo "Triggering Portainer stack redeployment to VPS..."
           curl --fail --silent --show-error --max-time 30 -X POST "$WEBHOOK_URL"
 

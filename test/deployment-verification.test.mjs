@@ -2,10 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
 import { once } from 'node:events';
-import { verifyDeployment } from '../scripts/verify-deployment.mjs';
+import { verifyDeployment, deploymentWebhookUrl } from '../scripts/verify-deployment.mjs';
 import { API_SERVICE,WEB_SERVICE } from '../server/src/config/build-info.ts';
 
 const revision='a'.repeat(40),old='b'.repeat(40);
+test('release webhook replaces stale tag parameters and pins only the app images', () => {
+  const url = new URL(deploymentWebhookUrl('https://portainer.example/api/stacks/webhooks/example?tag=bad&tag=other&NEURO_IMAGE_TAG=old&NEURO_IMAGE_TAG=older&pullimage=false&pullimage=false&keep=1', revision));
+  assert.equal(url.searchParams.has('tag'), false);
+  assert.deepEqual(url.searchParams.getAll('NEURO_IMAGE_TAG'), [revision]);
+  assert.deepEqual(url.searchParams.getAll('pullimage'), ['true']);
+  assert.equal(url.searchParams.get('keep'), '1');
+  for (const value of ['http://portainer.example/hook','https://user:password@portainer.example/hook','https://portainer.example/hook#fragment']) assert.throws(() => deploymentWebhookUrl(value,revision));
+  assert.throws(() => deploymentWebhookUrl('https://portainer.example/hook','development'));
+});
 async function fixture(run) {
   let apiRevision=revision,webRevision=revision,ws=true,hang=false,hits=0,upgradeHits=0,apiStatus='healthy';
   const paths=[],sockets=new Set();

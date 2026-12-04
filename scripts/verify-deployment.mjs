@@ -4,6 +4,18 @@ import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { buildRevision, deploymentRevisionStatus } from '../server/src/config/build-info.ts';
 
+export function deploymentWebhookUrl(raw, revision) {
+  const release = buildRevision(revision);
+  if (release === 'development') throw new Error('A full release revision is required.');
+  const url = new URL(raw);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Use an HTTPS stack webhook without credentials or a fragment.');
+  // Portainer's generic tag parameter affects every image, including DB/EMQX.
+  url.searchParams.delete('tag');
+  url.searchParams.set('NEURO_IMAGE_TAG', release);
+  url.searchParams.set('pullimage', 'true');
+  return url.href;
+}
+
 async function readJson(url, timeoutMs) {
   try {
     const response = await fetch(url, { headers: { 'Cache-Control': 'no-cache', Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });

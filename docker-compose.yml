@@ -3,10 +3,8 @@ version: '3.8'
 services:
   smart-workspace:
     container_name: smart-workspace
-    image: ghcr.io/neurolinxdeveloper-0369/neuro-series-workspace:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/neurolinxdeveloper-0369/neuro-series-workspace:${NEURO_IMAGE_TAG:?Set the published release SHA}
+    pull_policy: always
     restart: unless-stopped
     ports:
       - "127.0.0.1:3055:80"
@@ -25,10 +23,8 @@ services:
 
   smart-workspace-api:
     container_name: smart-workspace-api
-    image: ghcr.io/neurolinxdeveloper-0369/neuro-series-workspace-api:latest
-    build:
-      context: ./server
-      dockerfile: Dockerfile
+    image: ghcr.io/neurolinxdeveloper-0369/neuro-series-workspace-api:${NEURO_IMAGE_TAG:?Set the published release SHA}
+    pull_policy: always
     restart: unless-stopped
     ports:
       - "127.0.0.1:3056:3056"
