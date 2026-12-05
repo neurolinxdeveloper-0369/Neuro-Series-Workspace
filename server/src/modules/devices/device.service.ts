@@ -12,7 +12,7 @@ import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisp
 import type { PoolClient } from 'pg';
 
 export class SwitchDisplayConfigError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public delivery: 'not_sent' | 'unconfirmed' = 'not_sent', public brokerAccepted = false) { super(message); }
 }
 export class SwitchCommandError extends Error {
   constructor(public code: string, public delivery: 'not_sent' | 'unconfirmed', message: string) { super(message); }
@@ -40,6 +40,19 @@ export function validateSwitchDisplayConfigPatch(value: unknown): SwitchDisplayC
     }
   }
   return patch;
+}
+
+export function validateGroupDisplayConfig(value: unknown): { deviceIds: string[]; patch: SwitchDisplayConfigPatch } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SwitchDisplayConfigError('Choose devices and at least one LED setting.', 400);
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some(key => !['deviceIds', 'colorOn', 'colorOff', 'brightness'].includes(key))) throw new SwitchDisplayConfigError('Only deviceIds, colorOn, colorOff and brightness can be provided.', 400);
+  if (!Array.isArray(body.deviceIds) || body.deviceIds.length < 1 || body.deviceIds.length > 20 || body.deviceIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) || new Set(body.deviceIds).size !== body.deviceIds.length) throw new SwitchDisplayConfigError('Choose between 1 and 20 unique device IDs.', 400);
+  const patch = validateSwitchDisplayConfigPatch({
+    ...('colorOn' in body ? { color_on: body.colorOn } : {}),
+    ...('colorOff' in body ? { color_off: body.colorOff } : {}),
+    ...('brightness' in body ? { brightness: body.brightness } : {}),
+  });
+  return { deviceIds: body.deviceIds as string[], patch };
 }
 
 function savedSwitchDisplayConfig(value: unknown): SwitchDisplayConfig {
@@ -485,7 +498,7 @@ class DeviceService {
     return { scope: 'device' as const, deviceId: device.device_id, deviceRecordId: device.id, config: savedSwitchDisplayConfig(device.display_config) };
   }
 
-  public async updateDeviceDisplayConfig(identifier: string, input: unknown, userId: string) {
+  public async updateDeviceDisplayConfig(identifier: string, input: unknown, userId: string, expectedHomeId?: string) {
     const patch = validateSwitchDisplayConfigPatch(input);
     const client = await db.connect();
     let brokerAccepted = false;
@@ -495,11 +508,12 @@ class DeviceService {
     try {
       await client.query('BEGIN');
       await client.query("SET LOCAL lock_timeout='3s'");
-      const params = [identifier, userId, true];
-      const locked = await client.query<DisplayDevice>(displayDeviceQuery + ' FOR UPDATE OF d', params);
+      const params = expectedHomeId ? [identifier, userId, true, expectedHomeId] : [identifier, userId, true];
+      const scopedQuery = displayDeviceQuery + (expectedHomeId ? ' AND d.home_id::text=$4' : '');
+      const locked = await client.query<DisplayDevice>(scopedQuery + ' FOR UPDATE OF d', params);
       requireDisplayDevice(locked.rows[0]);
       // Recheck scope and liveness after acquiring the lock, including after any wait.
-      const current = await client.query<DisplayDevice>(displayDeviceQuery, params);
+      const current = await client.query<DisplayDevice>(scopedQuery, params);
       const device = requireDisplayDevice(current.rows[0]);
       const seenAt = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
       const now = Date.now();
@@ -508,19 +522,54 @@ class DeviceService {
       deviceRecordId = device.id;
       config = { ...savedSwitchDisplayConfig(device.display_config), ...patch };
       try { await emqxService.sendDeviceDisplayConfig(deviceId, patch); }
-      catch { throw new SwitchDisplayConfigError('The broker did not confirm the LED command. It may still reach the device; saved settings were not changed.', 503); }
+      catch { throw new SwitchDisplayConfigError('The broker did not confirm the LED command. It may still reach the device; saved settings were not changed.', 503, 'unconfirmed'); }
       brokerAccepted = true;
       await client.query('UPDATE devices SET display_config=$1::jsonb,updated_at=clock_timestamp() WHERE id=$2', [JSON.stringify(config), device.id]);
       await client.query('UPDATE device_endpoints SET display_config=$1::jsonb WHERE device_id=$2', [JSON.stringify(config), deviceId]);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      if (brokerAccepted) throw new SwitchDisplayConfigError('The broker accepted the command, but settings could not be saved. Reload before retrying. Hardware confirmation is unavailable.', 503);
+      if (brokerAccepted) throw new SwitchDisplayConfigError('The broker accepted the command, but settings could not be saved. Reload before retrying. Hardware confirmation is unavailable.', 503, 'unconfirmed', true);
       if (error && typeof error === 'object' && 'code' in error && ['55P03','40P01'].includes(String(error.code))) throw new SwitchDisplayConfigError('This device is being updated. Please try again.', 409);
       throw error;
     } finally { client.release(); }
     socketManager.broadcastDeviceUpdate(deviceId, { deviceId, displayConfig: config, displayConfigScope: 'device', hardwareConfirmed: false });
     return { scope: 'device' as const, deviceId, deviceRecordId, config, delivery: 'broker_accepted' as const, hardwareConfirmed: false as const };
+  }
+
+  /** All targets must be controllable in this home before any hardware publication. */
+  public async updateHomeDisplayConfig(homeId: string, input: unknown, userId: string) {
+    const { deviceIds, patch } = validateGroupDisplayConfig(input);
+    const targets: { requestedId: string; device: DisplayDevice }[] = [];
+    for (const requestedId of deviceIds) {
+      const result = await db.query<DisplayDevice>(displayDeviceQuery + ' AND d.home_id::text=$4', [requestedId, userId, true, homeId]);
+      if (result.rows.length !== 1) throw new SwitchDisplayConfigError('One or more devices are unavailable or outside your control in this home.', 404);
+      targets.push({ requestedId, device: requireDisplayDevice(result.rows[0]) });
+    }
+    if (new Set(targets.map(target => target.device.id)).size !== targets.length) throw new SwitchDisplayConfigError('The same device cannot be selected more than once.', 400);
+    // Leave pool capacity for telemetry, sessions and permission checks while up
+    // to four independent device transactions await broker acknowledgements.
+    const update = async ({ requestedId, device }: typeof targets[number]) => {
+      try {
+        const result = await this.updateDeviceDisplayConfig(device.id, patch, userId, homeId);
+        return { ...result, requestedId, success: true as const, persisted: true, brokerAccepted: true };
+      } catch (error) {
+        return { requestedId, deviceId: device.device_id, deviceRecordId: device.id, success: false as const,
+          delivery: error instanceof SwitchDisplayConfigError ? error.delivery : 'not_sent' as const,
+          hardwareConfirmed: false as const, persisted: false, brokerAccepted: error instanceof SwitchDisplayConfigError && error.brokerAccepted,
+          error: error instanceof SwitchDisplayConfigError ? error.message : 'Could not send or save LED settings. Reload before retrying.' };
+      }
+    };
+    const results: Awaited<ReturnType<typeof update>>[] = new Array(targets.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
+      while (next < targets.length) {
+        const index = next++;
+        results[index] = await update(targets[index]);
+      }
+    }));
+    const accepted = results.filter(result => result.success).length;
+    return { scope: 'home' as const, homeId, results, accepted, failed: results.length - accepted };
   }
 
   private async requireLegacyDisplayChannel(identifier: string, channel: number, userId: string) {

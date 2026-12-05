@@ -30,6 +30,31 @@ export interface DeviceDisplayConfigResult {
 }
 export type SwitchDisplayConfigResult = DeviceDisplayConfigResult;
 
+export interface HomeDisplayConfigInput {
+  deviceIds: string[];
+  brightness?: number;
+  colorOn?: string;
+  colorOff?: string;
+}
+export interface HomeDisplayConfigDeviceResult {
+  requestedId: string;
+  deviceId: string;
+  deviceRecordId: string;
+  success: boolean;
+  config?: DeviceDisplayConfig;
+  delivery: 'broker_accepted' | 'unconfirmed' | 'not_sent';
+  hardwareConfirmed: false;
+  error?: string;
+}
+export interface HomeDisplayConfigResult {
+  success: true;
+  scope: 'home';
+  homeId: string;
+  results: HomeDisplayConfigDeviceResult[];
+  accepted: number;
+  failed: number;
+}
+
 export interface CommandReceipt {
   success: true;
   deviceId: string;
@@ -273,6 +298,38 @@ export const deviceApi = {
     const result = await api.patch<DeviceDisplayConfigResult>(`/devices/${encodeURIComponent(id)}/display-config`, patch);
     validateDisplayResult(result, id); validateReceipt(result, id);
     if (Object.entries(patch).some(([key, value]) => result.config[key as keyof DeviceDisplayConfig].toString().toUpperCase() !== String(value).toUpperCase())) throw new Error('The server did not confirm the requested LED appearance. Reload before retrying.');
+    return result;
+  },
+
+  updateHomeDisplayConfig: async (homeId: string, input: HomeDisplayConfigInput): Promise<HomeDisplayConfigResult> => {
+    const values = recordValue(input);
+    if (!nonEmpty(homeId) || !values || Object.keys(values).some(key => !['deviceIds', 'colorOn', 'colorOff', 'brightness'].includes(key))
+      || !Array.isArray(input.deviceIds) || input.deviceIds.length < 1 || input.deviceIds.length > 20
+      || input.deviceIds.some(id => !nonEmpty(id) || id !== id.trim() || id.length > 64 || /[\u0000-\u001f\u007f]/.test(id))
+      || new Set(input.deviceIds).size !== input.deviceIds.length) throw new Error('Choose between 1 and 20 different devices in this home.');
+    const patch: DeviceDisplayConfigPatch = {};
+    if (Object.hasOwn(input, 'colorOn')) patch.color_on = input.colorOn;
+    if (Object.hasOwn(input, 'colorOff')) patch.color_off = input.colorOff;
+    if (Object.hasOwn(input, 'brightness')) patch.brightness = input.brightness;
+    validateDisplayPatch(patch);
+    const result = await api.post<HomeDisplayConfigResult>(`/v1/homes/${encodeURIComponent(homeId)}/devices/config`, input, { timeoutMs: 60000 });
+    const invalid = () => new Error('The server did not confirm all requested device LED results. Reload saved settings before retrying.');
+    if (result?.success !== true || result.scope !== 'home' || result.homeId !== homeId || !Array.isArray(result.results)
+      || result.results.length !== input.deviceIds.length) throw invalid();
+    const seen = new Set<string>(), canonical = new Set<string>();
+    for (const item of result.results) {
+      if (!item || !input.deviceIds.includes(item.requestedId) || seen.has(item.requestedId)
+        || !nonEmpty(item.deviceId) || !nonEmpty(item.deviceRecordId) || canonical.has(item.deviceRecordId)
+        || !(item.requestedId === item.deviceId || item.requestedId === item.deviceRecordId)
+        || item.hardwareConfirmed !== false || typeof item.success !== 'boolean') throw invalid();
+      seen.add(item.requestedId); canonical.add(item.deviceRecordId);
+      if (item.success) {
+        if (item.delivery !== 'broker_accepted' || !validDisplayConfig(item.config)
+          || Object.entries(patch).some(([key, value]) => String(item.config![key as keyof DeviceDisplayConfig]).toUpperCase() !== String(value).toUpperCase())) throw invalid();
+      } else if (!['not_sent', 'unconfirmed'].includes(item.delivery) || !nonEmpty(item.error)) throw invalid();
+    }
+    const accepted = result.results.filter(item => item.success).length;
+    if (result.accepted !== accepted || result.failed !== result.results.length - accepted) throw invalid();
     return result;
   },
 

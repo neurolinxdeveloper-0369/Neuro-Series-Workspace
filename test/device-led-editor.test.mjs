@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
+import { getDeviceModel, getControllableRelayChannels } from '../server/src/config/device-models.ts';
+import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 
 const source = await readFile(new URL('../src/components/SwitchDisplayConfigEditor.tsx', import.meta.url), 'utf8');
 const compiled = (await transformWithOxc(source, 'SwitchDisplayConfigEditor.tsx', { jsx: { runtime: 'classic', pragma: 'fixtureJsx', pragmaFrag: 'fixtureFragment' } })).code.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '');
@@ -14,7 +16,8 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 
 function fixture(props = {}, operations = {}) {
   const values = { deviceId: 'registered-device', online: true, canControl: true, ...props };
-  const calls = [], loads = [], hooks = [], listeners = new Map();
+  const calls = [], groupCalls = [], loads = [], hooks = [], listeners = new Map();
+  const storage = operations.storage || new Map();
   let identity = 'session-a', tree, cursor = 0, effects = [], writes = 0;
   const changed = (before, after) => !before || after.some((value, index) => value !== before[index]);
   const react = {
@@ -29,9 +32,11 @@ function fixture(props = {}, operations = {}) {
   const context = vm.createContext({ ...react, fixtureJsx, fixtureFragment: 'Fragment', navigator,
     ...Object.fromEntries(['CheckCircle2', 'Palette', 'RefreshCw', 'Send', 'Sun'].map(name => [name, name])),
     DEFAULT_SWITCH_DISPLAY_CONFIG: defaults,
-    authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity },
-    window: { addEventListener: (event, callback) => listeners.set(event, callback), removeEventListener: (event, callback) => { if (listeners.get(event) === callback) listeners.delete(event); } },
+    authStorage: { getSessionIdentity: () => identity, isCurrentSession: expected => expected === identity, getAccountId: () => operations.account || 'account-a' },
+    getDeviceModel, getControllableRelayChannels, isDeviceOnline,
+    window: { localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => { if (operations.storageDenied) throw new Error('Storage unavailable'); storage.set(key, value); } }, addEventListener: (event, callback) => listeners.set(event, callback), removeEventListener: (event, callback) => { if (listeners.get(event) === callback) listeners.delete(event); } },
     deviceApi: {
+      updateHomeDisplayConfig: (...args) => { groupCalls.push(args); return operations.groupSend ? operations.groupSend(...args) : Promise.resolve(groupReceipt(values, args[1])); },
       getDeviceDisplayConfig: (...args) => { loads.push(args); return operations.load ? operations.load(...args) : Promise.resolve({ ...initial }); },
       updateDeviceDisplayConfig: (...args) => { calls.push(args); return operations.send ? operations.send(...args) : Promise.resolve(receipt({ ...initial, ...args[1] })); },
     },
@@ -44,9 +49,11 @@ function fixture(props = {}, operations = {}) {
   const button = label => nodes().find(node => node.type === 'button' && (node.props['aria-label'] === label || textOf(node).trim() === label));
   const input = field => nodes().find(node => node.type === 'input' && node.props.id?.endsWith('-' + field));
   render();
-  return { props: values, calls, loads, nodes, text, render, button, input, get writes() { return writes; },
+  return { props: values, calls, groupCalls, storage, loads, nodes, text, render, button, input, get writes() { return writes; },
     async ready() { await settle(); render(); },
     edit(field, value) { const target = field === 'brightness' ? { valueAsNumber: value } : { value }; input(field).props.onChange({ target }); render(); },
+    group() { nodes().filter(node => node.type === 'input' && node.props.type === 'radio')[1].props.onChange(); render(); },
+    select(index, checked) { nodes().filter(node => node.type === 'input' && node.props.type === 'checkbox')[index].props.onChange({ target: { checked } }); render(); },
     network(online) { navigator.onLine = online; listeners.get(online ? 'online' : 'offline')?.(); },
     logout() { identity = 'session-b'; }, unmount() { hooks.forEach(hook => hook?.cleanup?.()); },
   };
@@ -169,4 +176,84 @@ test('an old finalizer cannot release a newer device send guard and an explicit 
   let failed = true; const retry = fixture({}, { load: async () => { if (failed) throw new Error('network'); return initial; } }); await retry.ready();
   assert.match(retry.text(), /could not be loaded/); failed = false; retry.button('Retry loading').props.onClick(); await retry.ready();
   assert.equal(retry.button('Send brightness').props.disabled, false); retry.unmount();
+});
+
+function panel(id, extra = {}) {
+  return { id, device_id: 'hardware-' + id, home_id: 'fixture-home', custom_name: 'Panel ' + id, room_id: null, model_code: 'TP4', is_online: true, last_seen_at: new Date().toISOString(), can_control: true,
+    endpoints: [1,2,3,4].map(index => ({ id: id + index, endpoint_index: index, endpoint_type: 'RELAY', name: 'Switch ' + index })), ...extra };
+}
+function groupReceipt(props, body, overrides = {}) {
+  const config = { ...initial, ...(body.colorOn !== undefined ? { color_on: body.colorOn } : {}), ...(body.colorOff !== undefined ? { color_off: body.colorOff } : {}), ...(body.brightness !== undefined ? { brightness: body.brightness } : {}) };
+  const results = body.deviceIds.map(requestedId => {
+    const device = props.devices?.find(item => item.id === requestedId || item.device_id === requestedId);
+    return { requestedId, deviceId: device?.device_id || requestedId, deviceRecordId: device?.id || requestedId, success: true, config, delivery: 'broker_accepted', hardwareConfirmed: false };
+  });
+  return { success: true, scope: 'home', homeId: props.homeId, results, accepted: results.length, failed: 0, ...overrides };
+}
+const groupProps = () => ({ deviceId: 'one', homeId: 'fixture-home', devices: [panel('one'), panel('two')] });
+
+test('Manage device context sends one panel through the supplied home config endpoint with camelCase partial fields', async () => {
+  for (const [label, patch] of [['Send device ON color', { colorOn: '#102030' }], ['Send device OFF color', { colorOff: '#405060' }], ['Send brightness', { brightness: 0 }], ['Send both colors', { colorOn: '#102030', colorOff: '#405060' }], ['Send all three settings', { colorOn: '#102030', colorOff: '#405060', brightness: 0 }]]) {
+    const f = fixture(groupProps()); await f.ready(); f.edit('color_on', '#102030'); f.edit('color_off', '#405060'); f.edit('brightness', 0);
+    f.button(label).props.onClick(); await f.ready();
+    assert.equal(f.calls.length, 0); assert.equal(f.groupCalls.length, 1); assert.equal(f.groupCalls[0][0], 'fixture-home');
+    assert.deepEqual(JSON.parse(JSON.stringify(f.groupCalls[0][1])), { deviceIds: ['one'], ...patch });
+    assert.match(f.text(), /Last preset saved for reuse/); f.unmount();
+  }
+});
+
+test('explicit group selection filters other homes, denied access and incompatible panels and preserves unselected fields', async () => {
+  const props = groupProps(); props.devices.push(panel('elsewhere', { home_id: 'other-home' }), panel('denied', { can_control: false }), panel('meter', { model_code: 'EMS1' }), panel('mismatch', { model_code: 'SN', endpoints: [] }));
+  const f = fixture(props); await f.ready(); f.group();
+  assert.equal(f.nodes().filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 2);
+  assert.match(f.text(), /1 selected/); f.select(1, true); f.edit('brightness', 13);
+  f.button('Send brightness').props.onClick(); await f.ready();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.groupCalls[0][1])), { deviceIds: ['one','two'], brightness: 13 });
+  assert.match(f.text(), /for 2 of 2 selected devices/); assert.match(f.text(), /hardware unconfirmed/); assert.equal(f.storage.size, 1); f.unmount();
+});
+
+test('a selected panel going offline blocks a stale group handler but can be removed from the selection', async () => {
+  const f = fixture(groupProps()); await f.ready(); f.group(); f.select(1, true);
+  const stale = f.button('Send brightness').props.onClick;
+  f.props.devices = [f.props.devices[0], { ...f.props.devices[1], is_online: false }]; f.render(); stale();
+  assert.equal(f.groupCalls.length, 0); assert.equal(f.button('Send brightness').props.disabled, true);
+  const checkbox = f.nodes().filter(node => node.type === 'input' && node.props.type === 'checkbox')[1]; assert.equal(checkbox.props.disabled, false);
+  f.select(1, false); f.button('Send brightness').props.onClick(); await f.ready(); assert.equal(f.groupCalls.length, 1); f.unmount();
+});
+
+test('group partial failure retains failed source settings and saves only an accepted target preset without automatic retry', async () => {
+  const props = groupProps(); const f = fixture(props, { groupSend: async (_home, body) => {
+    const response = groupReceipt(props, body); response.results[0] = { ...response.results[0], success: false, config: undefined, delivery: 'not_sent' }; response.accepted = 1; response.failed = 1; return response;
+  } });
+  await f.ready(); f.group(); f.select(1, true); f.edit('color_on', '#778899'); f.button('Send device ON color').props.onClick(); await f.ready();
+  assert.match(f.text(), /for 1 of 2 selected devices/); assert.match(f.text(), /1 device update could not be saved/); assert.match(f.text(), /Saved on server: #123456/); assert.match(f.text(), /Not sent/);
+  const stored = JSON.parse([...f.storage.values()][0]); assert.equal(stored.source, 'Panel two'); assert.equal(stored.config.color_on, '#778899');
+  assert.equal(f.groupCalls.length, 1); f.unmount();
+});
+
+test('last preset survives reopen for the same account and home and loads only the preview when explicitly chosen', async () => {
+  const storage = new Map(); const first = fixture(groupProps(), { storage }); await first.ready(); first.edit('color_on', '#998877'); first.edit('brightness', 22); first.button('Send all three settings').props.onClick(); await first.ready(); first.unmount();
+  const reopened = fixture(groupProps(), { storage }); await reopened.ready(); assert.equal(reopened.input('color_on').props.value, initial.color_on); assert.equal(reopened.groupCalls.length, 0);
+  reopened.button('Use last preset').props.onClick(); reopened.render(); assert.equal(reopened.input('color_on').props.value, '#998877'); assert.equal(reopened.input('brightness').props.value, 22); assert.equal(reopened.groupCalls.length, 0); assert.match(reopened.text(), /loaded into the preview/); reopened.unmount();
+  for (const options of [{ account: 'account-b' }, { otherHome: true }]) {
+    const props = groupProps(); if (options.otherHome) props.homeId = 'another-home';
+    const separate = fixture(props, { storage, ...options }); await separate.ready(); assert.equal(separate.button('Use last preset').props.disabled, true); separate.unmount();
+  }
+});
+
+test('failed and unconfirmed groups do not replace the last accepted preset, and blocked browser storage does not claim persistence', async () => {
+  const storage = new Map(); const props = groupProps(); const f = fixture(props, { storage, groupSend: async (_home, body) => {
+    const result = groupReceipt(props, body); return { ...result, accepted: 0, failed: result.results.length, results: result.results.map(value => ({ ...value, success: false, config: undefined, delivery: 'unconfirmed' })) };
+  } });
+  await f.ready(); f.button('Send brightness').props.onClick(); await f.ready(); assert.equal(storage.size, 0); assert.equal(f.button('Use last preset').props.disabled, true); assert.doesNotMatch(f.text(), /Last preset saved for reuse/); f.unmount();
+  const denied = fixture(groupProps(), { storageDenied: true }); await denied.ready(); denied.button('Send brightness').props.onClick(); await denied.ready(); assert.match(denied.text(), /browser could not retain the last preset/); assert.doesNotMatch(denied.text(), /Last preset saved for reuse/); denied.unmount();
+});
+
+test('home change and sign-out discard late group responses and release editor busy state', async () => {
+  for (const exit of ['home', 'logout', 'unmount']) {
+    const waiting = deferred(), busy = []; const f = fixture({ ...groupProps(), onBusyChange: value => busy.push(value) }, { groupSend: () => waiting.promise });
+    await f.ready(); f.button('Send brightness').props.onClick(); assert.equal(busy.at(-1), true);
+    if (exit === 'home') { f.props.homeId = 'new-home'; f.render(); await f.ready(); } else f[exit]();
+    const writes = f.writes; waiting.resolve(groupReceipt(groupProps(), { deviceIds: ['one'], brightness: 14 })); await settle(); assert.equal(f.writes, writes, exit); assert.equal(f.storage.size, 0); f.unmount(); assert.equal(busy.at(-1), false);
+  }
 });

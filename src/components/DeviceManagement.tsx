@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { deviceApi, type ManagedDevice } from '../services/device';
+import { deviceApi, type ManagedDevice, type Device } from '../services/device';
 import { authStorage } from '../services/auth';
 import { ApiError } from '../services/api';
 import type { Room } from '../services/home';
 import { Modal } from './Modal';
+import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
+import { getDeviceModel, getControllableRelayChannels } from '../../server/src/config/device-models';
+import { isDeviceOnline } from '../utils/deviceFreshness';
 
 interface DeviceManagementProps {
-  device: { id: string; custom_name: string; room_id: string | null; home_id?: string; device_id?: string };
+  device: { id: string; custom_name: string; room_id: string | null; home_id?: string; device_id?: string } & Partial<Device>;
   rooms: Room[];
+  devices?: ManagedDevice[];
   onSaved: (updated: ManagedDevice) => void;
   onRemoved: () => void;
   expanded?: boolean;
@@ -26,10 +30,12 @@ export function DeviceManagement(props: DeviceManagementProps) {
   return <DeviceManagementForm key={`${props.device.id}:${props.device.home_id || ''}`} {...props} />;
 }
 
-function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onBusyChange }: DeviceManagementProps) {
+function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expanded, onBusyChange }: DeviceManagementProps) {
   const [name, setName] = useState(device.custom_name);
   const [room, setRoom] = useState(device.room_id ?? '');
   const [busy, setBusy] = useState(false);
+  const [ledBusy, setLedBusy] = useState(false);
+  const ledInFlight = useRef(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [message, setMessage] = useState('');
@@ -44,10 +50,13 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
   const roomValid = !room || availableRooms.some(item => item.id === room);
   const nameValid = !!name.trim() && name.trim().length <= 80 && !/[\u0000-\u001f\u007f]/.test(name.trim());
   const confirmationValue = device.custom_name || device.device_id || device.id;
+  const locked = busy || ledBusy;
+  const ledSupported = device.model_code && getDeviceModel(device.model_code)?.supportsDisplayConfig
+    && getControllableRelayChannels(device.model_code, device.endpoints).length > 0;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || !current()) return;
+    if (inFlight.current || ledInFlight.current || !current()) return;
     setError(''); setMessage('');
     if (!nameValid) { setError('Enter a device name of up to 80 characters.'); return; }
     if (!roomValid) { setError('The selected room is unavailable. Choose a room in this home or Unassigned.'); return; }
@@ -68,7 +77,7 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
   }
 
   async function remove() {
-    if (inFlight.current || !current() || confirmation !== confirmationValue) return;
+    if (inFlight.current || ledInFlight.current || !current() || confirmation !== confirmationValue) return;
     inFlight.current = true; setBusy(true); onBusyChange?.(true); setError(''); setMessage('');
     try {
       await deviceApi.removeDevice(device.id);
@@ -89,12 +98,12 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
       <form onSubmit={save} className="mt-3 grid gap-3">
         <label className="grid gap-1.5 font-medium text-slate-800">
           Device name
-          <input value={name} onChange={event => setName(event.target.value)} required maxLength={80} disabled={busy}
+          <input value={name} onChange={event => setName(event.target.value)} required maxLength={80} disabled={locked}
             className="min-h-11 rounded-xl border border-slate-300 px-3 text-base disabled:opacity-60" />
         </label>
         <label className="grid gap-1.5 font-medium text-slate-800">
           Move to room
-          <select value={room} onChange={event => setRoom(event.target.value)} disabled={busy} aria-invalid={!roomValid}
+          <select value={room} onChange={event => setRoom(event.target.value)} disabled={locked} aria-invalid={!roomValid}
             className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-base disabled:opacity-60">
             <option value="">Unassigned</option>
             {!roomValid && <option value={room} disabled>Current room unavailable — choose a destination</option>}
@@ -102,13 +111,18 @@ function DeviceManagementForm({ device, rooms, onSaved, onRemoved, expanded, onB
           </select>
         </label>
         <p className="text-xs leading-relaxed text-slate-600">Rooms belong to this home. Unassigned keeps the device in the home without a room.</p>
-        <button type="submit" disabled={busy || !nameValid || !roomValid}
+        <button type="submit" disabled={locked || !nameValid || !roomValid}
           className="min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white disabled:opacity-50">
           {busy && !confirmRemove ? 'Saving…' : 'Save changes'}
         </button>
       </form>
+      {ledSupported && <div className="mt-4 min-w-0 border-t border-slate-200 pt-4">
+        <SwitchDisplayConfigEditor deviceId={device.device_id || device.id} homeId={device.home_id} devices={devices}
+          online={isDeviceOnline(device)} canControl={!busy && !confirmRemove && device.can_control !== false}
+          onBusyChange={value => { ledInFlight.current = value; if (mounted.current) setLedBusy(value); onBusyChange?.(value || inFlight.current); }} />
+      </div>}
       <div className="mt-4 border-t border-slate-200 pt-3">
-        <button type="button" disabled={busy} onClick={() => { setError(''); setConfirmation(''); setConfirmRemove(true); }} className="min-h-11 font-semibold text-rose-700 disabled:opacity-50">Delete device</button>
+        <button type="button" disabled={locked} onClick={() => { if (ledInFlight.current) return; setError(''); setConfirmation(''); setConfirmRemove(true); }} className="min-h-11 font-semibold text-rose-700 disabled:opacity-50">Delete device</button>
       </div>
       {message && <p role="status" className="mt-2 text-emerald-800">{message}</p>}
       {error && !confirmRemove && <p role="alert" className="mt-2 text-rose-800">{error}</p>}

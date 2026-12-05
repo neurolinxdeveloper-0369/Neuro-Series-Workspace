@@ -7,6 +7,7 @@ import { transformWithOxc } from 'vite';
 import { storage } from './helpers/session-fixture.mjs';
 import { isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry } from '../src/utils/deviceFreshness.ts';
 import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
+import { getDeviceModel, getControllableRelayChannels } from '../server/src/config/device-models.ts';
 
 const homeSource = await readFile(new URL('../src/services/home.ts', import.meta.url), 'utf8');
 const deviceSource = await readFile(new URL('../src/services/device.ts', import.meta.url), 'utf8');
@@ -91,7 +92,7 @@ function componentFixture(name, props, overrides = {}) {
   const authStorage = { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => validSession };
   const api = { getRooms: async () => [], getDevicesByHome: async () => [], ...overrides };
   const icons = Object.fromEntries(['ArrowLeft','ArrowUpRight','Check','Cpu','DoorOpen','House','Pencil','Plus','RefreshCw','Search','ShieldCheck','Trash2'].map(key => [key, key]));
-  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, realtimeSocket, ApiError: MockApiError, Modal: 'Modal', InviteMemberModal: 'InviteMemberModal', isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry, connectionStatusLabel, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, window: { setInterval: handler => { const id = ++nextTimer; timers.set(id, handler); return id; }, clearInterval: id => timers.delete(id) }, HTMLElement: class {}, AbortController, Date, console });
+  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, realtimeSocket, ApiError: MockApiError, Modal: 'Modal', InviteMemberModal: 'InviteMemberModal', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor', getDeviceModel, getControllableRelayChannels, isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry, connectionStatusLabel, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, window: { setInterval: handler => { const id = ++nextTimer; timers.set(id, handler); return id; }, clearInterval: id => timers.delete(id) }, HTMLElement: class {}, AbortController, Date, console });
   vm.runInContext(componentSource.find(([key]) => key === name)[1] + (name === 'DeviceManagement' ? '\nglobalThis.TestComponent = DeviceManagementForm;' : '\nglobalThis.TestComponent = HomeManagementScreen;'), context);
   const render = () => { cursor = 0; effects = []; tree = context.TestComponent(props); const pending = effects; effects = []; for (const effect of pending) effect(); return tree; };
   const nodes = () => { const all = []; function visit(node) { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) all.push(node); visit(node.props?.children); } visit(tree); return all; };
@@ -270,4 +271,21 @@ test('telemetry subscriptions are isolated across home return, logout and unmoun
   f.emit('hardware-dev-home-a',{is_online:true,last_seen_at:new Date().toISOString()});f.render();assert.equal(status(f),'Online');
   f.invalidate();f.emit('hardware-dev-home-a',{custom_name:'Private obsolete update',is_online:false,last_seen_at:new Date().toISOString()});f.reconnect();f.render();assert.doesNotMatch(f.text(),/Private obsolete update/);assert.equal(reads,count);
   f.unmount();assert.equal(f.frames.size,0);assert.equal(f.ready.size,0);assert.equal(f.timerCount(),0);
+});
+
+test('Manage device exposes whole-panel LED controls and protects rename and deletion during a group send', async () => {
+  const panel = { ...device(), endpoints: [{ endpoint_index: 1, endpoint_type: 'RELAY' }], last_seen_at: new Date().toISOString() };
+  const peers = [panel, device('panel-b')]; let renames = 0;
+  const f = componentFixture('DeviceManagement', { device: panel, devices: peers, rooms: [], onSaved() {}, onRemoved() {} }, { updateDetails: async () => { renames++; } });
+  const editor = f.nodes().find(node => node.type === 'SwitchDisplayConfigEditor');
+  assert.ok(editor); assert.equal(editor.props.homeId, panel.home_id); assert.equal(editor.props.deviceId, panel.device_id);
+  assert.equal(editor.props.devices, peers); assert.equal(editor.props.online, true);
+  const capturedSubmit = f.nodes().find(node => node.type === 'form').props.onSubmit;
+  editor.props.onBusyChange(true); f.render();
+  assert.equal(button(f, 'Save changes').props.disabled, true); assert.equal(button(f, 'Delete device').props.disabled, true);
+  await capturedSubmit({ preventDefault() {} }); assert.equal(renames, 0);
+  f.nodes().find(node => node.type === 'SwitchDisplayConfigEditor').props.onBusyChange(false); f.render();
+  assert.equal(button(f, 'Save changes').props.disabled, false); f.unmount();
+  const unsupported = componentFixture('DeviceManagement', { device: { ...panel, model_code: 'GATE' }, rooms: [], onSaved() {}, onRemoved() {} });
+  assert.equal(unsupported.nodes().some(node => node.type === 'SwitchDisplayConfigEditor'), false); unsupported.unmount();
 });

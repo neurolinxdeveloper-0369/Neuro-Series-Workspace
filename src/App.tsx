@@ -2544,6 +2544,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   key={selectedDeviceForControl.id}
                   device={selectedDeviceForControl}
                   rooms={rooms}
+                  devices={devices}
                   onSaved={device => { if (inCurrentHome(homeCheckpoint)) deviceUpdated(device); }}
                   onRemoved={() => { if (inCurrentHome(homeCheckpoint)) deviceDeleted(selectedDeviceForControl.id); }}
                 />}

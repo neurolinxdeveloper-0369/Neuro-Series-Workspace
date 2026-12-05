@@ -4,7 +4,7 @@ import { homeService } from './home.service.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
 import type { PropertyType } from './home.types.js';
 import { managementFailure, managementId, managementName } from './management.service.js';
-import { deviceService } from '../devices/device.service.js';
+import { deviceService, SwitchDisplayConfigError } from '../devices/device.service.js';
 import { socketManager } from '../websocket/socket.server.js';
 
 export const homeRouter = Router();
@@ -19,13 +19,25 @@ homeRouter.param('id', async (req: AuthenticatedRequest, res, next, id) => {
   try {
     id = managementId(id);
     const roomListing = req.method === 'GET' && /^\/[^/]+\/rooms\/?$/.test(req.path);
-    if (!req.user || !await (roomListing ? canAccessHome(req.user.id, id) : ownsHome(req.user.id, id))) {
+    const displayControl = req.method === 'POST' && /^\/[^/]+\/devices\/config\/?$/.test(req.path);
+    if (!req.user || !await (roomListing || displayControl ? canAccessHome(req.user.id, id) : ownsHome(req.user.id, id))) {
       return res.status(404).json({ success: false, error: 'Location not found' });
     }
     req.params.id = id;
     next();
   } catch (error) {
     return managementError(res, error);
+  }
+});
+
+homeRouter.post('/:id/devices/config', async (req: AuthenticatedRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const homeId = String(req.params.id);
+    return res.json({ success: true, ...await deviceService.updateHomeDisplayConfig(homeId, req.body, req.user!.id) });
+  } catch (error) {
+    return res.status(error instanceof SwitchDisplayConfigError ? error.status : 503).json({ success: false,
+      error: error instanceof SwitchDisplayConfigError ? error.message : 'Could not complete device LED settings. Please try again.' });
   }
 });
 

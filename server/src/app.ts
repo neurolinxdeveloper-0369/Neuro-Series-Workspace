@@ -60,7 +60,7 @@ app.get(['/health', '/api/health', '/neuro-series/api/health'], (_req, res) => {
 // API Routes - support multiple prefix variants for reverse proxy flexibility
 app.use(['/neuro-series/api/auth', '/api/auth', '/auth'], authRouter);
 app.use(['/neuro-series/api/devices', '/api/devices', '/devices'], deviceRouter);
-app.use(['/neuro-series/api/homes', '/api/homes', '/homes'], homeRouter);
+app.use(['/neuro-series/api/v1/homes', '/api/v1/homes', '/v1/homes', '/neuro-series/api/homes', '/api/homes', '/homes'], homeRouter);
 app.use(['/neuro-series/api/routines', '/api/routines', '/routines'], routineRouter);
 app.use(['/neuro-series/api/notifications', '/api/notifications', '/notifications'], notificationRouter);
 app.use(['/neuro-series/api/ai', '/api/ai', '/ai'], aiRouter);
