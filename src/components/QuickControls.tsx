@@ -75,14 +75,14 @@ export function QuickControls({ devices, roomId, roomName, routines, onSeeAll, o
     } finally { operationInFlight.current = false; if (current()) setBusy(null); }
   };
 
-  return <section aria-label={`Quick controls for ${roomName}`} className="w-full rounded-3xl bg-white/35 p-3 sm:p-4">
+  return <section aria-label={`Quick controls for ${roomName}`} className="quick-controls-panel w-full rounded-3xl bg-white/35 p-3 sm:p-4">
     <header className="mb-3 flex items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 text-base font-bold text-slate-900"><Zap className="size-5 text-slate-500" />Quick Controls</h2>
       {scenes.length > 0 && <button type="button" onClick={onSeeAll} className="flex min-h-11 items-center gap-1 text-xs font-semibold text-slate-500">See all<ArrowRight className="size-3.5" /></button>}
     </header>
     <p className="mb-3 text-xs leading-relaxed text-slate-600">All Off requests changes in {roomId === null ? 'all rooms in this home' : roomName}. Open a device card to view its controls.</p>
     {!targets.length && <p className="mb-3 text-xs text-slate-600">No supported switches are available for All Off here. Check the device’s registration and your control access.</p>}
-    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+    <div className="quick-controls-grid grid grid-cols-3 gap-2 sm:grid-cols-5">
       <button type="button" onClick={() => void allOff()} disabled={busy !== null || runningId !== null || targets.length === 0}
         aria-label={`Turn all devices off in ${roomName}`} className="flex min-h-20 flex-col items-center justify-center gap-2 rounded-3xl border border-white bg-white/80 px-2 py-3 text-xs font-semibold text-slate-600 shadow-sm disabled:opacity-50">
         {busy === 'all-off' ? <LoaderCircle className="size-6 animate-spin" /> : <Power className="size-6" />}All Off

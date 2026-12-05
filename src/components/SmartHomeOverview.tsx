@@ -17,7 +17,7 @@ export function SmartHomeOverview({ rooms, devices, homeName, onOpenDevices, onE
     <button type="button" onClick={onAddDevice} className="mt-4 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white">Add device</button>
     <button type="button" onClick={onExplore} className="mt-2 min-h-11 w-full font-semibold text-sky-800">Browse supported models</button>
   </section>;
-  if (devices.length) return <section aria-label="Smart Home overview" className="w-full min-w-0 max-w-sm shrink-0 rounded-3xl border border-white bg-white/85 p-4 shadow-sm sm:max-w-md md:max-w-2xl lg:max-w-5xl">
+  if (devices.length) return <section aria-label="Smart Home overview" className="home-summary-panel w-full min-w-0 max-w-sm shrink-0 rounded-3xl border border-white bg-white/85 p-4 shadow-sm sm:max-w-md md:max-w-2xl lg:max-w-5xl">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
       <div className="min-w-0 flex-1"><p className="mb-1 flex items-center gap-2 text-xs font-semibold text-sky-700"><House className="size-4 shrink-0" />Your home</p><h1 title={homeName} className="line-clamp-2 break-words text-xl font-extrabold text-slate-900 [overflow-wrap:anywhere]">{homeName}</h1></div>
       <button type="button" onClick={onOpenDevices} className="flex min-h-11 shrink-0 items-center gap-1 rounded-xl bg-sky-50 px-3 text-xs font-bold text-sky-700">All devices<ArrowRight className="size-4" /></button>

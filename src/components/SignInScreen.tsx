@@ -238,7 +238,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
 
   return (
     <div
-      className="app-screen fixed inset-0 z-50 overflow-y-auto flex flex-col justify-between select-none pointer-events-auto font-sans animate-in fade-in duration-200"
+      className="signin-screen app-screen fixed inset-0 z-50 overflow-y-auto flex flex-col justify-between select-none pointer-events-auto font-sans animate-in fade-in duration-200"
     >
       {/* Real-time Neuro Touch Glowing Light Blue Loader */}
       {isLoading && <><div role="status" aria-live="polite"><NeuroLoader message={googleLoading || google.isPending ? 'Completing Google sign-in…' : otpAction === 'verify' ? 'Verifying code…' : 'Sending verification code…'} /></div><button type="button" onClick={closeScreen} className="fixed bottom-6 left-1/2 z-[110] min-h-11 -translate-x-1/2 rounded-xl border border-sky-200 bg-white px-5 text-sm font-semibold text-sky-800 shadow-sm">Cancel sign-in</button></>}

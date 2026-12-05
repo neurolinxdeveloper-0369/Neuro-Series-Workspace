@@ -1,0 +1,4 @@
+# Append this block ONCE to ~/.config/labwc/autostart; preserve existing contents.
+# Install the launcher and create ~/.local/state before enabling it.
+# Do not also enable the X11 .desktop example.
+"$HOME/.local/bin/neurolinx-kiosk" >>"$HOME/.local/state/neurolinx-kiosk.log" 2>&1 &

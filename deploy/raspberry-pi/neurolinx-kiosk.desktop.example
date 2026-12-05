@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Neuro Touch kiosk
+Comment=Raspberry Pi OS X11 desktop fallback; do not enable with labwc autostart
+# Replace REPLACE_ME with the actual desktop account name before installing.
+# Desktop Entry Exec does not expand $HOME or ~.
+Exec=/home/REPLACE_ME/.local/bin/neurolinx-kiosk
+Terminal=false

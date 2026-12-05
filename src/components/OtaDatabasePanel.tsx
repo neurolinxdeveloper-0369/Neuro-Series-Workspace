@@ -73,6 +73,7 @@ function DeleteRecordDialog({ preview, onClose, onDeleted }: {
   return <dialog ref={dialog} className="ota-db-dialog" aria-labelledby="ota-delete-heading" aria-describedby="ota-delete-summary"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="ota-heading"><h2 id="ota-delete-heading">Review deletion</h2><button type="button" disabled={busy} onClick={onClose}>Cancel</button></header>
+    <div className="ota-db-dialog-body">
     <p className="ota-db-record"><strong>{preview.label}</strong><span>{preview.kind.slice(0, -1)} · {preview.id}</span></p>
     <p id="ota-delete-summary">{preview.summary}</p>
     <h3>What this changes</h3>
@@ -86,6 +87,7 @@ function DeleteRecordDialog({ preview, onClose, onDeleted }: {
           onChange={event => setConfirmation(event.target.value)} placeholder="Enter the complete record ID" /></label>
       <p className="ota-muted">This preview expires at {new Date(preview.expiresAt).toLocaleTimeString()}.</p>
     </>}
+    </div>
     <footer className="ota-db-dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Keep record</button>
       <button type="button" className="ota-db-delete" disabled={busy || stale || expired || confirmation !== preview.confirmation} onClick={() => void remove()}>{busy ? 'Deleting…' : 'Permanently delete'}</button></footer>
   </dialog>;

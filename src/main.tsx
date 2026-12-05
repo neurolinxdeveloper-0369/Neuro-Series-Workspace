@@ -3,12 +3,17 @@ import { Capacitor } from '@capacitor/core'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import './kiosk.css'
+import { initializeKioskMode } from './utils/kiosk'
 import { bootstrapGoogleSignIn, getGoogleNativeReturn } from './services/googleSignIn'
 import { hasPendingGoogleNativeSignIn } from './utils/googleSignIn'
 
 const OtaScreen = lazy(() => import('./components/OtaScreen.tsx'));
 const isOtaPage = !Capacitor.isNativePlatform() && /\/OTA\/?$/.test(window.location.pathname);
 const appRoot = createRoot(document.getElementById('root')!);
+const kiosk = initializeKioskMode(window.location.search, Capacitor.isNativePlatform(), () => window.sessionStorage);
+if (kiosk) document.documentElement.dataset.kiosk = 'true';
+else delete document.documentElement.dataset.kiosk;
 
 async function mount() {
   if (!isOtaPage && (/access_token=|id_token=|error=/.test(window.location.hash) || hasPendingGoogleNativeSignIn())) {

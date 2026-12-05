@@ -1368,6 +1368,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const visibleResources: HomeResource[] = activeTab === 'routines' ? ['routines'] : ['rooms', 'devices'];
 
   const handleSignOut = () => { biometricLock.resetUnlock(); void authApi.logout(); };
+  const primaryViewObscured = Boolean(selectedDeviceForControl || isSignInOpen || isAddDeviceOpen || isCatalogOpen);
   const lockScreen = biometricLock.locked ? <LockedScreen lock={biometricLock} onSignOut={() => { biometricLock.resetForAccountRecovery(); handleSignOut(); }} /> : null;
 
   return (<>
@@ -1378,7 +1379,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 3. Unified Responsive Header: Only shown on Home tab */}
       {isSignedIn && (activeTab === 'home' || activeTab === 'menu' || activeTab === 'explore') ? (
         /* Logged-In Header: Row 1 = Quick Actions & Home Switcher; Row 2 = Search & Room Tabs */
-        <header className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex flex-col pointer-events-none px-4 sm:px-6 md:px-8">
+        <header inert={primaryViewObscured} aria-hidden={primaryViewObscured || undefined} className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex flex-col pointer-events-none px-4 sm:px-6 md:px-8">
           {/* Row 1: Quick Actions & Home Selector */}
           <div className="w-full flex items-center justify-between gap-2">
             {/* Top-Left: QR Code Button + Home Selector Dropdown */}
@@ -1449,7 +1450,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         </header>
       ) : isSignedIn ? (
         /* When Signed In on other tabs (Devices, Explore, Routines, Menu): Display Home Selector Capsule & Contextual Plus Dropdown */
-        <header className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex items-center justify-between px-4 sm:px-6 md:px-8 pointer-events-none">
+        <header inert={primaryViewObscured} aria-hidden={primaryViewObscured || undefined} className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex items-center justify-between px-4 sm:px-6 md:px-8 pointer-events-none">
           <div className="flex items-center pointer-events-auto select-none">
             {renderHomeSelectorDropdown()}
           </div>
@@ -1459,7 +1460,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         </header>
       ) : (
         /* Default Header for Guests (Not Signed In) */
-        <header className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex items-center justify-between px-4 sm:px-6 md:px-8 pointer-events-none">
+        <header inert={primaryViewObscured} aria-hidden={primaryViewObscured || undefined} className="app-top-header fixed top-4 sm:top-5 inset-x-0 z-30 flex items-center justify-between px-4 sm:px-6 md:px-8 pointer-events-none">
           <div className="flex items-center gap-2 sm:gap-2.5 select-none pointer-events-auto flex-shrink-0">
             <span className="brand-text-responsive font-extrabold text-base sm:text-lg md:text-xl tracking-wider font-sans select-none whitespace-nowrap">
               Neuro Touch
@@ -1485,7 +1486,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       )}
 
       {/* 4. Mobile & Tablet Content (Explore Slider + Pure White Cards based on activeTab; Menu has all content cleared) */}
-      <main ref={mainContent} className={`explore-slider-wrapper ${activeTab === 'explore' ? 'explore-page-content' : activeTab === 'menu' ? 'menu-page-content' : activeTab === 'routines' ? 'routines-page-content' : ''} ${isSignedIn && activeTab === 'home' ? 'top-header-2rows' : 'top-header-1row'} fixed inset-x-0 top-[7.5rem] sm:top-32 bottom-20 sm:bottom-6 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start z-20 px-4 sm:px-6 sm:pl-24 pb-8 space-y-3.5`}>
+      <main inert={primaryViewObscured} aria-hidden={primaryViewObscured || undefined} ref={mainContent} className={`explore-slider-wrapper ${activeTab === 'explore' ? 'explore-page-content' : activeTab === 'menu' ? 'menu-page-content' : activeTab === 'routines' ? 'routines-page-content' : ''} ${isSignedIn && activeTab === 'home' ? 'top-header-2rows' : 'top-header-1row'} fixed inset-x-0 top-[7.5rem] sm:top-32 bottom-20 sm:bottom-6 overflow-y-auto overflow-x-hidden flex flex-col items-center justify-start z-20 px-4 sm:px-6 sm:pl-24 pb-8 space-y-3.5`}>
         {isSignedIn && homesLoadFailed && (
           <div role="alert" className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white p-4 text-sm text-slate-800 shadow-sm">
             <p>Could not load your homes. Check your connection and try again.</p>
@@ -1610,7 +1611,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                         )}
                       </div>
                     ) : (
-                      <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
+                      <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'kiosk-device-grid grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
                         {filtered.map((dev) => {
                           const devRoom = rooms.find(r => r.id === dev.room_id);
                           const roomLabel = devRoom?.name ?? 'Unassigned';
@@ -1687,7 +1688,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                         )}
                       </div>
                     ) : (
-                      <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
+                      <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'kiosk-device-grid grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
                         {filtered.map((dev) => {
                           const devRoom = rooms.find(r => r.id === dev.room_id);
                           const roomLabel = devRoom ? devRoom.name : 'Unassigned';
@@ -1739,7 +1740,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {renderFloatingAiAssistantButton()}
 
       {/* 7. Responsive Navigation Bar: Horizontal on Mobile (< 640px), Vertical on Tabs & Desktop (>= 640px) */}
-      <nav
+      <nav inert={primaryViewObscured} aria-hidden={primaryViewObscured || undefined}
         aria-label="Main navigation"
         className="nav-bar-responsive fixed z-40 transition-all duration-300 rounded-full flex flex-row sm:flex-col items-center justify-between sm:justify-center"
         style={{
@@ -2086,7 +2087,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 15. Create / Edit Routine Modal (Scene & Time Schedule Automations) */}
       {isRoutineModalOpen && canManageLocation && (
         <FormDialog labelledBy="routine-editor-title" onClose={requestCloseRoutine}>
-          <div className="bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 max-h-[92dvh] flex flex-col justify-between overflow-hidden">
+          <div className="routine-form-panel bg-white rounded-t-[32px] sm:rounded-3xl w-full max-w-lg p-5 sm:p-6 shadow-2xl border border-white/90 h-[min(92dvh,760px)] flex flex-col overflow-hidden">
             {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -2112,7 +2113,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             </div>
 
             {/* Scrollable Form Body */}
-            <fieldset disabled={isSavingRoutine || isDeletingRoutine} className="min-h-0 overflow-y-auto space-y-4 border-0 p-0 py-3 pr-1 flex-1" onChangeCapture={() => setRoutineDraftTouched(true)} onClickCapture={event => { if ((event.target as HTMLElement).closest('button')) setRoutineDraftTouched(true); }}>
+            <div className="routine-form-scroll"><fieldset disabled={isSavingRoutine || isDeletingRoutine} className="routine-form-fields space-y-4 border-0 p-0 py-3 pr-1" onChangeCapture={() => setRoutineDraftTouched(true)} onClickCapture={event => { if ((event.target as HTMLElement).closest('button')) setRoutineDraftTouched(true); }}>
               {/* Routine Name */}
               <div>
                 <label htmlFor="routine-name" className="text-xs font-bold text-slate-700 block mb-1">
@@ -2340,12 +2341,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   );
                 })()}
               </div>
-            </fieldset>
+            </fieldset></div>
 
             {/* Footer Actions */}
-            <p aria-live="polite" className="shrink-0 pt-3 text-xs font-semibold text-slate-700">Selected actions: {routineDraftActions.filter(action => action.targetState).length} ON, {routineDraftActions.filter(action => !action.targetState).length} OFF. Saving does not run these actions.</p>
+            <p aria-live="polite" className="routine-form-summary shrink-0 pt-3 text-xs font-semibold text-slate-700">Selected actions: {routineDraftActions.filter(action => action.targetState).length} ON, {routineDraftActions.filter(action => !action.targetState).length} OFF. Saving does not run these actions.</p>
             {routineEditError && <p role="alert" className="px-4 py-2 text-sm text-rose-800">{routineEditError}</p>}
-            <div className="flex items-center gap-2.5 pt-3 border-t border-slate-100 flex-shrink-0">
+            <div className="routine-form-footer flex items-center gap-2.5 pt-3 border-t border-slate-100 flex-shrink-0">
               {editingRoutine && (
                 <button
                   type="button"

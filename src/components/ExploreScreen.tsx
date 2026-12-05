@@ -22,6 +22,7 @@ const banners = [
 ];
 
 export function ExploreScreen({ onBrowseDevices }: { onBrowseDevices?: () => void } = {}) {
+  const kiosk = document.documentElement?.dataset.kiosk === 'true';
   const [slide, setSlide] = useState(0);
   const [paused, setPaused] = useState(false);
   const [category, setCategory] = useState('Scenes');
@@ -36,12 +37,12 @@ export function ExploreScreen({ onBrowseDevices }: { onBrowseDevices?: () => voi
     if (collection) libraryTitle.current?.focus({ preventScroll: true });
   }, [collection]);
   useEffect(() => {
-    if (collection || paused || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    if (kiosk || collection || paused || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const timer = window.setInterval(() => {
       if (!document.hidden && !preview && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) setSlide(value => (value + 1) % banners.length);
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [preview, collection, paused]);
+  }, [preview, collection, paused, kiosk]);
   const open = (title: string, description: string) => setPreview({ title, description });
   const sectionHeading = (title: string, target: 'scenes' | 'automations' | 'devices') => <div className="explore-section-heading">
     <h2>{title}</h2><button type="button" aria-label={'View all '+title.toLowerCase()} onClick={() => setCollection(target)}>View all<ArrowRight size={15} /></button>
@@ -72,7 +73,7 @@ export function ExploreScreen({ onBrowseDevices }: { onBrowseDevices?: () => voi
       </div>
     </section>
     <div className="explore-hero-dots" role="group" aria-label="Inspiration slides">{banners.map((item, index) => <button key={item.title} type="button" aria-label={`Show slide ${index + 1}`} aria-pressed={slide === index} onClick={() => { setPaused(true); setSlide(index); }}><span /></button>)}</div>
-    <button type="button" className="min-h-11 px-3 text-sm font-semibold text-sky-800" aria-pressed={paused} onClick={() => setPaused(value => !value)}>{paused ? 'Resume inspiration slides' : 'Pause inspiration slides'}</button>
+    {kiosk ? <p className="explore-manual-slides text-sm text-slate-600">Choose a slide to browse. Slides stay still on this display.</p> : <button type="button" className="min-h-11 px-3 text-sm font-semibold text-sky-800" aria-pressed={paused} onClick={() => setPaused(value => !value)}>{paused ? 'Resume inspiration slides' : 'Pause inspiration slides'}</button>}
 
     <div className="explore-categories" role="group" aria-label="Explore categories">{[
       { name: 'Scenes', description: 'One-tap control', Icon: House, id: 'explore-scenes' },

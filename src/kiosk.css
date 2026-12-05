@@ -1,0 +1,117 @@
+/* Seven-inch HDMI landscape displays: labels and touch targets without scaling
+   the whole page down. The normal URL also benefits from the short layout. */
+@media (min-width: 900px) and (max-width: 1180px) and (max-height: 700px) and (orientation: landscape) {
+  .nav-bar-responsive {
+    flex-direction: column !important;
+    align-items: center !important;
+    top: 50% !important;
+    bottom: auto !important;
+    transform: translateY(-50%) !important;
+    max-height: calc(100dvh - 16px) !important;
+    left: 12px !important;
+    width: 104px !important;
+    padding: 8px !important;
+    gap: 8px !important;
+    background: #f8fcff !important;
+    border-color: #cce2ee !important;
+    box-shadow: 0 3px 12px #0f172a16 !important;
+  }
+  .nav-bar-responsive > div:not(:first-child) { width: 100%; }
+  .nav-bar-responsive > div:first-child { display: none; }
+  .nav-bar-responsive .nav-item-btn {
+    width: 86px !important;
+    height: 64px !important;
+    min-height: 64px;
+    padding: 6px !important;
+    border-radius: 16px;
+  }
+  .nav-bar-responsive .nav-item-btn span { display: block !important; font-size: 12px; color: #334155; }
+  .nav-bar-responsive .nav-item-btn svg { width: 24px; height: 24px; }
+  .nav-bar-responsive .nav-item-active { background: #e0f2fe !important; }
+  .nav-bar-responsive .nav-item-active span { color: #0369a1; }
+  .app-top-header { left: 124px !important; padding-inline: 16px !important; top: 12px !important; }
+  .app-top-header button { min-height: 44px; min-width: 44px; }
+  .app-top-header [data-dropdown] { min-height: 44px; }
+  .app-top-header > div + div { margin-top: 10px; }
+  .explore-slider-wrapper {
+    left: 124px !important;
+    right: 0 !important;
+    bottom: 8px !important;
+    padding: 0 16px 20px !important;
+    scrollbar-width: auto;
+  }
+  .explore-slider-wrapper.top-header-1row { top: 76px !important; }
+  .explore-slider-wrapper.top-header-2rows { top: 122px !important; }
+  .explore-slider-wrapper.routines-page-content { top: 16px !important; }
+  .kiosk-device-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-device-card { min-height: 174px; }
+  .home-device-art { height: 58px; min-height: 58px; }
+  .home-device-art img { max-height: 58px; }
+  .home-device-copy h3 { font-size: 14px; line-height: 1.35; }
+  .home-device-copy p { font-size: 12px; }
+  .home-summary-panel { display: grid; grid-template-columns: minmax(0, 1fr) 180px; align-items: center; gap: 16px; padding: 12px 16px; }
+  .home-summary-panel h1 { font-size: 16px; line-height: 1.3; }
+  .home-summary-panel > dl { margin-top: 0; gap: 6px 10px; }
+  .quick-controls-panel { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 6px 16px; padding: 12px; }
+  .quick-controls-panel > header { grid-column: 1; margin-bottom: 0; }
+  .quick-controls-panel > p { grid-column: 1; margin-bottom: 0; }
+  .quick-controls-panel > .quick-controls-grid { grid-column: 2; grid-row: 1 / span 3; align-items: center; }
+  .quick-controls-panel > .quick-controls-grid button { min-height: 72px; padding-block: 8px; }
+  .quick-controls-panel > [role="status"] { grid-column: 1 / -1; }
+  .routine-form-dialog { width: calc(100% - 32px); max-width: 944px; }
+  .routine-form-panel { max-width: none; height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); padding: 16px 20px; }
+  .routine-form-fields { display: grid; grid-template-columns: minmax(260px, .85fr) minmax(0, 1.15fr); gap: 16px 22px; align-items: start; }
+  .routine-form-fields > div { min-width: 0; margin-block: 0; grid-column: 1; }
+  .routine-form-fields > div:last-child { grid-column: 2; grid-row: 1 / span 12; }
+  .routine-form-fields .schedule-time-fields { grid-template-columns: minmax(0, 1fr); }
+  .routine-form-panel button, .routine-form-panel input, .routine-form-panel select { min-height: 44px; }
+  .routine-form-panel button[aria-label], .routine-form-panel button[title] { min-width: 44px; }
+  .routine-form-footer { padding-top: 10px; }
+  .routine-form-summary { padding-block: 6px; }
+  .signin-screen > header { padding-block: 8px !important; }
+  .signin-screen > main { padding-block: 10px; flex-grow: 0; }
+  .signin-screen > main h1 { margin-bottom: 14px; }
+  .signin-screen > footer { padding-block: 6px; }
+  .signin-screen button { min-height: 44px; }
+  .routine-history, .routine-more, .routines-filter-chips button { min-height: 44px; }
+  .routine-more { min-width: 44px; }
+  .routine-reference-switch { min-width: 44px; min-height: 44px; }
+}
+
+/* A docked software keyboard or a resized browser must leave every tab usable. */
+@media (min-width: 900px) and (max-width: 1180px) and (max-height: 440px) and (orientation: landscape) {
+  .nav-bar-responsive { gap: 2px !important; padding: 4px 8px !important; }
+  .nav-bar-responsive .nav-item-btn { height: 46px !important; min-height: 46px; padding: 2px !important; }
+  .nav-bar-responsive .nav-item-btn svg { width: 20px; height: 20px; }
+  .nav-bar-responsive .nav-item-btn span { font-size: 11px; }
+  .routine-form-panel { padding: 10px 16px; }
+  .routine-form-panel > div:first-child { padding-bottom: 6px; }
+  .routine-form-summary { padding-block: 4px; }
+}
+
+/* Explicit kiosk URL avoids the Pi 3 continuously compositing blur effects and
+   decorative animation. Loading/progress text and all state checks remain. */
+html[data-kiosk="true"] *, html[data-kiosk="true"] *::before, html[data-kiosk="true"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+html[data-kiosk="true"] dialog::backdrop { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+html[data-kiosk="true"] :is(button, select, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), summary, a[href]) {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+html[data-kiosk="true"] :is(button[aria-label], button[title]) { min-width: 44px; }
+html[data-kiosk="true"] :is(button, input, select, textarea, a, summary):focus-visible { outline: 3px solid #0284c7; outline-offset: 2px; }
+html[data-kiosk="true"] ::-webkit-scrollbar { width: 10px; height: 10px; }
+html[data-kiosk="true"] ::-webkit-scrollbar-thumb { background: #8caabb; }
+html[data-kiosk="true"] ::-webkit-scrollbar-track { background: #e5eef3; }
+
+.shared-modal { overflow: hidden; padding: 0; }
+.shared-modal-header { position: sticky; top: 0; z-index: 1; flex-shrink: 0; background: white; padding: 20px 20px 12px; border-bottom: 1px solid #e2e8f0; }
+.shared-modal-body { min-height: 0; overflow-y: auto; padding: 8px 20px 20px; overscroll-behavior: contain; }
+.shared-modal[open] { display: flex; flex-direction: column; }
+.routine-form-scroll { min-height: 0; flex: 1 1 0; overflow-y: auto; overscroll-behavior: contain; }
+.routine-form-fields { min-inline-size: 0; }

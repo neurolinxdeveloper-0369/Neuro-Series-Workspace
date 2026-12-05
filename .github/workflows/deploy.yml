@@ -56,6 +56,9 @@ jobs:
       - name: Test Frontend Authentication
         run: npm test
 
+      - name: Test Raspberry Pi kiosk launcher
+        run: npm run test:kiosk
+
       - name: Install Server Dependencies
         run: npm --prefix server ci
 

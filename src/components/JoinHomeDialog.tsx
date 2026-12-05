@@ -107,7 +107,7 @@ export function JoinHomeDialog({ initialCode, onJoined, onClose }: {
         <header className="flex shrink-0 items-start gap-3 border-b border-sky-50 p-5 pb-4 sm:px-6">
           <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-sky-50 text-sky-600"><UserRoundPlus size={23} /></span>
           <div className="min-w-0 flex-1"><h2 id="join-title" className="text-xl font-bold">Join a home</h2><p id="join-description" className="mt-1 text-sm leading-relaxed text-slate-500">Scan an invitation QR code or paste a link to get started.</p></div>
-          <button type="button" onClick={onClose} disabled={busy} aria-label="Close join home" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-50 text-slate-500 disabled:opacity-40"><X size={20} /></button>
+          <button type="button" onClick={onClose} disabled={busy} aria-label="Close join home" className="grid size-11 shrink-0 place-items-center rounded-full bg-slate-50 text-slate-500 disabled:opacity-40"><X size={20} /></button>
         </header>
         <div className="space-y-4 overflow-y-auto p-5 sm:px-6">
           {joinedHomeId ? (

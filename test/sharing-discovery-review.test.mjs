@@ -9,7 +9,7 @@ import { otaEligibility, otaSelectionReview } from '../src/utils/otaSelection.ts
 import { buildHomeInvitationUrl, parseHomeInvitationCode } from '../src/utils/homeInvitation.ts';
 import { notificationSnapshot } from '../src/utils/notificationState.ts';
 
-const sources = new Map(await Promise.all(['PermissionEditor','InviteMemberModal','JoinHomeDialog','HomeInviteQrScanner','ExploreScreen','MenuTabContent','HelpCenter','NotificationCenter','OtaScreen','OtaDatabaseBrowser'].map(async name => {
+const sources = new Map(await Promise.all(['PermissionEditor','InviteMemberModal','JoinHomeDialog','HomeInviteQrScanner','ExploreScreen','MenuTabContent','HelpCenter','NotificationCenter','OtaScreen','OtaDatabaseBrowser','OtaDatabasePanel'].map(async name => {
   const source = await readFile(new URL('../src/components/'+name+'.tsx',import.meta.url),'utf8');
   const code = (await transformWithOxc(source,name+'.tsx',{jsx:{runtime:'classic',pragma:'fixtureJsx',pragmaFrag:'Fragment'}})).code.replace(/^import [^\n]*\n/gm,'').replace(/^export default /gm,'').replace(/^export /gm,'');
   return [name,{code,source}];
@@ -43,7 +43,7 @@ function fixture(name,props={},overrides={}) {
     Capacitor:{isNativePlatform:()=>!!overrides.native},Camera:overrides.Camera||{},QRCode:{toDataURL:async()=> 'data:image/png;fixture'},
     Browser:{open:async payload=>calls.browser.push(payload)},getAssetUrl:value=>value,
     navigator:{clipboard:{writeText:async value=>calls.clipboard.push(value)},...overrides.navigator},
-    document:{activeElement:null,hidden:false,visibilityState:'visible',addEventListener,removeEventListener,getElementById:()=>new Element()},
+    document:{documentElement:{dataset:{kiosk:overrides.kiosk?'true':undefined}},activeElement:null,hidden:false,visibilityState:'visible',addEventListener,removeEventListener,getElementById:()=>new Element()},
     window:{setInterval:setTimer,clearInterval:id=>timers.delete(id),setTimeout:setTimer,clearTimeout:id=>timers.delete(id),addEventListener,removeEventListener,matchMedia:()=>({matches:reduced})},
     setInterval:setTimer,clearInterval:id=>timers.delete(id),setTimeout:setTimer,clearTimeout:id=>timers.delete(id),
     sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
@@ -52,7 +52,7 @@ function fixture(name,props={},overrides={}) {
     otaApi:{request:async(path,body)=>{calls.requests.push({path,body});return overrides.otaRequest?.(path,body)??{devices:[],jobs:[]};}},
     fetch:async(...args)=>{calls.fetch.push(args);if(!overrides.fetch)throw new Error('Network disabled in fixture');return overrides.fetch(...args);},
   });
-  vm.runInContext(sources.get(name).code+'\nglobalThis.Component='+name+';',context);
+  vm.runInContext(sources.get(name).code+'\nglobalThis.Component='+(overrides.component||name)+';',context);
   const render=()=>{cursor=0;effects=[];tree=context.Component(props);const pending=effects;effects=[];pending.forEach(fn=>fn());};
   const nodes=()=>{const out=[];const walk=node=>{if(Array.isArray(node))return node.forEach(walk);if(!node||typeof node!=='object')return;if(node.type)out.push(node);walk(node.props?.children);};walk(tree);return out;};
   render();
@@ -126,6 +126,12 @@ test('Explore collection transitions reset only their containing main and do not
   f.button('← Back to Explore').props.onClick();f.render();assert.equal(main.scrollTop,0);assert.equal(unrelatedMain.scrollTop,123);assert.equal(f.calls.scrollIntoView,0);f.unmount();
 });
 
+test('kiosk Explore does not start automatic rotation but manual slides and full collections still work',()=>{
+  const f=fixture('ExploreScreen',{}, {kiosk:true});assert.equal(f.timers.size,0);assert.match(f.text(),/Slides stay still on this display/);assert.equal(f.button('Pause inspiration slides'),undefined);
+  f.nodes().find(node=>node.props['aria-label']==='Show slide 2').props.onClick();f.render();assert.equal(f.nodes().find(node=>node.props.className==='explore-hero-track').props.style.transform,'translateX(-100%)');assert.equal(f.timers.size,0);
+  f.nodes().find(node=>node.props['aria-label']==='View all automation concepts').props.onClick();f.render();assert.match(f.text(),/Automation concepts.*No installable templates/);f.button('← Back to Explore').props.onClick();f.render();assert.equal(f.timers.size,0);f.unmount();
+});
+
 test('Menu integrations distinguish connected, available app features, and unavailable connections',()=>{
   const f=fixture('MenuTabContent',{isSignedIn:true,onBrowse(){},onJoin(){},onSettings(){},onHelp(){}});f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('Integrations')).props.onClick();f.render();assert.match(f.text(),/Connected services.*No third-party.*Available in Neuro Touch.*not third-party connections.*Coming soon/);assert.equal(f.nodes().some(node=>node.type==='button'&&flattenText(node)==='Connect'),false);
 });
@@ -169,6 +175,14 @@ test('owned-home database browser distinguishes an empty owner tree and ignores 
   const f=fixture('OtaDatabaseBrowser',{isActive:true,revision:0,deletionBusy:false,onReviewDelete:()=>deletions++},{otaRequest:async path=>path.includes('/users?')?{users,total:2}:path.includes('/user-a/homes')?oldHomes.promise:path.includes('/user-b/homes')?{homes:[]}:assert.fail('Unexpected browse request '+path)});
   f.advance(0);await settle();f.render();f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('First owner')).props.onClick();f.render();f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('Shared member only')).props.onClick();f.render();await settle();f.render();assert.match(f.text(),/no owned homes.*may still be a member/);
   oldHomes.resolve({homes:[{id:'private-old-home',name:'Old owner private home',rooms:1,devices:1}]});await settle();f.render();assert.doesNotMatch(f.text(),/Old owner private home/);assert.equal(deletions,0);assert.equal(f.calls.requests.some(call=>call.body),false);f.unmount();
+});
+
+test('long OTA deletion review isolates scrolling content from cancellation and final action controls',()=>{
+  let closed=0;const preview={kind:'rooms',id:'fixture-record',label:'Fixture room',summary:'Review only',confirmation:'fixture-record',expiresAt:new Date(Date.now()+60000).toISOString(),warnings:['Service records only'],impact:Array.from({length:30},(_,i)=>({label:'Fixture impact '+i,count:i})),token:'fixture-only'};
+  const f=fixture('OtaDatabasePanel',{preview,onClose:()=>closed++,onDeleted(){assert.fail('No deletion is authorized in this review');}},{component:'DeleteRecordDialog'});
+  const dialog=f.nodes().find(node=>node.type==='dialog'),children=dialog.props.children.filter(Boolean),body=children.find(node=>node.props?.className==='ota-db-dialog-body');
+  assert.ok(children.find(node=>node.type==='header'));assert.ok(children.find(node=>node.type==='footer'));assert.ok(body);assert.match(flattenText(body),/Fixture impact 29/);assert.doesNotMatch(flattenText(body),/Permanently delete|Keep record/);assert.equal(f.button('Permanently delete').props.disabled,true);
+  f.button('Keep record').props.onClick();assert.equal(closed,1);assert.equal(f.calls.requests.length,0);f.unmount();
 });
 
 test('public policy and deletion pages retain mobile viewport, intrinsic wrapping, and a separate real deletion path',async()=>{

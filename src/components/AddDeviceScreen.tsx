@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import './DeviceKioskLayouts.css';
 import { 
   ChevronLeft, 
   Search, 
@@ -1109,7 +1110,7 @@ export const AddDeviceScreen = ({
   if (!isOpen) return null;
 
   if (!nativeProvisioning) return (
-    <div className="app-screen screen-top-container fixed inset-0 z-50 flex flex-col overflow-y-auto">
+    <div className="app-screen device-setup-screen screen-top-container fixed inset-0 z-50 flex flex-col overflow-y-auto">
       <section className="mx-auto flex w-full max-w-md flex-1 shrink-0 flex-col p-5 sm:p-6">
         <header className="mb-6 flex items-center gap-4">
           <button type="button" aria-label="Back" data-screen-back onClick={() => {
@@ -1156,7 +1157,7 @@ export const AddDeviceScreen = ({
 
   return (
     <div 
-      className={`app-screen screen-top-container fixed inset-0 z-50 w-full h-full ${currentView === 'provision_success' ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'} flex flex-col font-sans select-none animate-in fade-in duration-200`}
+      className={`app-screen device-setup-screen screen-top-container fixed inset-0 z-50 w-full h-full ${currentView === 'provision_success' ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'} flex flex-col font-sans select-none animate-in fade-in duration-200`}
     >
       
       {/* ------------------- VIEW 1: MAIN ADD DEVICE SCREEN ------------------- */}
@@ -1371,10 +1372,10 @@ export const AddDeviceScreen = ({
 
       {/* ------------------- VIEW 3: LIVE CAMERA QR SCANNER (Reference media_1794034114279.jpg) ------------------- */}
       {currentView === 'qr_scanner' && (
-        <div className="w-full max-w-md mx-auto flex-1 shrink-0 flex flex-col justify-between p-5 sm:p-6 pb-8 animate-in fade-in duration-200">
-          <div>
+        <div className="device-setup-qr w-full max-w-md mx-auto flex-1 shrink-0 flex flex-col justify-between p-5 sm:p-6 pb-8 animate-in fade-in duration-200">
+          <div className="device-setup-qr-content">
             {/* Header */}
-            <div className="relative flex items-center justify-between mb-4 pt-2">
+            <div className="device-setup-qr-header relative flex items-center justify-between mb-4 pt-2">
               <button
                 onClick={() => {
                   stopCamera();
@@ -1400,7 +1401,7 @@ export const AddDeviceScreen = ({
             </div>
 
             {/* Live Camera Viewfinder Card with corner brackets */}
-            <div className="w-full aspect-[4/3] sm:aspect-square bg-slate-50 rounded-[32px] overflow-hidden relative shadow-md border border-slate-200/80 mb-4 flex items-center justify-center">
+            <div className="device-setup-qr-viewfinder w-full aspect-[4/3] sm:aspect-square bg-slate-50 rounded-[32px] overflow-hidden relative shadow-md border border-slate-200/80 mb-4 flex items-center justify-center">
               
               <video
                 ref={videoRef}
@@ -1457,7 +1458,7 @@ export const AddDeviceScreen = ({
             </div>
 
             {/* Guidance Text & Neuro Touch QR sample */}
-            <div className="text-center px-4 space-y-2 mb-6">
+            <div className="device-setup-qr-guidance text-center px-4 space-y-2 mb-6">
               <p className="text-xs sm:text-sm text-slate-500 font-medium leading-relaxed">
                 Find the QR code on your {activeModel.name} that looks like the image below.
               </p>
@@ -1706,8 +1707,8 @@ export const AddDeviceScreen = ({
 
       {/* ------------------- VIEW 6: PROVISIONING CONFIRMATION & SUCCESS ------------------- */}
       {currentView === 'provision_success' && (
-        <div className="w-full max-w-md mx-auto min-h-0 flex-1 flex flex-col p-5 sm:p-6 animate-in fade-in zoom-in-95 duration-200" style={{ paddingBottom: 'calc(1.25rem + var(--nav-inset-bottom, 0px))' }}>
-          <div className="min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center py-6">
+        <div className="device-setup-success w-full max-w-md mx-auto min-h-0 flex-1 flex flex-col p-5 sm:p-6 animate-in fade-in zoom-in-95 duration-200" style={{ paddingBottom: 'calc(1.25rem + var(--nav-inset-bottom, 0px))' }}>
+          <div className="device-setup-success-copy min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center py-6">
             
             {/* Success Animated Badge */}
             <div className="w-20 h-20 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600 mb-5 shadow-lg shadow-emerald-500/20">
@@ -1720,7 +1721,7 @@ export const AddDeviceScreen = ({
           </div>
 
           {/* Finish & View Dashboard */}
-          <div className="shrink-0 pt-4">
+          <div className="device-setup-success-actions shrink-0 pt-4">
             {verifiedDevice && onOpenDevice && <button type="button" onClick={() => {
               if (!isSetupCurrent(setupGeneration.current) || verifiedDevice.home_id !== homeId) return;
               onOpenDevice(verifiedDevice); onClose();

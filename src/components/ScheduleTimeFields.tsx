@@ -7,7 +7,7 @@ export function ScheduleTimeFields({ onTime, offTime, offEnabled, onOnTimeChange
   disabled?: boolean;
 }) {
   const id = useId();
-  return <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+  return <div className="schedule-time-fields grid grid-cols-1 gap-2.5 sm:grid-cols-2">
     <div className="rounded-xl border border-sky-200/80 bg-white p-2.5 shadow-2xs">
       <label htmlFor={id + '-on'} className="mb-1 block text-[11px] font-bold text-slate-700">Turn ON Time (IST)</label>
       <div className="flex items-center gap-1.5">

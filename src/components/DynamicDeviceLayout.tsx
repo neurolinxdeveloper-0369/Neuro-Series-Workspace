@@ -1,4 +1,5 @@
 import { ApplianceIcon } from './ApplianceIcon';
+import './DeviceKioskLayouts.css';
 import { SwitchCommandState } from '../../server/src/utils/switch-command-state';
 import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, registeredEndpointProfile } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
@@ -550,7 +551,7 @@ export const TouchPanelLayout = ({
   if (editingIndex !== null && typeof document !== 'undefined') {
     return createPortal(
       <div 
-        className="app-screen fixed inset-0 z-[100] flex flex-col overflow-hidden animate-in fade-in slide-in-from-right-3 duration-200"
+        className="app-screen switch-editor-screen fixed inset-0 z-[100] flex flex-col overflow-hidden animate-in fade-in slide-in-from-right-3 duration-200"
       >
         {/* Dedicated Screen Top Header */}
         <header className="screen-top-header w-full bg-white/90 border-b border-white/80 px-4 sm:px-6 py-3 flex items-center justify-between flex-shrink-0 shadow-xs z-10">
@@ -584,10 +585,10 @@ export const TouchPanelLayout = ({
         </header>
 
         {/* Dedicated Screen Scrollable Body */}
-        <main className="min-h-0 flex-1 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-3.5 max-w-2xl mx-auto w-full pb-[calc(2.5rem+max(var(--android-nav-bottom,0px),env(safe-area-inset-bottom,0px)))]">
+        <main className="switch-editor-body min-h-0 flex-1 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-3.5 max-w-2xl mx-auto w-full pb-[calc(2.5rem+max(var(--android-nav-bottom,0px),env(safe-area-inset-bottom,0px)))]">
           
           {/* Live Switch Preview Card */}
-          <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs flex items-center justify-between">
+          <div className="switch-editor-preview bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs flex items-center justify-between">
             <div className="flex items-center gap-3.5">
               <div className="relative rounded-full aspect-square w-16 h-16 bg-[#298fb6] border-2 border-white ring-4 ring-[#0284c7] flex items-center justify-center shadow-[0_0_18px_rgba(2,132,199,0.35)]">
                 {draftIconPath ? (
@@ -616,7 +617,7 @@ export const TouchPanelLayout = ({
           />
 
           {/* Switch Name Input Field */}
-          <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2">
+          <div className="switch-editor-name bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2">
             <label htmlFor={switchNameId} className="text-xs font-bold text-slate-700 block">
               Switch Name
             </label>
@@ -653,7 +654,7 @@ export const TouchPanelLayout = ({
           </div>
 
           {/* Quick Preset Labels */}
-          <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2.5">
+          <div className="switch-editor-presets bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-700">
                 Quick Preset Names:
@@ -699,7 +700,7 @@ export const TouchPanelLayout = ({
           </div>
 
           {/* Appliance Icon Picker */}
-          <div className="bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-3">
+          <div className="switch-editor-icons bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-slate-700">
                 Select Icon ({HARDWARE_ICONS.length} Appliance Icons)
@@ -735,7 +736,7 @@ export const TouchPanelLayout = ({
             {iconSearch.trim() && <p role="status" className="text-xs leading-relaxed text-slate-600">{filteredIcons.length ? `${filteredIcons.length} matching appliance icons.` : `No appliance icons match “${iconSearch.trim()}”. Try fan, light or socket, or clear the search.`} The default power icon is a separate reset option.</p>}
 
             {/* Grid of transparent PNG icons */}
-            <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-3 max-h-80 overflow-y-auto p-3 bg-sky-50 rounded-2xl border border-slate-200/80">
+            <div className="switch-editor-icon-grid grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-3 max-h-80 overflow-y-auto p-3 bg-sky-50 rounded-2xl border border-slate-200/80">
               {/* Default Power Icon */}
               <button
                 type="button"
@@ -777,7 +778,7 @@ export const TouchPanelLayout = ({
           </div>
 
           </main>
-        <footer className="flex shrink-0 items-center gap-3 border-t border-sky-100 bg-[var(--app-background)] px-4 pt-3" style={{ paddingBottom: 'calc(0.75rem + var(--nav-inset-bottom))' }}>
+        <footer className="switch-editor-footer flex shrink-0 items-center gap-3 border-t border-sky-100 bg-[var(--app-background)] px-4 pt-3" style={{ paddingBottom: 'calc(0.75rem + var(--nav-inset-bottom))' }}>
             <button
               type="button"
               onClick={() => setEditingIndex(null)}
@@ -800,7 +801,7 @@ export const TouchPanelLayout = ({
   }
 
   return (
-    <div className="w-full select-none">
+    <div className="device-touch-controls w-full select-none">
       {/* Top Header: Heading Name with Capacitive Touch Panel & Batch Actions */}
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-sky-200/50">
         <div className="flex items-center gap-2">
@@ -1071,7 +1072,7 @@ export const EnergyMeterLayout = ({
   );
 
   return (
-    <div className="relative bg-white text-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm select-none space-y-4">
+    <div className="device-meter-screen relative bg-white text-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm select-none space-y-4">
       {/* Toast Notification Banner */}
       {toastMessage && (
         <div className="absolute top-3 left-4 right-4 z-40 bg-sky-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-sm border border-sky-400/40 flex items-center justify-between backdrop-blur-md animate-fade-in">
@@ -1132,6 +1133,7 @@ export const EnergyMeterLayout = ({
       )}
 
       {/* Hero Card: Total Accumulated Energy (kWh / Wh) + Dedicated Reset Action */}
+      <div className="device-meter-summary space-y-4">
       <section aria-label="Active power reading" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 sm:p-5">
         <h3 className="text-sm font-semibold text-emerald-900">Active power</h3>
         <p className="mt-1 text-3xl font-extrabold text-slate-900">{Number.isFinite(power) ? reading(power, 2) : 'No data'} <span className="text-base font-semibold">W</span></p>
@@ -1169,6 +1171,7 @@ export const EnergyMeterLayout = ({
 
           </div>
         </div>
+      </div>
       </div>
       <p role="status" className="rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">{isOnline ? 'Values are last reported readings; Online describes the connection, not measurement freshness.' : 'Offline — these last reported readings may be stale.'} {typeof device?.energy_reported_at === 'string' && Number.isFinite(Date.parse(device.energy_reported_at)) && Date.parse(device.energy_reported_at) <= Date.now() + 5000 ? 'Last energy report: ' + new Date(device.energy_reported_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST.' : 'Last energy reading time is unavailable.'}</p>
 
@@ -1394,8 +1397,8 @@ export const EnergyMeterLayout = ({
 
       {/* Confirmation Dialog Modal for Hardware Energy Reset */}
       {showResetModal && createPortal(
-        <div className="fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in select-none">
-          <div className="bg-slate-50 border border-slate-200 rounded-3xl p-6 max-w-sm w-full shadow-sm space-y-4">
+        <div className="device-meter-reset-overlay fixed inset-0 z-50 bg-slate-300/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in select-none">
+          <div className="device-meter-reset-dialog bg-slate-50 border border-slate-200 rounded-3xl p-6 max-w-sm w-full shadow-sm space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-sky-500/20 text-sky-700 flex items-center justify-center border border-sky-500/30 mx-auto">
               <RotateCcw className="w-6 h-6" />
             </div>
