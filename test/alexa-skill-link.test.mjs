@@ -8,6 +8,10 @@ import { getAlexaSkillLink } from '../src/utils/alexaSkillLink.ts';
 
 const asin = 'B0TEST1234'; // Fictional fixture, never a production configuration.
 const url = `https://www.amazon.in/dp/${asin}`;
+test('app defaults to the published Neuro Touch skill without requiring deployment variables', () => {
+  assert.equal(getAlexaSkillLink(), 'https://www.amazon.in/dp/B0HC1D19TH');
+});
+
 test('Alexa public ASIN and IN/US store links resolve to the specific skill, stripping tracking', () => {
   assert.equal(getAlexaSkillLink({ VITE_ALEXA_SKILL_ASIN: ' b0test1234 ' }), url);
   assert.equal(getAlexaSkillLink({ VITE_ALEXA_SKILL_URL: `https://www.amazon.in/Neuro-Touch/dp/${asin}?ref=fixture` }), url);

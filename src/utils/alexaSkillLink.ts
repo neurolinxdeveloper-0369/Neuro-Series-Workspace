@@ -4,6 +4,7 @@ export interface AlexaSkillLinkConfig {
 }
 
 const validAsin = (value: string) => /^B[A-Z0-9]{9}$/.test(value);
+const neuroTouchSkillAsin = 'B0HC1D19TH';
 const storeHosts = new Set(['amazon.in', 'www.amazon.in', 'amazon.com', 'www.amazon.com']);
 const alexaHosts = new Set(['alexa.amazon.com', 'alexa.amazon.in']);
 
@@ -28,6 +29,9 @@ export function getAlexaSkillLink(config?: AlexaSkillLinkConfig): string | null 
     } catch { /* Missing or malformed configuration never opens an unrelated page. */ }
     return null;
   }
-  const asin = typeof values.VITE_ALEXA_SKILL_ASIN === 'string' ? values.VITE_ALEXA_SKILL_ASIN.trim().toUpperCase() : '';
+  const configuredAsin = typeof values.VITE_ALEXA_SKILL_ASIN === 'string' ? values.VITE_ALEXA_SKILL_ASIN.trim().toUpperCase() : '';
+  // Web, Docker and native builds share the published skill when no override is set.
+  // Explicit configuration stays strict so an invalid URL/ASIN cannot open another skill.
+  const asin = configuredAsin || (config === undefined ? neuroTouchSkillAsin : '');
   return validAsin(asin) ? `https://www.amazon.in/dp/${asin}` : null;
 }
