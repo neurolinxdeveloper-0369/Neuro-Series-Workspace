@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+env:
+  VITE_ALEXA_SKILL_ASIN: ${{ vars.ALEXA_SKILL_ASIN }}
+  VITE_ALEXA_SKILL_URL: ${{ vars.ALEXA_SKILL_URL }}
+
 jobs:
   build-android:
     name: Build Android APK

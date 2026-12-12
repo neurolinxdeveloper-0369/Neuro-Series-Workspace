@@ -16,6 +16,8 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
+  VITE_ALEXA_SKILL_ASIN: ${{ vars.ALEXA_SKILL_ASIN }}
+  VITE_ALEXA_SKILL_URL: ${{ vars.ALEXA_SKILL_URL }}
 
 jobs:
   build-and-test:
@@ -113,6 +115,8 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           build-args: |
             BUILD_REVISION=${{ github.sha }}
+            VITE_ALEXA_SKILL_ASIN=${{ vars.ALEXA_SKILL_ASIN }}
+            VITE_ALEXA_SKILL_URL=${{ vars.ALEXA_SKILL_URL }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

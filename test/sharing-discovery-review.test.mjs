@@ -42,6 +42,7 @@ function fixture(name,props={},overrides={}) {
     homeApi:{getInvitations:async()=>[],getMembers:async()=>[],getHomes:async()=>[],...overrides.homeApi},
     Capacitor:{isNativePlatform:()=>!!overrides.native},Camera:overrides.Camera||{},QRCode:{toDataURL:async()=> 'data:image/png;fixture'},
     Browser:{open:async payload=>calls.browser.push(payload)},getAssetUrl:value=>value,
+    VoiceIntegrationPanel:'VoiceIntegrationPanel',getAlexaSkillLink:()=>null,openAlexaSkillLink:async()=>{},
     navigator:{clipboard:{writeText:async value=>calls.clipboard.push(value)},...overrides.navigator},
     document:{documentElement:{dataset:{kiosk:overrides.kiosk?'true':undefined}},activeElement:null,hidden:false,visibilityState:'visible',addEventListener,removeEventListener,getElementById:()=>new Element()},
     window:{setInterval:setTimer,clearInterval:id=>timers.delete(id),setTimeout:setTimer,clearTimeout:id=>timers.delete(id),addEventListener,removeEventListener,matchMedia:()=>({matches:reduced})},
@@ -132,8 +133,11 @@ test('kiosk Explore does not start automatic rotation but manual slides and full
   f.nodes().find(node=>node.props['aria-label']==='View all automation concepts').props.onClick();f.render();assert.match(f.text(),/Automation concepts.*No installable templates/);f.button('← Back to Explore').props.onClick();f.render();assert.equal(f.timers.size,0);f.unmount();
 });
 
-test('Menu integrations distinguish connected, available app features, and unavailable connections',()=>{
-  const f=fixture('MenuTabContent',{isSignedIn:true,onBrowse(){},onJoin(){},onSettings(){},onHelp(){}});f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('Integrations')).props.onClick();f.render();assert.match(f.text(),/Connected services.*No third-party.*Available in Neuro Touch.*not third-party connections.*Coming soon/);assert.equal(f.nodes().some(node=>node.type==='button'&&flattenText(node)==='Connect'),false);
+test('Menu opens Voice Integration without claiming a linked account and keeps app features accessible',()=>{
+  const f=fixture('MenuTabContent',{isSignedIn:true,onBrowse(){},onJoin(){},onSettings(){},onHelp(){}});f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('Integrations')).props.onClick();f.render();
+  assert.ok(f.nodes().some(node=>node.type==='Modal'&&node.props.title==='Voice Integration'));
+  const panel=f.nodes().find(node=>node.type==='VoiceIntegrationPanel');assert.ok(panel);assert.equal(panel.props.skillUrl,null);assert.equal(typeof panel.props.onOpenSkill,'function');
+  assert.match(f.text(),/Available in Neuro Touch/);assert.doesNotMatch(f.text(),/account connected|account linked|coming soon/i);assert.equal(f.nodes().some(node=>node.type==='button'&&flattenText(node)==='Connect'),false);
 });
 
 test('support summary is allowlisted and copying needs review plus a user gesture',async()=>{
