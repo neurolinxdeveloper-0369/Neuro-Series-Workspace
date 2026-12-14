@@ -1252,25 +1252,25 @@ export const AddDeviceScreen = ({
 
       {/* ------------------- VIEW 2: "What kind of device?" (Catalog) ------------------- */}
       {view === 'catalog' && (
-        <div className="w-full max-w-md mx-auto flex-1 shrink-0 flex flex-col justify-between p-4 sm:p-6 pb-8">
+        <div className="w-full min-w-0 max-w-md mx-auto flex-1 shrink-0 flex flex-col justify-between p-4 sm:p-6 pb-8">
           <div>
             {/* Header */}
-            <div className="relative flex items-center justify-between mb-4 pt-2">
+            <div className="relative flex items-center justify-between gap-2 mb-4 pt-2">
               <button
                 onClick={() => catalogOnly ? onClose() : setCurrentView('main')}
-                className="w-10 h-10 rounded-full bg-white flex items-center justify-center text-slate-800 shadow-sm hover:bg-slate-100 transition-colors cursor-pointer"
+                className="w-10 h-10 shrink-0 rounded-full bg-white flex items-center justify-center text-slate-800 shadow-sm hover:bg-slate-100 transition-colors cursor-pointer"
                 aria-label="Back" data-screen-back
               >
                 <ChevronLeft className="w-6 h-6" strokeWidth={2.5} />
               </button>
 
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+              <h1 className="min-w-0 text-center text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
                 What kind of device?
               </h1>
 
               <button
                 onClick={() => setIsSearchActive(!isSearchActive)}
-                className="w-10 h-10 rounded-full bg-white flex items-center justify-center text-slate-800 shadow-sm hover:bg-slate-100 transition-colors cursor-pointer"
+                className="w-10 h-10 shrink-0 rounded-full bg-white flex items-center justify-center text-slate-800 shadow-sm hover:bg-slate-100 transition-colors cursor-pointer"
                 aria-label="Search"
               >
                 <Search className="w-5 h-5 text-slate-800" strokeWidth={2.2} />
@@ -1298,17 +1298,19 @@ export const AddDeviceScreen = ({
             )}
 
             {/* Category Tabs */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-3 select-none" aria-label="Device categories">
+            <div className="device-catalog-categories flex min-w-0 items-center gap-2 overflow-x-auto pb-3 mb-3 select-none" aria-label="Device categories">
               {CATEGORIES.map((cat) => {
                 const isSelected = selectedCategory === cat;
                 return (
                   <button
                     key={cat}
+                    type="button"
+                    aria-pressed={isSelected}
                     onClick={() => {
                       setSelectedCategory(cat);
                       setSearchQuery('');
                     }}
-                    className={`px-3 py-1 text-sm font-semibold tracking-tight whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`shrink-0 px-3 py-1 text-sm font-semibold tracking-tight whitespace-nowrap transition-colors cursor-pointer ${
                       isSelected
                         ? 'text-slate-900 font-extrabold border-b-2 border-slate-900 pb-0.5'
                         : 'text-slate-400 hover:text-slate-600 font-medium'
@@ -1336,21 +1338,21 @@ export const AddDeviceScreen = ({
                     }}
                     className="group flex w-full items-center justify-between gap-2 p-4 text-left sm:p-5 hover:bg-slate-50/80"
                   >
-                    <div className="flex items-center gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
                       <div className="w-10 h-10 rounded-xl bg-slate-100/90 flex items-center justify-center text-slate-700 flex-shrink-0 group-hover:scale-105 transition-transform">
                         <Icon className="w-5 h-5 text-slate-700" strokeWidth={2.1} />
                       </div>
-                      <div>
-                        <div className="font-semibold text-slate-900 text-sm sm:text-base">
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words font-semibold text-slate-900 text-sm sm:text-base">
                           {item.name}
                         </div>
-                        <div className="text-xs text-slate-600 font-mono mt-0.5">
+                        <div className="break-all text-xs text-slate-600 font-mono mt-0.5">
                           {item.ssidFormat}
                         </div>
                       </div>
                     </div>
                     {catalogOnly
-                      ? <span className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{controlAvailable ? 'Model controls' : 'Firmware-dependent'}</span>
+                      ? <span className="max-w-24 shrink-0 rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{controlAvailable ? 'Model controls' : 'Firmware-dependent'}</span>
                       : <ChevronRight className="w-4 h-4 shrink-0 text-slate-500" strokeWidth={2.2} />}
                   </Entry>
                 );
