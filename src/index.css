@@ -49,7 +49,7 @@
 .search-input-responsive::placeholder, .search-kbd-responsive { color: #475569; }
 .search-icon-responsive { color: #0369a1; }
 .search-kbd-responsive { background: #f1f5f9; border-color: #e2e8f0; }
-.explore-slider-wrapper { scrollbar-width: thin; overscroll-behavior-y: contain; }
+.explore-slider-wrapper { overscroll-behavior-y: contain; }
 
 /* =========================================================================
    Responsive Navigation Bar:
@@ -465,22 +465,6 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
 .animate-eq-2 { animation: bounceEq 0.8s ease-in-out infinite 0.2s; }
 .animate-eq-3 { animation: bounceEq 1.4s ease-in-out infinite 0.4s; }
 .animate-eq-4 { animation: bounceEq 0.9s ease-in-out infinite 0.1s; }
-
-/* Subtle custom scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.2);
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
-}
 
 /* Custom device icon styling (layout-panel-top with theme blue fill #0284c7 and white outline mixing with background) */
 .device-icon-custom rect {

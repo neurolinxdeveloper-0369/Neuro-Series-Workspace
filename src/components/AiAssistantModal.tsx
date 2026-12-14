@@ -651,7 +651,7 @@ export const AiAssistantModal = ({
         </div>
 
         {/* Quick Suggestion Chips */}
-        <div className="px-4 py-2 bg-white/50 border-t border-sky-100/60 overflow-x-auto no-scrollbar flex items-center gap-2 flex-shrink-0">
+        <div className="px-4 py-2 bg-white/50 border-t border-sky-100/60 overflow-x-auto flex items-center gap-2 flex-shrink-0">
           {QUICK_PROMPTS.map((prompt) => (
             <button
               key={prompt.label}

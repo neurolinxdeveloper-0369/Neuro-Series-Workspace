@@ -1177,7 +1177,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
             </button>
           </div>
         ) : (
-          <div className="w-full flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar py-0.5">
+          <div className="w-full flex items-center gap-2.5 sm:gap-3 overflow-x-auto py-0.5">
             {/* Search Toggle Button */}
             <button
               type="button"
@@ -2205,7 +2205,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <label className="text-xs font-bold text-slate-700 block mb-1.5">
                   Select Room
                 </label>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   <button
                     type="button"
                     onClick={() => setRoutineDraftRoomId('all')}

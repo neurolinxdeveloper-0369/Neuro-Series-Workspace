@@ -38,7 +38,6 @@
     right: 0 !important;
     bottom: 8px !important;
     padding: 0 16px 20px !important;
-    scrollbar-width: auto;
   }
   .explore-slider-wrapper.top-header-1row { top: 76px !important; }
   .explore-slider-wrapper.top-header-2rows { top: 122px !important; }
@@ -105,9 +104,6 @@ html[data-kiosk="true"] :is(button, select, input:not([type="checkbox"]):not([ty
 }
 html[data-kiosk="true"] :is(button[aria-label], button[title]) { min-width: 44px; }
 html[data-kiosk="true"] :is(button, input, select, textarea, a, summary):focus-visible { outline: 3px solid #0284c7; outline-offset: 2px; }
-html[data-kiosk="true"] ::-webkit-scrollbar { width: 10px; height: 10px; }
-html[data-kiosk="true"] ::-webkit-scrollbar-thumb { background: #8caabb; }
-html[data-kiosk="true"] ::-webkit-scrollbar-track { background: #e5eef3; }
 
 .shared-modal { overflow: hidden; padding: 0; }
 .shared-modal-header { position: sticky; top: 0; z-index: 1; flex-shrink: 0; background: white; padding: 20px 20px 12px; border-bottom: 1px solid #e2e8f0; }

@@ -1,0 +1,38 @@
+/* Shared horizontal and vertical scrollbars for app screens, dialogs and kiosk. */
+:root {
+  --app-scrollbar-color: #0284c7;
+  --app-scrollbar-size: 1px;
+}
+
+/* Standards-only browsers choose their native thin scrollbar width. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--app-scrollbar-color) transparent;
+  }
+}
+
+/* Android WebView, Chromium and Safari support the exact 1px line. Keep the
+   standard properties at auto here so they do not override these dimensions. */
+@supports selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: var(--app-scrollbar-size);
+    height: var(--app-scrollbar-size);
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--app-scrollbar-color);
+    border: 0;
+    border-radius: 9999px;
+  }
+}
