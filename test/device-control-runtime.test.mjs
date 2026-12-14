@@ -178,14 +178,54 @@ test('gate exposes pulse only, guards repeated taps, and never turns a broker re
   f.advance(3001); f.render(); assert.match(f.text(), /No matching device report/);
 });
 
-test('visible switch Edit opens names and device LED settings without sending a hardware command',()=>{
+test('switch customization opens from its icon without visible Edit buttons or LED controls',()=>{
   const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{'1':false},switchReportedAt:{},isOnline:true,lastSeenAt:iso(),canControl:true});
-  const edit=button(f,'Edit Switch 1');assert.ok(edit);edit.props.onClick();f.render();assert.equal(f.calls.length,0);
-  assert.ok(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'));assert.match(f.text(),/Switch Name/);
+  assert.equal(button(f,'Edit Switch 1'),undefined);assert.equal(f.nodes().some(node=>node.type==='button'&&f.textOf(node)==='Edit'),false);
+  assert.doesNotMatch(f.text(),/Capacitive Touch Panel|long-press to customize|Long-press to edit/);
+  const icon=button(f,'Request Switch 1 on');assert.ok(icon);icon.props.onContextMenu({preventDefault(){}});f.render();assert.equal(f.calls.length,0);
+  assert.equal(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'),false);assert.match(f.text(),/Switch Name/);
+});
+
+test('a 500ms switch long press opens name and icon editing without toggling on release',()=>{
+  const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',initialSwitches:{'1':false},isOnline:true,lastSeenAt:iso(),canControl:true});
+  const icon=button(f,'Request Switch 1 on');icon.props.onTouchStart();f.advance(499);f.render();assert.doesNotMatch(f.text(),/Switch Name/);
+  f.advance(1);f.render();assert.match(f.text(),/Switch Name/);assert.equal(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'),false);
+  icon.props.onTouchEnd();icon.props.onClick();assert.equal(f.calls.length,0);f.unmount();
+});
+
+test('offline switch taps never dispatch while long press and context menu retain name and icon editing',()=>{
+  for(const action of ['long press','context menu']){
+    const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',initialSwitches:{'1':false},isOnline:false,lastSeenAt:iso(-60000),canControl:true});
+    const icon=button(f,'Request Switch 1 on');assert.equal(icon.props.disabled,false);assert.equal(icon.props['aria-disabled'],true);
+    icon.props.onClick();assert.equal(f.calls.length,0);
+    if(action==='long press'){icon.props.onTouchStart();f.advance(500);icon.props.onTouchEnd();icon.props.onClick();}
+    else icon.props.onContextMenu({preventDefault(){}});
+    f.render();assert.match(f.text(),/Switch Name/,action);assert.equal(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'),false);assert.equal(f.calls.length,0);f.unmount();
+  }
+});
+
+test('Context Menu and Shift+F10 open switch customization without sending a command',()=>{
+  for(const key of [{key:'ContextMenu',shiftKey:false},{key:'F10',shiftKey:true}]){
+    const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',initialSwitches:{'1':false},isOnline:true,lastSeenAt:iso(),canControl:true});
+    let prevented=0;button(f,'Request Switch 1 on').props.onKeyDown({...key,preventDefault(){prevented++;}});f.render();
+    assert.equal(prevented,1);assert.match(f.text(),/Switch Name/);assert.equal(f.calls.length,0);f.unmount();
+  }
+});
+
+test('switch customization checks current session and channel permissions through captured interaction handlers',()=>{
+  for(const revoke of ['view only','channel removed','session ended']){
+    const props={switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',initialSwitches:{'1':false},isOnline:true,lastSeenAt:iso(),canControl:true};
+    const f=fixture('TouchPanelLayout',props);const icon=button(f,'Request Switch 1 on');icon.props.onTouchStart();
+    if(revoke==='view only')props.canControl=false;
+    else if(revoke==='channel removed')props.allowedChannels=[];
+    else f.invalidate();
+    f.render();f.advance(500);icon.props.onTouchEnd();icon.props.onContextMenu({preventDefault(){}});icon.props.onKeyDown({key:'ContextMenu',shiftKey:false,preventDefault(){}});icon.props.onClick();f.render();
+    assert.doesNotMatch(f.text(),/Switch Name/,revoke);assert.equal(f.calls.length,0);f.unmount();
+  }
 });
 test('actual icon search finds friendly fan artwork, reports counts and offers an explicit no-match state without counting the pinned reset',()=>{
   const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{'1':false},switchReportedAt:{},isOnline:true,lastSeenAt:iso(),canControl:true});
-  button(f,'Edit Switch 1').props.onClick();f.render();
+  button(f,'Request Switch 1 on').props.onContextMenu({preventDefault(){}});f.render();
   const search=()=>f.nodes().find(node=>node.type==='input'&&node.props['aria-label']==='Search appliance icons');
   const labels=new Set(Object.values(HARDWARE_ICON_METADATA).map(item=>item.label));
   const choices=()=>f.nodes().filter(node=>node.type==='button'&&labels.has(node.props['aria-label']));
@@ -198,7 +238,7 @@ test('actual icon search finds friendly fan artwork, reports counts and offers a
 });
 test('switch name has an associated visible label and an explicitly named Clear action',()=>{
   const f=fixture('TouchPanelLayout',{switchCount:4,allowedChannels:[1,2,3,4],modelCode:'TP4',deviceId:'fixture-panel',configDeviceId:'fixture-registration',initialSwitches:{},isOnline:true,lastSeenAt:iso(),canControl:true});
-  button(f,'Edit Switch 1').props.onClick();f.render();const input=()=>f.nodes().find(node=>node.type==='input'&&node.props['aria-label']==='Switch name');
+  button(f,'Request Switch 1 on').props.onContextMenu({preventDefault(){}});f.render();const input=()=>f.nodes().find(node=>node.type==='input'&&node.props['aria-label']==='Switch name');
   assert.ok(input().props.id);assert.ok(f.nodes().some(node=>node.type==='label'&&node.props.htmlFor===input().props.id));
   button(f,'Clear switch name').props.onClick();f.render();assert.equal(input().props.value,'');assert.equal(f.calls.length,0);
 });

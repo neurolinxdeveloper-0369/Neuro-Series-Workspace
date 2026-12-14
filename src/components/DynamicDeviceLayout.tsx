@@ -5,7 +5,6 @@ import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, registered
 import { isDeviceOnline } from '../utils/deviceFreshness';
 import { commandStatusLabel, commandStatusDescription, connectionStatusLabel, type CommandStatus } from '../utils/commandStatus';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
-import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
@@ -331,10 +330,11 @@ export const TouchPanelLayout = ({
 
   // Long-press start
   const handleTouchStart = (index: number) => {
-    if (!isOnline || !canControl || !allowedChannels.includes(index + 1)) return;
+    if (!canControl || !allowedChannels.includes(index + 1)) return;
+    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
     isLongPressRef.current = false;
     pressTimerRef.current = setTimeout(() => {
-      if (!authStorage.isCurrentSession(sessionIdentity) || !access.current.canControl || !access.current.isOnline) return;
+      if (!authStorage.isCurrentSession(sessionIdentity) || !access.current.canControl || !access.current.allowedChannels.includes(index + 1)) return;
       isLongPressRef.current = true;
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         try { navigator.vibrate(50); } catch {}
@@ -362,7 +362,7 @@ export const TouchPanelLayout = ({
 
   // Open customization modal
   const openCustomizeModal = (index: number) => {
-    if (!canControl || !allowedChannels.includes(index + 1)) return;
+    if (!authStorage.isCurrentSession(sessionIdentity) || !access.current.canControl || !access.current.allowedChannels.includes(index + 1)) return;
     const sw = switches[index];
     if (!sw) return;
     setEditingIndex(index);
@@ -570,7 +570,7 @@ export const TouchPanelLayout = ({
               Edit Switch {editingIndex + 1}
             </h2>
             <p className="text-[10px] sm:text-[11px] text-[#0284c7] font-mono font-bold">
-              {modelCode} &bull; Channel {editingIndex + 1}
+              Channel {editingIndex + 1}
             </p>
           </div>
 
@@ -608,13 +608,6 @@ export const TouchPanelLayout = ({
               Active ON
             </span>
           </div>
-
-          <SwitchDisplayConfigEditor
-            key={`${sessionIdentity}:${configDeviceId || deviceId}`}
-            deviceId={configDeviceId || deviceId}
-            online={isOnline}
-            canControl={canControl}
-          />
 
           {/* Switch Name Input Field */}
           <div className="switch-editor-name bg-white/75 backdrop-blur-xl rounded-3xl p-4 border border-white/90 shadow-xs space-y-2">
@@ -802,17 +795,7 @@ export const TouchPanelLayout = ({
 
   return (
     <div className="device-touch-controls w-full select-none">
-      {/* Top Header: Heading Name with Capacitive Touch Panel & Batch Actions */}
-      <div className="flex items-center justify-between mb-4 pb-3 border-b border-sky-200/50">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-extrabold uppercase tracking-wider text-[#0284c7] font-mono bg-white/70 px-2 py-0.5 rounded-md border border-sky-200/60 shadow-2xs">
-            {modelCode}
-          </span>
-          <span className="text-xs sm:text-sm font-extrabold text-slate-800 uppercase tracking-wider font-sans">
-            Capacitive Touch Panel
-          </span>
-        </div>
-
+      <div className="flex justify-end mb-4">
         {/* Quick Batch Action: All OFF with transparent bg (All ON removed) */}
         <div className="flex items-center gap-2">
           <button
@@ -849,7 +832,7 @@ export const TouchPanelLayout = ({
 
               return (
                 <div key={idx} className="flex flex-col items-center gap-1.5 flex-1 max-w-[88px] sm:max-w-[100px]">
-                  <button type="button" disabled={!isOnline || !canControl || !allowedChannels.includes(idx + 1)} aria-label={`Request ${sw.name || `Switch ${idx + 1}`} ${isOn ? 'off' : 'on'}`}
+                  <button type="button" disabled={!canControl || !allowedChannels.includes(idx + 1)} aria-disabled={!isOnline || undefined} aria-label={`Request ${sw.name || `Switch ${idx + 1}`} ${isOn ? 'off' : 'on'}`}
                     onTouchStart={() => handleTouchStart(idx)}
                     onTouchEnd={handleTouchEnd}
                     onTouchCancel={handleTouchEnd}
@@ -858,17 +841,24 @@ export const TouchPanelLayout = ({
                     onMouseLeave={handleTouchEnd}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      if (isOnline && canControl) openCustomizeModal(idx);
+                      openCustomizeModal(idx);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+                        event.preventDefault();
+                        openCustomizeModal(idx);
+                      }
                     }}
                     onClick={() => handleClick(idx)}
                     className={`group relative rounded-full aspect-square w-[80px] h-[80px] sm:w-24 sm:h-24 flex items-center justify-center select-none transition-all duration-300 ease-out ${
-                      !isOnline || !canControl || !allowedChannels.includes(idx + 1)
+                      !canControl || !allowedChannels.includes(idx + 1)
                         ? 'cursor-not-allowed pointer-events-none bg-[#7babc0] border-2 border-slate-300'
+                        : !isOnline ? 'cursor-default bg-[#7babc0] border-2 border-slate-300'
                         : isOn
                           ? 'cursor-pointer active:scale-95 bg-[#168db7] border-2 border-white ring-4 ring-sky-400 shadow-md shadow-sky-200'
                           : 'cursor-pointer active:scale-95 bg-gradient-to-br from-[#baddec] to-[#8bbbd0] hover:to-[#7eafc4] border-2 border-[#c9e4f0] shadow-sm'
                     }`}
-                    title={!canControl ? 'View-only access' : !allowedChannels.includes(idx + 1) ? 'Switch endpoint is unavailable' : !isOnline ? 'Device is offline - switch disabled' : `${sw.name || `Switch ${idx + 1}`} • Tap to request a change, Long-press to edit`}
+                    title={!canControl ? 'View-only access' : !allowedChannels.includes(idx + 1) ? 'Switch endpoint is unavailable' : !isOnline ? 'Device is offline - switch control unavailable' : sw.name || `Switch ${idx + 1}`}
                   >
                     {/* Luminous Inner Glow Aura when ON */}
                     {isOn && isOnline && (
@@ -886,7 +876,6 @@ export const TouchPanelLayout = ({
                     {sw.name || `Switch ${idx + 1}`}
                   </span>
                   <span role="status" className="text-center text-[10px] leading-snug text-slate-600">{switchStatuses[idx + 1] && (isOnline || switchStatuses[idx + 1] !== 'reported') ? commandStatusLabel(switchStatuses[idx + 1]) : typeof initialSwitches?.[String(idx + 1)] === 'boolean' ? `${isOnline ? 'Shown' : 'Last-known'} ${isOn ? 'ON' : 'OFF'}` : 'State unavailable'}</span>
-                  {canControl && allowedChannels.includes(idx + 1) && <button type="button" aria-label={`Edit ${sw.name || `Switch ${idx + 1}`}`} onClick={() => { if (authStorage.isCurrentSession(sessionIdentity)) openCustomizeModal(idx); }} className="min-h-11 rounded-xl px-3 text-xs font-semibold text-sky-800">Edit</button>}
                 </div>
               );
             })}
@@ -899,7 +888,7 @@ export const TouchPanelLayout = ({
       <div className="mt-6 mb-4 rounded-2xl border border-sky-100/70 bg-white/45 px-3 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 font-sans">
         <span className="flex items-center gap-1.5 text-slate-600">
           <Info className="w-3.5 h-3.5 text-[#0284c7]" />
-          <span>{connectionStatusLabel(isOnline)} &bull; {!canControl ? 'View-only access' : !isOnline ? 'Controls unavailable while offline' : 'Tap to request a change · Edit or long-press to customize'}</span>
+          <span>{connectionStatusLabel(isOnline)}{!canControl ? ' · View-only access' : !isOnline ? ' · Controls unavailable while offline' : ''}</span>
         </span>
         <span className="whitespace-nowrap font-mono font-bold text-[#0284c7]">
           {switches.filter(s => s.state).length} / {switchCount} shown ON

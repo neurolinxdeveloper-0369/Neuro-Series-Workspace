@@ -27,6 +27,7 @@ import { useBiometricLock } from './hooks/useBiometricLock';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import { sessionStore, type SessionSnapshot } from './services/sessionStore';
 import { DeviceManagement } from './components/DeviceManagement';
+import { DeviceConnectionStatus } from './components/DeviceConnectionStatus';
 import { HomeManagementScreen } from './components/HomeManagementScreen';
 import { ApiError } from './services/api';
 import { HomeRequestScope, type HomeResource } from './utils/homeRequestScope';
@@ -2402,46 +2403,19 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
           <div
             className="app-screen fixed inset-0 z-50 overflow-y-auto overflow-x-hidden flex flex-col pointer-events-auto animate-in fade-in slide-in-from-right-3 duration-200"
           >
-            {/* Top Navigation Bar: Back Button, Room Name (Left), Online Status (Right) */}
-            <header className="dedicated-device-header sticky top-0 z-30 w-full bg-[var(--app-background)] backdrop-blur-xl px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between border-b border-sky-200/60 shadow-xs flex-shrink-0 gap-2">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                {/* Compact Round Back Button */}
+            {/* Equal side columns keep the room centered beside connection status. */}
+            <header className="dedicated-device-header sticky top-0 z-30 grid w-full grid-cols-[5rem_minmax(0,1fr)_5rem] items-center gap-2 border-b border-sky-200/60 bg-[var(--app-background)] px-3 py-2.5 shadow-xs backdrop-blur-xl sm:grid-cols-[6rem_minmax(0,1fr)_6rem] sm:px-6 sm:py-3 flex-shrink-0">
                 <button
                   type="button"
                   onClick={() => setSelectedDeviceForControl(null)}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/95 hover:bg-white text-slate-800 shadow-xs border border-white/80 flex items-center justify-center cursor-pointer active:scale-95 transition-all flex-shrink-0"
+                  className="size-11 rounded-full bg-white/95 hover:bg-white text-slate-800 shadow-xs border border-white/80 flex items-center justify-center cursor-pointer active:scale-95 transition-all"
                   aria-label="Back to devices"
                 >
                   <ArrowLeft className="w-4 h-4 text-slate-700" strokeWidth={2.4} />
                 </button>
 
-                {/* Left Side: Room Name */}
-                <div className="flex items-center gap-1.5 truncate">
-                  <span className="text-base sm:text-lg flex-shrink-0">{getRoomEmoji(roomLabel)}</span>
-                  <span className="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight truncate">
-                    {roomLabel}
-                  </span>
-                </div>
-              </div>
-
-              {/* Right Side: Online Status Badge */}
-              <div className="flex items-center flex-shrink-0 pl-1">
-                <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 shadow-xs whitespace-nowrap ${
-                  deviceOnline
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                }`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${
-                    deviceOnline
-                      ? 'bg-emerald-500 animate-pulse'
-                      : 'bg-rose-400'
-                  }`} />
-                  <span>{deviceOnline ? 'Online' : 'Offline'}</span>
-                  {deviceOnline && Number.isFinite(selectedDeviceForControl.rssi) && (
-                    <span className="text-[10px] text-emerald-600/90 font-mono">({selectedDeviceForControl.rssi} dBm)</span>
-                  )}
-                </span>
-              </div>
+              <div title={roomLabel} className="line-clamp-2 min-w-0 break-words text-center text-sm font-extrabold tracking-tight text-slate-900 sm:text-base [overflow-wrap:anywhere]">{roomLabel}</div>
+              <DeviceConnectionStatus online={deviceOnline} rssi={selectedDeviceForControl.rssi} />
             </header>
 
             {/* Screen Content Body */}
@@ -2513,10 +2487,6 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <p className="mb-2 text-sm text-slate-700">
                   {Number.isFinite(Date.parse(selectedDeviceForControl.last_seen_at)) ? 'Last seen ' + formatIstDateTime(selectedDeviceForControl.last_seen_at, false) : 'No connection reported yet'}
                 </p>
-                <details className="mb-3 rounded-xl border border-sky-100 bg-white/70 p-3 text-sm">
-                  <summary className="min-h-11 cursor-pointer font-semibold">Device diagnostics</summary>
-                  <dl className="space-y-2 break-all text-xs text-slate-600"><div><dt className="font-semibold">Hardware ID</dt><dd>{selectedDeviceForControl.device_id || 'Unavailable'}</dd></div><div><dt className="font-semibold">Model</dt><dd>{selectedDeviceForControl.model_code || 'Unavailable'}</dd></div><div><dt className="font-semibold">Firmware</dt><dd>{selectedDeviceForControl.firmware_version || 'Unavailable'}</dd></div></dl>
-                </details>
                 {!isDeviceOnline(selectedDeviceForControl) && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Device offline. Readings shown are the last reported values; controls are unavailable until it reconnects.</p>}
                 <div className="mb-3 flex flex-wrap gap-2">
                   <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('device')}>Device activity</button>
