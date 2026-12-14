@@ -5,6 +5,7 @@ import { DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, registered
 import { isDeviceOnline } from '../utils/deviceFreshness';
 import { commandStatusLabel, commandStatusDescription, connectionStatusLabel, type CommandStatus } from '../utils/commandStatus';
 import { DeviceEndpointControls } from './DeviceEndpointControls';
+import { WaterTankLayout } from './WaterTankLayout';
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { 
@@ -1769,6 +1770,10 @@ export const DynamicDeviceLayout = ({
       return <TouchPanelLayout key={`${device?.id || deviceId}:${normalizedModel}`} configDeviceId={device?.id || deviceId} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} switchCount={registered.switchCount || 0} allowedChannels={channels} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} switchConfigs={switchConfigs} isOnline={online} onManage={onManage} />;
     case 'energy_meter':
       return <EnergyMeterLayout key={`${device?.id || deviceId}:${normalizedModel}`} isThreePhase={registered.isThreePhase} hasSwitch={registered.hasSwitch} relayAllowed={channels.includes(1)} canResetEnergy={registered.energyReset} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} isOnline={online} device={device} initialSwitches={initialSwitches} />;
+    case 'water_tank':
+      return normalizedModel === 'TNK' && device
+        ? <WaterTankLayout key={device.id || deviceId} device={device} online={online} />
+        : device ? <DeviceEndpointControls key={device.id || deviceId} device={device} online={online} /> : null;
     default:
       return device ? <DeviceEndpointControls key={device.id || deviceId} device={device} online={online} /> : null;
   }

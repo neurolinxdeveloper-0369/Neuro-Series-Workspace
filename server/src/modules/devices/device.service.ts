@@ -8,6 +8,7 @@ import { GatePulseController, GatePulseError } from './gate-pulse.js';
 import { deleteOwnedRecord, updateOwnedDevice } from '../homes/management.service.js';
 import { ProvisioningError, provisioningFailure, validateProvisioningInput } from './provisioning.policy.js';
 import { getDeviceModel, getRelayControl, getControllableRelayChannels, registeredEndpointProfile } from '../../config/device-models.js';
+import { parseWaterTankConfig } from '../../config/water-tank.js';
 import type { DeviceRecord, DeviceEndpointRecord, ProvisionDeviceDTO, SwitchDisplayConfig, SwitchDisplayConfigPatch } from './device.types.js';
 import type { PoolClient } from 'pg';
 
@@ -170,6 +171,9 @@ class DeviceService {
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_reported_at JSONB NOT NULL DEFAULT '{}'::jsonb;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_configs JSONB DEFAULT '[]';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS uptime_sec INT DEFAULT NULL;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS water_tank_config JSONB;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS water_levels JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS water_level_reported_at JSONB NOT NULL DEFAULT '{}'::jsonb;
 
       -- Single Phase & Three Phase Energy Meter Telemetry Fields
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS voltage NUMERIC(8,2) DEFAULT NULL;
@@ -313,9 +317,12 @@ class DeviceService {
       const home = await client.query('SELECT id FROM homes WHERE id=$1 AND ($2::uuid IS NULL OR owner_id=$2) FOR UPDATE', [targetHomeId, ownerId ?? null]);
       if (!home.rowCount) throw new ProvisioningError('Location not found.', 404, 'LOCATION_NOT_FOUND');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 741903))', [deviceId]);
-      const existing = (await client.query('SELECT id,home_id,room_id,model_code FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
+      const existing = (await client.query('SELECT id,home_id,room_id,model_code,water_tank_config FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
       if (existing && existing.home_id !== targetHomeId) throw new ProvisioningError('This device is already registered to another location. Remove its existing registration before moving it.', 409, 'DEVICE_REGISTRATION_CONFLICT');
       if (existing && existing.model_code !== modelCode) throw new ProvisioningError('The selected model does not match this device registration. Choose the original model before retrying.', 409, 'DEVICE_MODEL_CONFLICT');
+      if (existing?.water_tank_config != null && dto.waterTankConfig && JSON.stringify(parseWaterTankConfig(existing.water_tank_config)) !== JSON.stringify(dto.waterTankConfig)) {
+        throw new ProvisioningError('The registered tank configuration differs. Open the device settings to change heights; a setup retry does not replace its saved configuration.', 409, 'DEVICE_WATER_CONFIG_CONFLICT');
+      }
       if (existing) {
         const storedEndpoints = (await client.query('SELECT endpoint_index,endpoint_type FROM device_endpoints WHERE device_id=$1 ORDER BY endpoint_index FOR UPDATE', [deviceId])).rows;
         if (!registeredEndpointProfile(modelCode, storedEndpoints).consistent) throw new ProvisioningError('The registered endpoints differ from the catalog. Review the device model and hardware before retrying; existing endpoints were not changed.', 409, 'DEVICE_ENDPOINT_CONFLICT');
@@ -350,14 +357,15 @@ class DeviceService {
       // 1. Insert or Update Parent Device Record
       const deviceQuery = `
         INSERT INTO devices (
-          home_id, room_id, device_id, mac_4, model_code, custom_name, icon, wifi_ssid, ip_address, firmware_version, is_online
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false)
+          home_id, room_id, device_id, mac_4, model_code, custom_name, icon, wifi_ssid, ip_address, firmware_version, water_tank_config, is_online
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, false)
         ON CONFLICT (device_id) DO UPDATE SET
           room_id = EXCLUDED.room_id,
           custom_name = EXCLUDED.custom_name,
           icon = COALESCE(EXCLUDED.icon, devices.icon),
           wifi_ssid = EXCLUDED.wifi_ssid,
           ip_address = COALESCE(EXCLUDED.ip_address, devices.ip_address),
+          water_tank_config = COALESCE(devices.water_tank_config, EXCLUDED.water_tank_config),
           updated_at = CURRENT_TIMESTAMP
         WHERE devices.home_id = EXCLUDED.home_id AND devices.model_code = EXCLUDED.model_code
         RETURNING *;
@@ -373,6 +381,7 @@ class DeviceService {
         dto.wifiSsid,
         dto.ipAddress || null,
         dto.firmwareVersion || 'v1.2.4-neuro',
+        dto.waterTankConfig ? JSON.stringify(dto.waterTankConfig) : null,
       ];
 
       const deviceResult = await client.query(deviceQuery, deviceValues);

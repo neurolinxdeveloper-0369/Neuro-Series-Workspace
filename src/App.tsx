@@ -2504,8 +2504,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   </button>
                 </div>}
                 {selectedDeviceForControl.can_control === false && <p className="mb-2 text-sm font-semibold">View-only access</p>}
-                <fieldset disabled={selectedDeviceForControl.can_control === false} className="min-w-0 border-0 p-0">
-                  <div className={selectedDeviceForControl.can_control === false ? 'pointer-events-none' : ''}>
+                <fieldset disabled={selectedDeviceForControl.can_control === false && selectedDeviceForControl.model_code !== 'TNK'} className="min-w-0 border-0 p-0">
+                  <div className={selectedDeviceForControl.can_control === false && selectedDeviceForControl.model_code !== 'TNK' ? 'pointer-events-none' : ''}>
                 <DynamicDeviceLayout
                   key={selectedDeviceForControl.id}
                   modelCode={selectedDeviceForControl.model_code || ''}

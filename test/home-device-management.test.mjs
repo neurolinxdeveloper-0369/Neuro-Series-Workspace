@@ -8,6 +8,7 @@ import { storage } from './helpers/session-fixture.mjs';
 import { isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry } from '../src/utils/deviceFreshness.ts';
 import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
 import { getDeviceModel, getControllableRelayChannels } from '../server/src/config/device-models.ts';
+import { waterTankConfigId } from '../server/src/config/water-tank.ts';
 
 const homeSource = await readFile(new URL('../src/services/home.ts', import.meta.url), 'utf8');
 const deviceSource = await readFile(new URL('../src/services/device.ts', import.meta.url), 'utf8');
@@ -92,7 +93,7 @@ function componentFixture(name, props, overrides = {}) {
   const authStorage = { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => validSession };
   const api = { getRooms: async () => [], getDevicesByHome: async () => [], ...overrides };
   const icons = Object.fromEntries(['ArrowLeft','ArrowUpRight','Check','Cpu','DoorOpen','House','Pencil','Plus','RefreshCw','Search','ShieldCheck','Trash2'].map(key => [key, key]));
-  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, realtimeSocket, ApiError: MockApiError, Modal: 'Modal', InviteMemberModal: 'InviteMemberModal', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor', getDeviceModel, getControllableRelayChannels, isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry, connectionStatusLabel, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, window: { setInterval: handler => { const id = ++nextTimer; timers.set(id, handler); return id; }, clearInterval: id => timers.delete(id) }, HTMLElement: class {}, AbortController, Date, console });
+  const context = vm.createContext({ ...react, ...icons, fixtureJsx: jsx, fixtureFragment: 'Fragment', homeApi: api, deviceApi: api, authStorage, realtimeSocket, ApiError: MockApiError, Modal: 'Modal', InviteMemberModal: 'InviteMemberModal', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor', WaterTankSettings: 'WaterTankSettings', getDeviceModel, getControllableRelayChannels, waterTankConfigId, isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry, connectionStatusLabel, ...(name === 'HomeManagementScreen' ? { DeviceManagement: 'DeviceManagement', managementError: error => error.message } : {}), document: { activeElement: null }, window: { setInterval: handler => { const id = ++nextTimer; timers.set(id, handler); return id; }, clearInterval: id => timers.delete(id) }, HTMLElement: class {}, AbortController, Date, console });
   vm.runInContext(componentSource.find(([key]) => key === name)[1] + (name === 'DeviceManagement' ? '\nglobalThis.TestComponent = DeviceManagementForm;' : '\nglobalThis.TestComponent = HomeManagementScreen;'), context);
   const render = () => { cursor = 0; effects = []; tree = context.TestComponent(props); const pending = effects; effects = []; for (const effect of pending) effect(); return tree; };
   const nodes = () => { const all = []; function visit(node) { if (Array.isArray(node)) return node.forEach(visit); if (!node || typeof node !== 'object') return; if (node.type) all.push(node); visit(node.props?.children); } visit(tree); return all; };
@@ -296,4 +297,24 @@ test('Manage device exposes whole-panel LED controls and protects rename and del
   assert.equal(button(f, 'Save changes').props.disabled, false); f.unmount();
   const unsupported = componentFixture('DeviceManagement', { device: { ...panel, model_code: 'GATE' }, rooms: [], onSaved() {}, onRemoved() {} });
   assert.equal(unsupported.nodes().some(node => node.type === 'SwitchDisplayConfigEditor'), false); unsupported.unmount();
+});
+
+test('TNK configuration locks metadata and deletion while sending, then clears levels that used the previous heights', async () => {
+  const controller = { ...device(), model_code: 'TNK', water_levels: { tank_1: 78 }, water_level_reported_at: { tank_1: new Date().toISOString() } };
+  let renames = 0; const saved = [], busy = [];
+  const f = componentFixture('DeviceManagement', { device: controller, rooms: [], onSaved: value => saved.push(value), onRemoved() {}, onBusyChange: value => busy.push(value) },
+    { updateDetails: async () => { renames++; } });
+  const editor = () => f.nodes().find(node => node.type === 'WaterTankSettings');
+  assert.ok(editor());
+  const submit = f.nodes().find(node => node.type === 'form').props.onSubmit;
+  const remove = button(f, 'Delete device').props.onClick;
+  editor().props.onBusyChange(true); f.render();
+  assert.equal(button(f, 'Save changes').props.disabled, true); assert.equal(button(f, 'Delete device').props.disabled, true);
+  await submit({ preventDefault() {} }); remove(); f.render();
+  assert.equal(renames, 0); assert.equal(f.nodes().some(node => node.type === 'Modal'), false);
+  const config = { version: 1, vessels: [{ id: 'tank_1', kind: 'tank', name: 'Roof tank', height_cm: 220 }] };
+  editor().props.onSaved(config); assert.equal(saved.length, 1); assert.equal(saved[0].water_tank_config, config);
+  assert.deepEqual(Object.keys(saved[0].water_levels), []); assert.deepEqual(Object.keys(saved[0].water_level_reported_at), []);
+  editor().props.onBusyChange(false); f.render(); assert.equal(button(f, 'Save changes').props.disabled, false); assert.deepEqual(busy, [true, false]);
+  f.unmount();
 });

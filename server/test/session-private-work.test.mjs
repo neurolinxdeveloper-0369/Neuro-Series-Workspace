@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { test } from 'node:test';
 import * as deviceModels from '../dist/config/device-models.js';
+import * as waterTank from '../dist/config/water-tank.js';
 
 const cacheModule = { exports: {} };
 const cacheSource = await readFile(new URL('../../src/utils/deviceCache.ts', import.meta.url), 'utf8');
@@ -14,7 +15,8 @@ const voiceModule = { exports: {} };
 const voiceSource = await readFile(new URL('../../src/utils/voiceInput.ts', import.meta.url), 'utf8');
 vm.runInNewContext(ts.transpileModule(voiceSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: voiceModule, exports: voiceModule.exports, setTimeout, clearTimeout });
 const freshnessSource = await readFile(new URL('../../src/utils/deviceFreshness.ts', import.meta.url), 'utf8');
-vm.runInNewContext(ts.transpileModule(freshnessSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: freshnessModule, exports: freshnessModule.exports });
+vm.runInNewContext(ts.transpileModule(freshnessSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: freshnessModule, exports: freshnessModule.exports,
+  require: id => { assert.equal(id, '../../server/src/config/water-tank.ts'); return waterTank; } });
 async function frontendUtility(name, dependencies = {}) {
   const module = { exports: {} };
   const utilitySource = await readFile(new URL('../../src/utils/' + name + '.ts', import.meta.url), 'utf8');

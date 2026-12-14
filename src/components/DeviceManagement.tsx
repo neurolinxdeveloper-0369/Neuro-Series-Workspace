@@ -5,8 +5,10 @@ import { ApiError } from '../services/api';
 import type { Room } from '../services/home';
 import { Modal } from './Modal';
 import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
+import { WaterTankSettings } from './WaterTankSettings';
 import { getDeviceModel, getControllableRelayChannels } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { waterTankConfigId } from '../../server/src/config/water-tank';
 
 export interface DeviceManagementProps {
   device: { id: string; custom_name: string; room_id: string | null; home_id?: string; device_id?: string } & Partial<Device>;
@@ -37,6 +39,8 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
   const [busy, setBusy] = useState(false);
   const [ledBusy, setLedBusy] = useState(false);
   const ledInFlight = useRef(false);
+  const [tankBusy, setTankBusy] = useState(false);
+  const tankInFlight = useRef(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [message, setMessage] = useState('');
@@ -51,13 +55,13 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
   const roomValid = !room || availableRooms.some(item => item.id === room);
   const nameValid = !!name.trim() && name.trim().length <= 80 && !/[\u0000-\u001f\u007f]/.test(name.trim());
   const confirmationValue = device.custom_name || device.device_id || device.id;
-  const locked = busy || ledBusy;
+  const locked = busy || ledBusy || tankBusy;
   const ledSupported = device.model_code && getDeviceModel(device.model_code)?.supportsDisplayConfig
     && getControllableRelayChannels(device.model_code, device.endpoints).length > 0;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || ledInFlight.current || !current()) return;
+    if (inFlight.current || ledInFlight.current || tankInFlight.current || !current()) return;
     setError(''); setMessage('');
     if (!nameValid) { setError('Enter a device name of up to 80 characters.'); return; }
     if (!roomValid) { setError('The selected room is unavailable. Choose a room in this home or Unassigned.'); return; }
@@ -78,7 +82,7 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
   }
 
   async function remove() {
-    if (inFlight.current || ledInFlight.current || !current() || confirmation !== confirmationValue) return;
+    if (inFlight.current || ledInFlight.current || tankInFlight.current || !current() || confirmation !== confirmationValue) return;
     inFlight.current = true; setBusy(true); onBusyChange?.(true); setError(''); setMessage('');
     try {
       await deviceApi.removeDevice(device.id);
@@ -119,13 +123,22 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
           {busy && !confirmRemove ? 'Saving…' : 'Save changes'}
         </button>
       </form>
+      {device.model_code === 'TNK' && <WaterTankSettings key={`${device.id}:${device.home_id || ''}`}
+        device={device} disabled={busy || ledBusy || confirmRemove}
+        onBusyChange={value => { tankInFlight.current = value; if (mounted.current) setTankBusy(value); onBusyChange?.(value || inFlight.current || ledInFlight.current); }}
+        onSaved={config => {
+          if (!current() || !device.home_id || !device.device_id) return;
+          onSaved({ id: device.id, home_id: device.home_id, device_id: device.device_id, room_id: device.room_id,
+            custom_name: device.custom_name, water_tank_config: config,
+            ...(waterTankConfigId(config) !== waterTankConfigId(device.water_tank_config) ? { water_levels: {}, water_level_reported_at: {} } : {}) });
+        }} />}
       {ledSupported && <div className="mt-4 min-w-0 border-t border-slate-200 pt-4">
         <SwitchDisplayConfigEditor deviceId={device.device_id || device.id} homeId={device.home_id} devices={devices}
           online={isDeviceOnline(device)} canControl={!busy && !confirmRemove && device.can_control !== false}
-          onBusyChange={value => { ledInFlight.current = value; if (mounted.current) setLedBusy(value); onBusyChange?.(value || inFlight.current); }} />
+          onBusyChange={value => { ledInFlight.current = value; if (mounted.current) setLedBusy(value); onBusyChange?.(value || inFlight.current || tankInFlight.current); }} />
       </div>}
       <div className="mt-4 border-t border-slate-200 pt-3">
-        <button type="button" disabled={locked} onClick={() => { if (ledInFlight.current) return; setError(''); setConfirmation(''); setConfirmRemove(true); }} className="min-h-11 font-semibold text-rose-700 disabled:opacity-50">Delete device</button>
+        <button type="button" disabled={locked} onClick={() => { if (ledInFlight.current || tankInFlight.current) return; setError(''); setConfirmation(''); setConfirmRemove(true); }} className="min-h-11 font-semibold text-rose-700 disabled:opacity-50">Delete device</button>
       </div>
       {message && <p role="status" className="mt-2 text-emerald-800">{message}</p>}
       {error && !confirmRemove && <p role="alert" className="mt-2 text-rose-800">{error}</p>}

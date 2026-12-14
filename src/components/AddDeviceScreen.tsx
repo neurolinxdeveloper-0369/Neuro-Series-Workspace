@@ -36,6 +36,9 @@ import { authStorage } from '../services/auth';
 import { ProvisioningFlow, ProvisioningFailure, type Receipt } from '../services/provisioningFlow';
 import { resolveDeviceFromSsid, MODEL_REGISTRY } from './DynamicDeviceLayout';
 import { setupNetworkFromInput } from '../utils/pairingSetup';
+import { WaterTankConfigFields } from './WaterTankConfigFields';
+import { createWaterTankDraft, buildWaterTankConfig } from '../utils/waterTankDraft';
+import { waterTankConfigId, type WaterTankConfig } from '../../server/src/config/water-tank';
 
 export interface DeviceModelItem {
   id: string;
@@ -207,6 +210,9 @@ export const AddDeviceScreen = ({
   const [activeModel, setActiveModel] = useState<DeviceModelItem>(DEVICE_CATALOG[0]);
   const [mac4, setMac4] = useState<string>('BC88');
   const [generatedDeviceId, setGeneratedDeviceId] = useState<string>('nt8k-BC88-TP8');
+  const [waterTankDraft, setWaterTankDraft] = useState(createWaterTankDraft);
+  const [waterTankConfigFrozen, setWaterTankConfigFrozen] = useState(false);
+  const sentWaterTankConfig = useRef<WaterTankConfig | null>(null);
 
   // Camera & QR Scanner State
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -226,6 +232,11 @@ export const AddDeviceScreen = ({
   }>>([]);
   const scanIndicatorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [selectedHotspot, setSelectedHotspot] = useState('');
+  useEffect(() => {
+    setWaterTankDraft(createWaterTankDraft());
+    setWaterTankConfigFrozen(false);
+    sentWaterTankConfig.current = null;
+  }, [isOpen, homeId, activeModel.modelCode, selectedHotspot]);
   const selectedHotspotRef = useRef('');
   const [isJoiningHotspot, setIsJoiningHotspot] = useState(false);
   const [hotspotReady, setHotspotReady] = useState(false);
@@ -347,6 +358,7 @@ export const AddDeviceScreen = ({
     mqttPort: number;
     mqttUsername: string;
     mqttPassword: string;
+    water_tank_config?: WaterTankConfig;
   }, current: () => boolean): Promise<Receipt> => {
     const bridge = (window as any).AndroidWifiBridge;
     const body = JSON.stringify({
@@ -361,6 +373,7 @@ export const AddDeviceScreen = ({
       mqtt_user: payload.mqttUsername,
       mqtt_password: payload.mqttPassword,
       mqtt_pass: payload.mqttPassword,
+      ...(payload.water_tank_config ? { water_config_id: waterTankConfigId(payload.water_tank_config) } : {}),
     });
     // Only try another path if the firmware explicitly says the path is unsupported.
     // A lost reply may mean the device accepted the settings and restarted.
@@ -937,6 +950,13 @@ export const AddDeviceScreen = ({
     const generation = setupGeneration.current;
     const current = () => isSetupCurrent(generation);
     if (!current()) return;
+    let waterTankConfig: WaterTankConfig | undefined;
+    if (activeModel.modelCode === 'TNK') {
+      const built = buildWaterTankConfig(waterTankDraft);
+      const configured = sentWaterTankConfig.current || built.config;
+      if (!configured) { setProvisionError(built.error || 'Enter the tank heights before continuing.'); return; }
+      waterTankConfig = configured;
+    }
     setIsProvisioning(true);
     setProvisionError(null); setProvisionRecovery(null);
     try {
@@ -958,7 +978,9 @@ export const AddDeviceScreen = ({
         const cached = setupCache.current?.homeId === homeId ? setupCache.current : null;
         const config = pairingConfig.current || cached?.config || await deviceApi.getPairingConfig(homeId);
         if (!current()) throw new ProvisioningFailure('cancelled', 'stop');
-        return sendConfigToHardware({ ...config, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword }, current);
+        if (waterTankConfig) { sentWaterTankConfig.current = waterTankConfig; setWaterTankConfigFrozen(true); }
+        return sendConfigToHardware({ ...config, deviceId: generatedDeviceId, ssid: wifiSsid.trim(), password: wifiPassword,
+          ...(waterTankConfig ? { water_tank_config: waterTankConfig } : {}) }, current);
       },
       release: () => { if (current()) { (window as any).AndroidWifiBridge?.unbindProcessFromNetwork?.(); setHotspotReady(false); } },
       register: async receipt => {
@@ -974,6 +996,7 @@ export const AddDeviceScreen = ({
           customName: activeModel.name,
           wifiSsid: wifiSsid.trim(),
           ipAddress: receipt.ipAddress,
+          ...(waterTankConfig ? { waterTankConfig } : {}),
         });
       },
       status: result => deviceApi.getPairingStatus(result.deviceId, result.verificationFrom),
@@ -1676,6 +1699,11 @@ export const AddDeviceScreen = ({
             </fieldset>
           )}
           {provisionError && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{displayProvisionError}</p>}
+          {activeModel.modelCode === 'TNK' && <div className="mb-5">
+            <WaterTankConfigFields value={waterTankDraft} onChange={setWaterTankDraft}
+              disabled={isProvisioning || waterTankConfigFrozen} />
+            {waterTankConfigFrozen && <p className="mt-2 text-xs leading-relaxed text-slate-600">Tank heights stay fixed while Wi-Fi setup is retried. Change them in Manage device after the device is online.</p>}
+          </div>}
           <button type="button" onClick={() => void handleContinueProvisioning()}
             disabled={isProvisioning || isJoiningHotspot || provisionRecovery === 'stop' || !wifiSsid.trim() || (!hotspotReady && !provisioningFlow.attempt)}
             className="w-full rounded-full bg-sky-700 p-3.5 font-bold text-white disabled:opacity-50">

@@ -15,6 +15,7 @@ export const MQTT_TOPICS = {
 
   // Device-wide appearance settings. The body contains only changed color/brightness fields.
   getDisplayConfigTopic: (deviceId: string) => `devices/${deviceId}/config`,
+  getWaterLevelsRequestTopic: (deviceId: string) => `devices/${deviceId}/get`,
 
   // Dedicated Hardware Energy Reset Topic (subscribed by energy meter firmware)
   // Example: devices/NEURO-EMS1-A1B2/reset_energy

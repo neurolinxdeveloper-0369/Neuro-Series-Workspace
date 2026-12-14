@@ -1,3 +1,5 @@
+import { parseWaterTankConfig, parseWaterLevels, waterTankConfigId, type WaterTankConfig, type WaterLevels } from '../../server/src/config/water-tank.ts';
+
 export interface FreshnessDevice {
   id?: string;
   device_id?: string;
@@ -7,6 +9,9 @@ export interface FreshnessDevice {
   last_seen_at?: string | null;
   switches_reported_at?: string | null;
   switch_reported_at?: Record<string, string>;
+  water_tank_config?: WaterTankConfig | null;
+  water_levels?: WaterLevels;
+  water_level_reported_at?: Record<string, string>;
 }
 
 const lifetime = 12000;
@@ -72,6 +77,28 @@ function mergeEndpointSnapshots(snapshot: unknown, previous: unknown, preserveSt
   });
 }
 
+/** Water sensors have their own report clocks: a heartbeat is not a level reading. */
+function mergeWaterState(target: Record<string, unknown>, source: Record<string, unknown> | undefined, now: number) {
+  if (target.model_code !== 'TNK') return;
+  const config = parseWaterTankConfig(target.water_tank_config);
+  const levels: WaterLevels = {};
+  const reports: Record<string, string> = {};
+  for (const candidate of [target, source]) {
+    if (!candidate) continue;
+    const values = parseWaterLevels(candidate.water_levels, config);
+    const stamps = record(candidate.water_level_reported_at);
+    for (const [id, level] of Object.entries(values ?? {})) {
+      const stamp = timestamp(stamps?.[id], now);
+      const previous = timestamp(reports[id], now);
+      if (stamp === undefined || previous !== undefined && stamp <= previous) continue;
+      levels[id] = level;
+      reports[id] = new Date(stamp).toISOString();
+    }
+  }
+  target.water_levels = levels;
+  target.water_level_reported_at = reports;
+}
+
 /** Merge a server-stamped heartbeat/telemetry frame without inventing a heartbeat. */
 export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value: unknown, now = Date.now()): T {
   const incoming = record(value);
@@ -86,6 +113,17 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
   for (const field of ['custom_name', 'room_id', 'icon']) if (owns(incoming, field)) next[field] = incoming[field];
   const configs = incoming.switchConfigs ?? incoming.switch_configs;
   if (Array.isArray(configs)) next.switch_configs = configs;
+  if (device.model_code === 'TNK' && owns(incoming, 'water_tank_config')) {
+    const config = parseWaterTankConfig(incoming.water_tank_config);
+    if (config || incoming.water_tank_config === null) {
+      if (waterTankConfigId(config) !== waterTankConfigId(device.water_tank_config)) {
+        next.water_levels = {};
+        next.water_level_reported_at = {};
+      }
+      next.water_tank_config = config;
+    }
+  }
+  mergeWaterState(next, undefined, now);
   const display = record(incoming.displayConfig);
   if (incoming.displayConfigScope === 'device' && display && typeof display.color_on === 'string' && /^#[0-9a-f]{6}$/i.test(display.color_on)
     && typeof display.color_off === 'string' && /^#[0-9a-f]{6}$/i.test(display.color_off) && Number.isInteger(display.brightness) && Number(display.brightness) >= 0 && Number(display.brightness) <= 100) {
@@ -96,7 +134,7 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
       return item ? { ...item, display_config: { ...config } } : endpoint;
     });
   }
-  const heartbeat = typeof incoming.is_online === 'boolean' || owns(incoming, 'switches') || owns(incoming, 'readings')
+  const heartbeat = typeof incoming.is_online === 'boolean' || owns(incoming, 'switches') || owns(incoming, 'readings') || owns(incoming, 'water_levels')
     || meterFields.some(field => owns(incoming, field)) || typeof incoming.rssi === 'number' || typeof incoming.uptime_sec === 'number';
   if (seen !== undefined && heartbeat) {
     next.last_seen_at = incoming.last_seen_at;
@@ -121,6 +159,10 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
     if (Object.keys(values).length) { next.switches = switches; next.switch_reported_at = reported; }
     if (Object.keys(values).length && timestamp(incoming.switches_reported_at, now) !== undefined) next.switches_reported_at = incoming.switches_reported_at;
     next.endpoints = mergeReadings(next.endpoints, incoming.readings, String(incoming.last_seen_at), now);
+    // Permission checks can delay WebSocket broadcasts beyond a later settings
+    // update. Never interpret that queued reading using different calibration.
+    const calibrationMatches = incoming.water_config_id === waterTankConfigId(next.water_tank_config);
+    mergeWaterState(next, calibrationMatches ? incoming : undefined, now);
   } else if (incoming.is_online === false) next.is_online = false;
   next.is_online = isDeviceOnline(next as FreshnessDevice, now);
   return next as T;
@@ -128,11 +170,18 @@ export function mergeDeviceTelemetry<T extends FreshnessDevice>(device: T, value
 
 /** Keep GET metadata authoritative while retaining telemetry received after it. */
 export function mergeDeviceSnapshot<T extends FreshnessDevice>(snapshot: T, previous: T | undefined, now = Date.now()): T {
-  if (!previous || !sameDevice(snapshot, previous)) return { ...snapshot, is_online: isDeviceOnline(snapshot, now) };
+  if (!previous || !sameDevice(snapshot, previous)) {
+    const first = { ...snapshot, is_online: isDeviceOnline(snapshot, now) };
+    mergeWaterState(first as unknown as Record<string, unknown>, undefined, now);
+    return first;
+  }
   const fresh = snapshot as Record<string, unknown>, old = previous as Record<string, unknown>;
   const oldTime = timestamp(previous.last_seen_at, now), freshTime = timestamp(snapshot.last_seen_at, now);
   const preserve = oldTime !== undefined && (freshTime === undefined || oldTime > freshTime);
   const next: Record<string, unknown> = { ...fresh };
+  if (!owns(fresh, 'water_tank_config') && owns(old, 'water_tank_config')) next.water_tank_config = old.water_tank_config;
+  const sameWaterConfig = waterTankConfigId(next.water_tank_config) === waterTankConfigId(old.water_tank_config);
+  mergeWaterState(next, sameWaterConfig ? old : undefined, now);
   if (preserve) {
     for (const field of [...meterFields, 'rssi', 'uptime_sec', 'last_seen_at', 'is_online']) if (field !== 'relay' && owns(old, field)) next[field] = old[field];
   }

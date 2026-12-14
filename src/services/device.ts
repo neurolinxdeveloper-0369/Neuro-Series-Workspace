@@ -2,6 +2,9 @@ import { api, CLIENT_CONNECTIONS } from './api';
 import { Capacitor } from '@capacitor/core';
 import { ProvisioningFailure } from './provisioningFlow';
 import { pairingMatchesEnvironment } from '../utils/connectionEnvironment';
+import { parseWaterTankConfig, type WaterTankConfig, type WaterLevels } from '../../server/src/config/water-tank';
+
+export type WaterTankConfigResult = CommandReceipt & { config: WaterTankConfig; deviceRecordId: string };
 
 export interface DeviceDisplayConfig {
   color_on: string;
@@ -122,6 +125,10 @@ export interface Device {
   switch_configs?: Array<{ index: number; name: string; iconPath?: string }>;
   endpoints?: DeviceEndpoint[];
   display_config?: DeviceDisplayConfig;
+  water_tank_config?: WaterTankConfig | null;
+  water_config_id?: string | null;
+  water_levels?: WaterLevels;
+  water_level_reported_at?: Record<string, string>;
   last_seen_at?: string;
   voltage?: number;
   current?: number;
@@ -188,6 +195,7 @@ export interface ProvisionInput {
   wifiPassword?: string;
   firmwareVersion?: string;
   ipAddress?: string;
+  waterTankConfig?: WaterTankConfig;
 }
 
 export interface ProvisionResult {
@@ -232,11 +240,35 @@ export const deviceApi = {
     if (!Capacitor.isNativePlatform()) {
       throw new Error('Use the installed Neuro Touch app to add devices.');
     }
+    if (input.waterTankConfig !== undefined && (input.modelCode.toUpperCase() !== 'TNK' || !parseWaterTankConfig(input.waterTankConfig))) {
+      throw new Error('Choose valid TNK tank and sump heights before continuing.');
+    }
     const res = await api.post<ProvisionResult>('/devices/provision', input);
     if (res.success !== true || typeof res.deviceId !== 'string' || (input.deviceId && res.deviceId !== input.deviceId) || !res.device || typeof res.device.id !== 'string' || res.device.device_id !== res.deviceId || res.device.home_id !== input.homeId || res.device.model_code !== input.modelCode.toUpperCase() || !Array.isArray(res.endpoints) || typeof res.verificationFrom !== 'string' || !Number.isFinite(Date.parse(res.verificationFrom))) {
       throw new ProvisioningFailure('invalid-response', 'stop');
     }
+    if (input.waterTankConfig && JSON.stringify(parseWaterTankConfig(res.device.water_tank_config)) !== JSON.stringify(parseWaterTankConfig(input.waterTankConfig))) {
+      throw new ProvisioningFailure('invalid-response', 'stop');
+    }
     return res;
+  },
+
+  updateWaterTankConfig: async (id: string, config: WaterTankConfig): Promise<WaterTankConfigResult> => {
+    const valid = parseWaterTankConfig(config);
+    if (!valid) throw new Error('Choose valid tank and sump names and heights before sending.');
+    const result = await api.post<WaterTankConfigResult>(`/devices/${encodeURIComponent(id)}/water-tank-config`, { config: valid });
+    validateReceipt(result, id);
+    const saved = parseWaterTankConfig(result.config);
+    if (!saved || !nonEmpty(result.deviceRecordId) || JSON.stringify(saved) !== JSON.stringify(valid)) {
+      throw new Error('The server did not confirm these tank settings. Refresh before sending again.');
+    }
+    return { ...result, config: saved };
+  },
+
+  requestWaterLevels: async (id: string): Promise<CommandReceipt> => {
+    const result = await api.post<CommandReceipt>(`/devices/${encodeURIComponent(id)}/water-levels/request`, {});
+    validateReceipt(result, id);
+    return result;
   },
 
   getPairingStatus: async (id: string, after: string): Promise<{ online: boolean; lastSeenAt: string | null }> => {

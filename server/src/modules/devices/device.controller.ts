@@ -9,6 +9,7 @@ import { deviceService, DeviceCommandError, SwitchCommandError, SwitchDisplayCon
 import { GatePulseError } from './gate-pulse.js';
 import { managementFailure, managementId } from '../homes/management.service.js';
 import { provisioningFailure } from './provisioning.policy.js';
+import { WaterTankError, waterTankService } from './water-tank.service.js';
 
 export const deviceRouter = Router();
 
@@ -34,8 +35,9 @@ deviceRouter.param('id', async (req: AuthenticatedRequest, res: Response, next: 
   try {
     if (!id || id.length > 64 || /[\u0000-\u001f\u007f]/.test(id)) return res.status(400).json({ success: false, error: 'Invalid device ID.' });
     const displayControl = req.method === 'PATCH' && (/^\/[^/]+\/switches\/[^/]+\/display-config\/?$/.test(req.path) || /^\/[^/]+\/display-config\/?$/.test(req.path));
-    const includeMembers = req.method === 'GET' || displayControl || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
-    const device = req.user && await findOwnedDevice(req.user.id, id, includeMembers, req.method !== 'GET');
+    const readLevelRequest = req.method === 'POST' && /^\/[^/]+\/water-levels\/request\/?$/.test(req.path);
+    const includeMembers = req.method === 'GET' || readLevelRequest || displayControl || (req.method === 'POST' && req.path.replace(/\/$/, '').endsWith('/action'));
+    const device = req.user && await findOwnedDevice(req.user.id, id, includeMembers, req.method !== 'GET' && !readLevelRequest);
     if (!device) return res.status(404).json({ success: false, error: 'Device not found' });
     res.locals.managementDeviceId = device.id;
     req.params.id = device.device_id;
@@ -145,6 +147,32 @@ deviceRouter.get('/:id/display-config', async (req: AuthenticatedRequest, res) =
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ success: true, ...await deviceService.getDeviceDisplayConfig(String(res.locals.managementDeviceId), req.user!.id) });
   } catch (error) { return displayConfigFailure(res, error); }
+});
+
+const waterTankFailure = (res: Response, error: unknown) => res.status(error instanceof WaterTankError ? error.status : 503)
+  .json({ success: false, error: error instanceof WaterTankError ? error.message : 'Could not complete the tank request. Try again.',
+    delivery: error instanceof WaterTankError ? error.delivery : 'not_sent', brokerAccepted: error instanceof WaterTankError && error.brokerAccepted, hardwareConfirmed: false });
+
+deviceRouter.get('/:id/water-tank-config', async (req: AuthenticatedRequest, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await waterTankService.getConfig(String(res.locals.managementDeviceId), req.user!.id) });
+  } catch (error) { return waterTankFailure(res, error); }
+});
+
+deviceRouter.post('/:id/water-tank-config', async (req: AuthenticatedRequest, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await waterTankService.updateConfig(String(res.locals.managementDeviceId), req.body, req.user!.id) });
+  } catch (error) { return waterTankFailure(res, error); }
+});
+
+deviceRouter.post('/:id/water-levels/request', async (req: AuthenticatedRequest, res) => {
+  try {
+    if (req.body && (typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length)) throw new WaterTankError('A level request does not accept settings or pump commands.', 400);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...await waterTankService.requestLevels(String(res.locals.managementDeviceId), req.user!.id) });
+  } catch (error) { return waterTankFailure(res, error); }
 });
 deviceRouter.patch('/:id/display-config', async (req: AuthenticatedRequest, res) => {
   try {

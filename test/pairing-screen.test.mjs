@@ -6,6 +6,8 @@ import {transformWithOxc} from 'vite';
 import {DEVICE_MODELS,getDeviceModel} from '../server/src/config/device-models.ts';
 import {ProvisioningFlow,ProvisioningFailure} from '../src/services/provisioningFlow.ts';
 import {setupNetworkFromInput} from '../src/utils/pairingSetup.ts';
+import {createWaterTankDraft,buildWaterTankConfig} from '../src/utils/waterTankDraft.ts';
+import {waterTankConfigId} from '../server/src/config/water-tank.ts';
 
 const compile=async(name,source)=>(await transformWithOxc(source,name+'.tsx',{jsx:{runtime:'classic',pragma:'fixtureJsx',pragmaFrag:'fixtureFragment'}})).code.replace(/^import [^\n]*\n/gm,'').replace(/^export /gm,'');
 const screen=await compile('AddDeviceScreen',await readFile(new URL('../src/components/AddDeviceScreen.tsx',import.meta.url),'utf8'));
@@ -38,7 +40,7 @@ function fixture(context,overrides={}){
     connectToWifi(ssid,password){calls.joins.push({ssid,password});selected=ssid;},getConnectedSsid:()=>approved?selected:'Home router',getSetupConnectionState:()=>approved?'connected':'pending',unbindProcessFromNetwork(){approved=false;},
     httpPostForSsid(ssid,url,body){calls.hardware.push({ssid,url,body:JSON.parse(body)});return JSON.stringify({status:200,body:JSON.stringify({success:true})});}};
   const config={mqttHost:'broker.fixture.test',mqttPort:1883,mqttUsername:'fixture',mqttPassword:'fixture-only'};
-  const environment=vm.createContext({...react,...icons,Date,Math,TextEncoder,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,DEVICE_MODELS,getDeviceModel,ProvisioningFlow,ProvisioningFailure,setupNetworkFromInput,
+  const environment=vm.createContext({...react,...icons,createWaterTankDraft,buildWaterTankConfig,waterTankConfigId,WaterTankConfigFields:'WaterTankConfigFields',Date,Math,TextEncoder,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,DEVICE_MODELS,getDeviceModel,ProvisioningFlow,ProvisioningFailure,setupNetworkFromInput,
     fixtureJsx:(type,attributes,...children)=>({type,props:{...attributes,...(children.length?{children:children.length===1?children[0]:children}:{})}}),fixtureFragment:'Fragment',
     Capacitor:{isNativePlatform:()=>true,getPlatform:()=> 'android'},CapacitorHttp:{post(){throw Error('Unexpected non-bridge hardware request');}},Camera:overrides.camera??{requestPermissions(){throw Error('Unexpected camera request');}},
     navigator:{userAgent:'Android fixture',platform:'fixture',maxTouchPoints:1},window:{AndroidWifiBridge:bridge,addEventListener(){},removeEventListener(){}},document:{visibilityState:'visible',addEventListener(){},removeEventListener(){}},
@@ -84,6 +86,21 @@ test('actual native screen orders hotspot approval, home Wi-Fi and fresh verific
   f.input('Device name').props.onChange({target:{value:'Desk panel'}});f.render();f.input('Room').props.onChange({target:{value:''}});f.render();
   f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,null);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
   f.button('Open device').props.onClick();assert.equal(f.calls.opened.length,1);assert.equal(f.calls.opened[0].custom_name,'Desk panel');f.unmount();
+});
+
+test('TNK setup validates heights before sending and carries tank-only configuration beside the same Wi-Fi and MQTT credentials',async context=>{
+  const f=fixture(context,{scanResults:[{ssid:'NEURO-TNK-ABCD',level:-40}]});await f.flush();f.button('Find nearby device').props.onClick();f.render();
+  f.button('Select NEURO-TNK-ABCD').props.onClick();f.render();f.approve();await f.advance(500);
+  await f.button('Continue with NEURO-TNK-ABCD').props.onClick();f.render();
+  const fields=()=>f.nodes().find(node=>node.type==='WaterTankConfigFields');assert.ok(fields());
+  f.button('Allow and continue').props.onClick();await f.flush();assert.equal(f.calls.hardware.length,0);assert.equal(f.calls.registrations.length,0);assert.match(f.text(),/Enter a height/);
+  fields().props.onChange(fields().props.value.map(row=>row.kind==='tank'?{...row,heightCm:'210'}:row));f.render();
+  f.setReport(()=>({online:true,lastSeenAt:new Date().toISOString()}));f.button('Allow and continue').props.onClick();await f.flush();await f.advance(700);
+  assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
+  const body=f.calls.hardware[0].body;assert.equal(body.mqtt_host,'broker.fixture.test');assert.equal(body.wifi_ssid,'Home router');
+  assert.equal(body.water_tank_config.vessels.length,1);assert.equal(body.water_tank_config.vessels[0].kind,'tank');assert.equal(body.water_tank_config.vessels[0].height_cm,210);
+  assert.equal(body.water_config_id,waterTankConfigId(body.water_tank_config));
+  assert.equal(JSON.stringify(f.calls.registrations[0].waterTankConfig),JSON.stringify(body.water_tank_config));f.unmount();
 });
 
 test('changing the active home during approval cancels the old native setup without registration',async context=>{

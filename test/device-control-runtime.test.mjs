@@ -41,7 +41,7 @@ function fixture(name, props, overrides = {}) {
     fixtureJsx: (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } }), fixtureFragment: 'Fragment',
     createPortal: node => node, document: { body: {} }, window: {}, navigator, localStorage: { getItem: () => null, setItem() {} },
     authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid, getUser: () => ({ id: 'fixture-owner' }) }, deviceCacheKey: (_account, key) => key,
-    formatIstTime: () => '12:00:00', HARDWARE_ICONS: Object.keys(HARDWARE_ICON_METADATA), hardwareIconLabel, matchesHardwareIcon, ApplianceIcon: 'ApplianceIcon', DeviceEndpointControls: 'DeviceEndpointControls', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor',
+    formatIstTime: () => '12:00:00', HARDWARE_ICONS: Object.keys(HARDWARE_ICON_METADATA), hardwareIconLabel, matchesHardwareIcon, ApplianceIcon: 'ApplianceIcon', DeviceEndpointControls: 'DeviceEndpointControls', WaterTankLayout: 'WaterTankLayout', SwitchDisplayConfigEditor: 'SwitchDisplayConfigEditor',
     deviceApi: api, realtimeSocket: { subscribe: handler => { subscribers.add(handler); return () => subscribers.delete(handler); } }, console: { warn() {}, error() {} },
   });
   vm.runInContext(commandSource, context);
@@ -91,6 +91,16 @@ test('mismatched SN/PN wrappers expose the stored rows read-only without inferre
     const list=f.nodes().find(node=>node.type==='DeviceEndpointControls');assert.equal(list.props.device.endpoints.length,count);assert.match(list.props.readOnlyReason,/catalog/);
     assert.equal(f.nodes().some(node=>node.type==='SwitchDisplayConfigEditor'),false);assert.equal(f.calls.length,0);
   }
+});
+
+test('TNK uses the reported water-level layout while TNKP keeps its existing read-only endpoint layout', () => {
+  const basic = wrapper('TNK');
+  assert.equal(basic.tree().type, 'WaterTankLayout');
+  assert.equal(basic.tree().props.device.device_id, 'fixture-TNK');
+  assert.equal(basic.calls.length, 0);
+  const pro = wrapper('TNKP');
+  assert.equal(pro.tree().type, 'DeviceEndpointControls');
+  assert.equal(pro.calls.length, 0);
 });
 
 test('unknown/prototype model identifiers never fall back to TP8 and the resolver uses shared catalog SN/PN counts', () => {
