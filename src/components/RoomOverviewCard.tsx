@@ -4,27 +4,28 @@ import type { Room } from '../services/home';
 import type { Device } from '../services/device';
 import { getAssetUrl } from '../utils/assets';
 import { isDeviceOnline } from '../utils/deviceFreshness';
+import { getRoomArtworkCandidates } from '../utils/roomArtwork';
 
 export function RoomOverviewCard({ room, devices, onOpen }: {
   room: Room;
   devices: Device[];
   onOpen: () => void;
 }) {
-  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<string[]>([]);
   const roomDevices = devices.filter(device => device.room_id === room.id);
   const online = roomDevices.filter(device => isDeviceOnline(device)).length;
-  const image = room.image_path;
+  const image = getRoomArtworkCandidates(room).find(path => !failedImages.includes(path));
 
   return (
     <section aria-label={`${room.name} room overview`}
       className="relative isolate min-h-44 overflow-hidden rounded-[28px] border border-white bg-sky-100 shadow-sm sm:min-h-52">
-      {image && failedImage !== image && <img
-        src={getAssetUrl(image.split('/').map(encodeURIComponent).join('/'))}
-        alt="" loading="lazy" onError={() => setFailedImage(image)}
-        className="pointer-events-none absolute inset-y-0 right-0 -z-20 h-full w-[78%] object-cover object-right" />}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10"
+      {image && <img key={image}
+        src={getAssetUrl(image)}
+        alt="" loading="lazy" onError={() => setFailedImages(previous => previous.includes(image) ? previous : [...previous, image])}
+        className="pointer-events-none absolute inset-y-0 right-0 z-0 h-full w-[78%] object-cover object-right" />}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0"
         style={{ background: 'linear-gradient(90deg, #e9f8ff 0%, #e9f8fff2 25%, #e9f8ffbd 43%, #e9f8ff26 68%, transparent 100%)' }} />
-      <div className="flex min-h-44 w-[68%] flex-col items-start justify-center gap-2 p-5 sm:min-h-52 sm:p-6">
+      <div className="relative z-10 flex min-h-44 w-[68%] flex-col items-start justify-center gap-2 p-5 sm:min-h-52 sm:p-6">
         <div className="flex max-w-full items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-600 sm:text-xs">
           <House aria-hidden="true" className="size-4 shrink-0" />
           <span className="break-words">{room.name}</span>
