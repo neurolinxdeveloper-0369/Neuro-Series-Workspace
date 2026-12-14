@@ -35,7 +35,7 @@ function fixture(name, props, overrides = {}) {
   };
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [clock])); } static now() { return clock; } }
   const navigator = { onLine: true, vibrate() {} };
-  const icons = Object.fromEntries(['Zap','Gauge','Waves','Sliders','Power','Tv','Activity','Lightbulb','Wind','Sparkles','ShieldCheck','Check','RotateCw','X','Search','CheckCircle2','Info','AlertTriangle','ArrowLeft','RotateCcw','Wifi'].map(name => [name, name]));
+  const icons = Object.fromEntries(['Zap','Gauge','Waves','Sliders','Power','Tv','Activity','Lightbulb','Wind','Sparkles','ShieldCheck','Check','RotateCw','X','Search','CheckCircle2','Info','AlertTriangle','ArrowLeft','RotateCcw','Settings','Wifi'].map(name => [name, name]));
   const context = vm.createContext({ ...react, ...icons, ...commandStatus, DEVICE_MODELS, getDeviceModel, getControllableRelayChannels, getRelayControl, registeredEndpointProfile, isDeviceOnline: value => isDeviceOnline(value, clock),
     Date: Clock, setTimeout: (handler, delay = 0) => { const id = ++nextTimer; timers.set(id, { handler, at: clock + delay }); return id; }, clearTimeout: id => timers.delete(id),
     fixtureJsx: (type, attributes, ...children) => ({ type, props: { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) } }), fixtureFragment: 'Fragment',
@@ -57,6 +57,24 @@ function fixture(name, props, overrides = {}) {
 }
 const wrapper = code => { const record = device(code); return fixture('DynamicDeviceLayout', { modelCode: code, deviceId: record.device_id, device: record, initialSwitches: record.switches, isOnline: true }); };
 const button = (f, label) => f.nodes().find(node => node.type === 'button' && node.props['aria-label'] === label);
+
+test('Manage device opens settings beside All OFF without sending a command, including offline panels', () => {
+  for (const isOnline of [true, false]) {
+    let opens = 0;
+    const props = { switchCount: 4, allowedChannels: [1,2,3,4], modelCode: 'TP4', deviceId: 'fixture-panel', initialSwitches: { '1': false }, isOnline, lastSeenAt: iso(), canControl: true, onManage: () => opens++ };
+    const f = fixture('TouchPanelLayout', props);
+    const settings = button(f, 'Manage device');
+    assert.ok(settings); assert.notEqual(settings.props.disabled, true);
+    settings.props.onClick(); assert.equal(opens, 1); assert.equal(f.calls.length, 0);
+    f.invalidate(); settings.props.onClick(); assert.equal(opens, 1); assert.equal(f.calls.length, 0);
+    const withoutAccess = fixture('TouchPanelLayout', { ...props, onManage: undefined });
+    assert.equal(button(withoutAccess, 'Manage device'), undefined);
+  }
+  const f = wrapper('TP4');
+  const onManage = () => {};
+  f.props.onManage = onManage; f.render();
+  assert.equal(f.tree().props.onManage, onManage);
+});
 
 test('the actual wrapper follows current catalog SN2/PN1 mappings and exact registered meter relay endpoints', () => {
   const sn = wrapper('SN').tree(); assert.equal(sn.props.switchCount, 2); assert.deepEqual([...sn.props.allowedChannels], [1,2]);

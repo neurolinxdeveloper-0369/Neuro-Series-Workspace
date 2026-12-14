@@ -1,5 +1,5 @@
 import { validateSchedule } from '../server/src/modules/routines/schedule';
-import { getControllableRelayChannels } from '../server/src/config/device-models';
+import { getControllableRelayChannels, getDeviceModel, registeredEndpointProfile } from '../server/src/config/device-models';
 import { scheduleEditorPayload, scheduleTimeInputValue } from './utils/scheduleEditor';
 import { nextScheduleActionLabel } from './utils/schedulePreview';
 import { ScheduleTimeFields } from './components/ScheduleTimeFields';
@@ -25,7 +25,7 @@ import { useNotifications } from './hooks/useNotifications';
 import { useBiometricLock } from './hooks/useBiometricLock';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import { sessionStore, type SessionSnapshot } from './services/sessionStore';
-import { DeviceManagement } from './components/DeviceManagement';
+import { DeviceManagementScreen } from './components/DeviceManagementScreen';
 import { DeviceConnectionStatus } from './components/DeviceConnectionStatus';
 import { HomeManagementScreen } from './components/HomeManagementScreen';
 import { ApiError } from './services/api';
@@ -59,6 +59,7 @@ import {
   Calendar,
   User,
   ArrowLeft,
+  Settings2,
   Zap,
   Trash2,
   CheckCircle2,
@@ -232,6 +233,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
 
   const [devices, setDevices] = useState<any[]>([]);
   const [selectedDeviceForControl, setSelectedDeviceForControl] = useState<any | null>(null);
+  const [deviceManagementId, setDeviceManagementId] = useState<string | null>(null);
   const activeHomeId = activeHome?.id;
   const mainContent = useRef<HTMLElement>(null);
   useLayoutEffect(() => { mainContent.current?.scrollTo({ top: 0 }); }, [activeTab, activeHomeId]);
@@ -270,7 +272,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setLoadState(homeLoadState(!!home));
     setActiveRoomTab('__initial__'); setDeviceRoomFilter('all'); setRoutineRoomFilter('all');
     setSearchQuery(''); setDeviceSearch(''); setDeviceStatusFilter('all'); setIsSearchOpen(false);
-    setHistoryView(undefined); setIsAiAssistantOpen(false);
+    setHistoryView(undefined); setDeviceManagementId(null); setIsAiAssistantOpen(false);
     setIsRoutineModalOpen(false); setEditingRoutine(null); setRunningRoutineId(null); setIsSavingRoutine(false);
     setIsCreateRoomOpen(false); setIsCreatingRoom(false); setNewRoomName('');
     setIsAddDeviceOpen(false); setIsCatalogOpen(false); setIsInviteMemberOpen(false); setIsSettingsOpen(false);
@@ -1274,7 +1276,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setDevices(previous => previous.filter(device => device.id !== id && device.device_id !== id));
     setSelectedDeviceForControl((previous: any) => previous?.id === id || previous?.device_id === id ? null : previous);
     if (selectedDeviceForControl?.id === id || selectedDeviceForControl?.device_id === id) {
-      setHistoryView(undefined);
+      setHistoryView(undefined); setDeviceManagementId(null);
     }
     if (currentHomeId.current) { void loadDevices(currentHomeId.current); void loadRoutines(currentHomeId.current); }
   };
@@ -1283,7 +1285,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     if (!inCurrentHome(homeCheckpoint) || biometricLock.locked) return;
     const targetHome = homesRef.current.find(home => home.id === homeId);
     if (!targetHome) { setScopeNotice('This home is no longer available to your account.'); return; }
-    setShowNotifications(false); setHistoryView(undefined);
+    setShowNotifications(false); setHistoryView(undefined); setDeviceManagementId(null);
     if (currentHomeId.current !== homeId) activateHome(targetHome);
     const request = homeScope.checkpoint();
     const generation = ++notificationOpenRequest.current;
@@ -2395,16 +2397,27 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         const devRoom = rooms.find(r => r.id === selectedDeviceForControl.room_id);
         const roomLabel = devRoom ? devRoom.name : 'Unassigned';
         const deviceOnline = isDeviceOnline(selectedDeviceForControl);
+        const model = getDeviceModel(selectedDeviceForControl.model_code);
+        const hasPanelSettings = model?.layoutType === 'touch_panel'
+          && (!model.requiresExactEndpointProfile || registeredEndpointProfile(selectedDeviceForControl.model_code, selectedDeviceForControl.endpoints).consistent)
+          && selectedDeviceForControl.can_control !== false;
+        const managementOpen = canManageLocation && deviceManagementId === selectedDeviceForControl.id;
+        const openDeviceManagement = () => {
+          if (!canManageLocation || !inCurrentHome(homeCheckpoint) || lockState.current || selectedDeviceForControl.home_id !== currentHomeId.current) return;
+          setDeviceManagementId(selectedDeviceForControl.id);
+        };
 
         return (
+          <>
           <div
+            inert={managementOpen || undefined}
             className="app-screen fixed inset-0 z-50 overflow-y-auto overflow-x-hidden flex flex-col pointer-events-auto animate-in fade-in slide-in-from-right-3 duration-200"
           >
             {/* Equal side columns keep the room centered beside connection status. */}
             <header className="dedicated-device-header sticky top-0 z-30 grid w-full grid-cols-[5rem_minmax(0,1fr)_5rem] items-center gap-2 border-b border-sky-200/60 bg-[var(--app-background)] px-3 py-2.5 shadow-xs backdrop-blur-xl sm:grid-cols-[6rem_minmax(0,1fr)_6rem] sm:px-6 sm:py-3 flex-shrink-0">
                 <button
                   type="button"
-                  onClick={() => setSelectedDeviceForControl(null)}
+                  onClick={() => { setDeviceManagementId(null); setSelectedDeviceForControl(null); }}
                   className="size-11 rounded-full bg-white/95 hover:bg-white text-slate-800 shadow-xs border border-white/80 flex items-center justify-center cursor-pointer active:scale-95 transition-all"
                   aria-label="Back to devices"
                 >
@@ -2484,6 +2497,12 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 <p className="mb-2 text-sm text-slate-700">
                   {Number.isFinite(Date.parse(selectedDeviceForControl.last_seen_at)) ? 'Last seen ' + formatIstDateTime(selectedDeviceForControl.last_seen_at, false) : 'Last seen: not reported'}
                 </p>
+                {canManageLocation && !hasPanelSettings && <div className="mb-4 flex justify-end">
+                  <button type="button" aria-label="Manage device" onClick={openDeviceManagement}
+                    className="grid size-11 place-items-center rounded-full border border-sky-200 bg-white text-sky-800 shadow-sm">
+                    <Settings2 aria-hidden="true" className="size-5" />
+                  </button>
+                </div>}
                 {selectedDeviceForControl.can_control === false && <p className="mb-2 text-sm font-semibold">View-only access</p>}
                 <fieldset disabled={selectedDeviceForControl.can_control === false} className="min-w-0 border-0 p-0">
                   <div className={selectedDeviceForControl.can_control === false ? 'pointer-events-none' : ''}>
@@ -2496,6 +2515,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                   switchConfigs={selectedDeviceForControl.switch_configs}
                   isOnline={isDeviceOnline(selectedDeviceForControl)}
                   device={selectedDeviceForControl}
+                  onManage={canManageLocation && hasPanelSettings ? openDeviceManagement : undefined}
                 />
                   </div>
                 </fieldset>
@@ -2503,17 +2523,19 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 {['EM1','EMS1','EM3','EMS3'].includes(selectedDeviceForControl.model_code) &&
                   <button type="button" className="mt-3 min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('energy')}>Energy history</button>}
 
-                {canManageLocation && <DeviceManagement
-                  key={selectedDeviceForControl.id}
-                  device={selectedDeviceForControl}
-                  rooms={rooms}
-                  devices={devices}
-                  onSaved={device => { if (inCurrentHome(homeCheckpoint)) deviceUpdated(device); }}
-                  onRemoved={() => { if (inCurrentHome(homeCheckpoint)) deviceDeleted(selectedDeviceForControl.id); }}
-                />}
               </div>
             </main>
           </div>
+          {managementOpen && <DeviceManagementScreen
+            key={`${selectedDeviceForControl.id}:${selectedDeviceForControl.home_id}`}
+            device={selectedDeviceForControl}
+            rooms={rooms}
+            devices={devices}
+            onClose={() => setDeviceManagementId(null)}
+            onSaved={device => { if (inCurrentHome(homeCheckpoint)) deviceUpdated(device); }}
+            onRemoved={() => { if (inCurrentHome(homeCheckpoint)) deviceDeleted(selectedDeviceForControl.id); }}
+          />}
+          </>
         );
       })()}
 

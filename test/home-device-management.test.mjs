@@ -103,6 +103,14 @@ function componentFixture(name, props, overrides = {}) {
     tick: () => { for (const handler of [...timers.values()]) handler(); }, timerCount: () => timers.size };
 }
 
+test('standalone device management exposes its form without a second accordion heading', () => {
+  const f = componentFixture('DeviceManagement', { device: device(), rooms: [], onSaved() {}, onRemoved() {}, standalone: true });
+  assert.equal(f.nodes()[0].type, 'section');
+  assert.equal(f.nodes().some(node => node.type === 'summary'), false);
+  assert.equal(f.nodes().some(node => node.type === 'form'), true);
+  assert.equal(f.nodes().some(node => node.type === 'button' && node.props.type === 'submit'), true);
+});
+
 test('device editor rejects an unavailable room, synchronous double-submit and a late session result', async () => {
   const pending = deferred(); let saves = 0; let changed = 0;
   const props = { device: device(), rooms: [room(), room('foreign', 'other-home')], onSaved: () => changed++, onRemoved() {} };

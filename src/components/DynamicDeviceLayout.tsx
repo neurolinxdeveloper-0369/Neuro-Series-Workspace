@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   RotateCcw,
+  Settings,
   Wifi
 } from 'lucide-react';
 import { HARDWARE_ICONS, hardwareIconLabel, matchesHardwareIcon } from '../utils/icons';
@@ -138,6 +139,7 @@ interface TouchPanelProps {
   switchReportedAt?: Record<string, string>;
   canControl?: boolean;
   allowedChannels?: readonly number[];
+  onManage?: () => void;
 }
 
 export interface SwitchItemConfig {
@@ -159,7 +161,8 @@ export const TouchPanelLayout = ({
   switchConfigs,
   isOnline = true,
   canControl = true,
-  allowedChannels = []
+  allowedChannels = [],
+  onManage
 }: TouchPanelProps) => {
   const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
   const cacheAccount = authStorage.getUser()?.id;
@@ -810,6 +813,11 @@ export const TouchPanelLayout = ({
           >
             All OFF
           </button>
+          {onManage && <button type="button" aria-label="Manage device"
+            onClick={() => { if (authStorage.isCurrentSession(sessionIdentity)) onManage(); }}
+            className="grid size-11 shrink-0 place-items-center rounded-full border border-sky-200 bg-white text-sky-700 shadow-xs transition-colors hover:bg-sky-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700">
+            <Settings aria-hidden="true" className="size-5" />
+          </button>}
         </div>
       </div>
 
@@ -1728,6 +1736,7 @@ interface DynamicDeviceLayoutProps {
   switchConfigs?: Array<{ index: number; name: string; iconPath?: string }>;
   isOnline?: boolean;
   device?: any;
+  onManage?: () => void;
 }
 
 export const DynamicDeviceLayout = ({
@@ -1737,7 +1746,8 @@ export const DynamicDeviceLayout = ({
   initialSwitches,
   switchConfigs,
   isOnline = true,
-  device
+  device,
+  onManage
 }: DynamicDeviceLayoutProps) => {
   const registered = getDeviceModel(modelCode);
   const normalizedModel = typeof modelCode === 'string' ? modelCode.trim().toUpperCase() : 'UNKNOWN';
@@ -1756,7 +1766,7 @@ export const DynamicDeviceLayout = ({
     case 'gate_controller':
       return <GateControllerLayout key={`${device?.id || deviceId}:${normalizedModel}`} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} isOnline={online} canControl={canControl && registeredGate} />;
     case 'touch_panel':
-      return <TouchPanelLayout key={`${device?.id || deviceId}:${normalizedModel}`} configDeviceId={device?.id || deviceId} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} switchCount={registered.switchCount || 0} allowedChannels={channels} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} switchConfigs={switchConfigs} isOnline={online} />;
+      return <TouchPanelLayout key={`${device?.id || deviceId}:${normalizedModel}`} configDeviceId={device?.id || deviceId} lastSeenAt={device?.last_seen_at} switchReportedAt={device?.switch_reported_at} switchCount={registered.switchCount || 0} allowedChannels={channels} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} initialSwitches={initialSwitches} switchConfigs={switchConfigs} isOnline={online} onManage={onManage} />;
     case 'energy_meter':
       return <EnergyMeterLayout key={`${device?.id || deviceId}:${normalizedModel}`} isThreePhase={registered.isThreePhase} hasSwitch={registered.hasSwitch} relayAllowed={channels.includes(1)} canResetEnergy={registered.energyReset} canControl={canControl} modelCode={normalizedModel} deviceName={deviceName} deviceId={deviceId} isOnline={online} device={device} initialSwitches={initialSwitches} />;
     default:

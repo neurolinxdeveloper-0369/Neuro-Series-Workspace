@@ -8,13 +8,14 @@ import { SwitchDisplayConfigEditor } from './SwitchDisplayConfigEditor';
 import { getDeviceModel, getControllableRelayChannels } from '../../server/src/config/device-models';
 import { isDeviceOnline } from '../utils/deviceFreshness';
 
-interface DeviceManagementProps {
+export interface DeviceManagementProps {
   device: { id: string; custom_name: string; room_id: string | null; home_id?: string; device_id?: string } & Partial<Device>;
   rooms: Room[];
   devices?: ManagedDevice[];
   onSaved: (updated: ManagedDevice) => void;
   onRemoved: () => void;
   expanded?: boolean;
+  standalone?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }
 
@@ -30,7 +31,7 @@ export function DeviceManagement(props: DeviceManagementProps) {
   return <DeviceManagementForm key={`${props.device.id}:${props.device.home_id || ''}`} {...props} />;
 }
 
-function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expanded, onBusyChange }: DeviceManagementProps) {
+function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expanded, standalone = false, onBusyChange }: DeviceManagementProps) {
   const [name, setName] = useState(device.custom_name);
   const [room, setRoom] = useState(device.room_id ?? '');
   const [busy, setBusy] = useState(false);
@@ -92,10 +93,12 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
     }
   }
 
+  const Container = standalone ? 'section' : 'details';
   return (
-    <details open={expanded} className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm sm:p-5">
-      <summary className="min-h-11 cursor-pointer font-semibold text-slate-900">Manage device</summary>
-      <form onSubmit={save} className="mt-3 grid gap-3">
+    <Container {...(standalone ? { 'aria-label': 'Device settings' } : { open: expanded })}
+      className={`${standalone ? '' : 'mt-4 '}rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm sm:p-5`}>
+      {!standalone && <summary className="min-h-11 cursor-pointer font-semibold text-slate-900">Manage device</summary>}
+      <form onSubmit={save} className={`${standalone ? '' : 'mt-3 '}grid gap-3`}>
         <label className="grid gap-1.5 font-medium text-slate-800">
           Device name
           <input value={name} onChange={event => setName(event.target.value)} required maxLength={80} disabled={locked}
@@ -145,6 +148,6 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
           </div>
         </div>
       </Modal>}
-    </details>
+    </Container>
   );
 }
