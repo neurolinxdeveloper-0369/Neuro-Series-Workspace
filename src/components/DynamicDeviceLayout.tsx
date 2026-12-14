@@ -813,14 +813,6 @@ export const TouchPanelLayout = ({
         </div>
       </div>
 
-      {/* Offline Alert Banner */}
-      {!isOnline && (
-        <div className="mb-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-800 text-xs font-semibold flex items-center gap-2.5 animate-in fade-in">
-          <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse flex-shrink-0" />
-          <span>Device is offline. All switches are disabled until device reconnects.</span>
-        </div>
-      )}
-
       {/* Circular Switches Rows (3 in line 1, 3 in line 2, 2 in line 3 for 8-gang) */}
       <div className="flex flex-col items-center gap-6 sm:gap-7 py-3 my-3">
         {switchRows.map((rowIndices, rowIdx) => (

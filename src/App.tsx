@@ -18,7 +18,6 @@ import { HomeDeviceCard } from './components/HomeDeviceCard';
 import { ROOM_PRESETS } from '../server/src/config/room-presets';
 import { HistoryPanel } from './components/HistoryPanel';
 import { RoomOverviewCard } from './components/RoomOverviewCard';
-import { DeviceRecovery } from './components/DeviceRecovery';
 import { HelpCenter, type HelpTopic } from './components/HelpCenter';
 import { NotificationCenter } from './components/NotificationCenter';
 import { LockedScreen } from './components/LockedScreen';
@@ -130,8 +129,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
   const biometricLock = useBiometricLock(accountId, sessionIdentity);
   const notifications = useNotifications(biometricLock.locked ? undefined : accountId);
   const [helpTopic, setHelpTopic] = useState<HelpTopic>();
-  const [historyView, setHistoryView] = useState<'device' | 'routines' | 'energy'>();
-  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [historyView, setHistoryView] = useState<'routines' | 'energy'>();
   const [showNotifications, setShowNotifications] = useState(false);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -272,7 +270,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setLoadState(homeLoadState(!!home));
     setActiveRoomTab('__initial__'); setDeviceRoomFilter('all'); setRoutineRoomFilter('all');
     setSearchQuery(''); setDeviceSearch(''); setDeviceStatusFilter('all'); setIsSearchOpen(false);
-    setHistoryView(undefined); setRecoveryOpen(false); setIsAiAssistantOpen(false);
+    setHistoryView(undefined); setIsAiAssistantOpen(false);
     setIsRoutineModalOpen(false); setEditingRoutine(null); setRunningRoutineId(null); setIsSavingRoutine(false);
     setIsCreateRoomOpen(false); setIsCreatingRoom(false); setNewRoomName('');
     setIsAddDeviceOpen(false); setIsCatalogOpen(false); setIsInviteMemberOpen(false); setIsSettingsOpen(false);
@@ -1276,7 +1274,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     setDevices(previous => previous.filter(device => device.id !== id && device.device_id !== id));
     setSelectedDeviceForControl((previous: any) => previous?.id === id || previous?.device_id === id ? null : previous);
     if (selectedDeviceForControl?.id === id || selectedDeviceForControl?.device_id === id) {
-      setHistoryView(undefined); setRecoveryOpen(false);
+      setHistoryView(undefined);
     }
     if (currentHomeId.current) { void loadDevices(currentHomeId.current); void loadRoutines(currentHomeId.current); }
   };
@@ -1285,7 +1283,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     if (!inCurrentHome(homeCheckpoint) || biometricLock.locked) return;
     const targetHome = homesRef.current.find(home => home.id === homeId);
     if (!targetHome) { setScopeNotice('This home is no longer available to your account.'); return; }
-    setShowNotifications(false); setHistoryView(undefined); setRecoveryOpen(false);
+    setShowNotifications(false); setHistoryView(undefined);
     if (currentHomeId.current !== homeId) activateHome(targetHome);
     const request = homeScope.checkpoint();
     const generation = ++notificationOpenRequest.current;
@@ -1302,7 +1300,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     }
   };
 
-  const canGoBack = Boolean(sceneRetryReview || sceneResult || helpTopic || showNotifications || historyView || recoveryOpen || isSignInOpen ||
+  const canGoBack = Boolean(sceneRetryReview || sceneResult || helpTopic || showNotifications || historyView || isSignInOpen ||
     isHomeManagementOpen || isSettingsOpen || isSetupHomeOpen || isJoinOpen || isInviteMemberOpen || isAddDeviceOpen || isCatalogOpen ||
     isAiAssistantOpen || isRoutineModalOpen || isCreateRoomOpen || selectedDeviceForControl || isSearchOpen ||
     isHomeDropdownOpen || isPlusMenuOpen || isDotsMenuOpen || activeTab !== 'home');
@@ -1315,7 +1313,6 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
     else if (isHomeManagementOpen) setIsHomeManagementOpen(false);
     else if (showNotifications) setShowNotifications(false);
     else if (historyView) setHistoryView(undefined);
-    else if (recoveryOpen) setRecoveryOpen(false);
     else if (isAiAssistantOpen) setIsAiAssistantOpen(false);
     else if (isSignInOpen || isAddDeviceOpen || isCatalogOpen) {
       const backButton = document.querySelector<HTMLButtonElement>('[data-screen-back]');
@@ -2485,15 +2482,8 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
               {/* Dynamic Switch Controls (Without nested white background card) */}
               <div className="w-full">
                 <p className="mb-2 text-sm text-slate-700">
-                  {Number.isFinite(Date.parse(selectedDeviceForControl.last_seen_at)) ? 'Last seen ' + formatIstDateTime(selectedDeviceForControl.last_seen_at, false) : 'No connection reported yet'}
+                  {Number.isFinite(Date.parse(selectedDeviceForControl.last_seen_at)) ? 'Last seen ' + formatIstDateTime(selectedDeviceForControl.last_seen_at, false) : 'Last seen: not reported'}
                 </p>
-                {!isDeviceOnline(selectedDeviceForControl) && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Device offline. Readings shown are the last reported values; controls are unavailable until it reconnects.</p>}
-                <div className="mb-3 flex flex-wrap gap-2">
-                  <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('device')}>Device activity</button>
-                  <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setRecoveryOpen(true)}>Connection help</button>
-                  {['EM1','EMS1','EM3','EMS3'].includes(selectedDeviceForControl.model_code) &&
-                    <button type="button" className="min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('energy')}>Energy history</button>}
-                </div>
                 {selectedDeviceForControl.can_control === false && <p className="mb-2 text-sm font-semibold">View-only access</p>}
                 <fieldset disabled={selectedDeviceForControl.can_control === false} className="min-w-0 border-0 p-0">
                   <div className={selectedDeviceForControl.can_control === false ? 'pointer-events-none' : ''}>
@@ -2509,6 +2499,9 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                 />
                   </div>
                 </fieldset>
+
+                {['EM1','EMS1','EM3','EMS3'].includes(selectedDeviceForControl.model_code) &&
+                  <button type="button" className="mt-3 min-h-11 rounded-xl bg-white px-3 text-sm font-semibold" onClick={() => setHistoryView('energy')}>Energy history</button>}
 
                 {canManageLocation && <DeviceManagement
                   key={selectedDeviceForControl.id}
@@ -2567,32 +2560,6 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
         <HistoryPanel refreshRevision={refreshRevision} key={selectedDeviceForControl.id + historyView} kind={historyView} id={selectedDeviceForControl.id}
           canManage={canManageLocation} onClose={() => setHistoryView(undefined)} />
       )}
-      {recoveryOpen && selectedDeviceForControl && <DeviceRecovery name={selectedDeviceForControl.custom_name}
-        lastSeen={selectedDeviceForControl.last_seen_at} online={isDeviceOnline(selectedDeviceForControl)}
-        onClose={() => setRecoveryOpen(false)} onRefresh={async () => {
-          const selected = selectedDeviceForControl;
-          const request = homeScope.begin('devices', selected.home_id);
-          if (!request || !inCurrentHome(homeCheckpoint)) throw new Error('The active home changed.');
-          updateLoadState('devices', { loading: true, error: '' });
-          let items;
-          try {
-            items = await deviceApi.getDevicesByHome(selected.home_id);
-            if (items.some(item => item.home_id !== selected.home_id || typeof item.id !== 'string')) throw new Error('Unexpected device response');
-          } catch (error) {
-            if (inCurrentHome(homeCheckpoint) && homeScope.accepts(request)) readFailed('devices', error, selected.home_id);
-            throw error;
-          }
-          if (!inCurrentHome(homeCheckpoint) || !homeScope.accepts(request)) throw new Error('The device list changed. Refresh again.');
-          const now = Date.now();
-          setDevices(current => items.map(snapshot => mergeDeviceSnapshot(snapshot, current.find(item => item.id === snapshot.id), now)));
-          setSelectedDeviceForControl((current: typeof selectedDeviceForControl) => {
-            if (!current) return current;
-            const snapshot = items.find(item => item.id === current.id);
-            return snapshot ? mergeDeviceSnapshot(snapshot, current, now) : null;
-          });
-          updateLoadState('devices', { loading: false, loaded: true, error: '' });
-          if (!items.some(item => item.id === selected.id)) throw new Error('Device not found');
-        }} />}
 
     </div>
     {lockScreen}
