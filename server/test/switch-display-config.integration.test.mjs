@@ -108,21 +108,41 @@ test('device-wide LED preferences merge once and synchronize every legacy switch
   } finally { behavior = async () => {}; if (users.length) await db.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [users]); await new Promise(resolve => server.close(resolve)); await db.end(); }
 });
 
-test('device LED MQTT carries only changed fields with QoS1, retainfalse and an eight-second acknowledgement bound', async context => {
+test('device LED MQTT wraps partial backlight fields in the firmware envelope with QoS1, retainfalse and a bounded broker acknowledgement', async context => {
   process.env.JWT_SECRET = randomBytes(32).toString('hex');
   const { emqxService } = await import('../dist/modules/mqtt/emqx.client.js'); const { ENV } = await import('../dist/config/env.js');
   const original = emqxService.client, legacy = ENV.MQTT_USE_LEGACY_COMMAND_TOPICS, calls = [];
   const client = { connected: true, publish: (topic, payload, options, callback) => { calls.push({ topic, payload: JSON.parse(payload), options }); callback(); } };
   emqxService.client = client; ENV.MQTT_USE_LEGACY_COMMAND_TOPICS = true;
   try {
-    await emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 0 }); await emqxService.sendDeviceDisplayConfig('led-fixture', { color_on: '#112233', color_off: '#AABBCC', brightness: 90 });
+    const startedAt = Date.now();
+    await emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 0 }); await emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 100, color_on: '#FF5500', color_off: '#002244' });
     await emqxService.sendSwitchDisplayConfig('led-fixture', 2, { color_off: '#445566' });
-    assert.deepEqual(calls.map(call => call.payload), [{ brightness: 0 }, { color_on: '#112233', color_off: '#AABBCC', brightness: 90 }, { color_off: '#445566' }]);
+    const finishedAt = Date.now();
+    assert.deepEqual(calls.map(call => call.payload.payload), [
+      { backlight: { brightness: 0 } },
+      { backlight: { brightness: 100, color_on: '#FF5500', color_off: '#002244' } },
+      { backlight: { color_off: '#445566' } },
+    ]);
+    for (const { payload } of calls) {
+      assert.deepEqual(Object.keys(payload).sort(), ['msgId', 'payload', 'ts', 'v']);
+      assert.equal(payload.v, 1);
+      assert.equal(new Date(payload.ts).toISOString(), payload.ts);
+      assert.ok(Date.parse(payload.ts) >= startedAt && Date.parse(payload.ts) <= finishedAt);
+      assert.match(payload.msgId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    }
+    assert.equal(new Set(calls.map(call => call.payload.msgId)).size, calls.length);
     assert.ok(calls.every(call => call.topic === 'devices/led-fixture/config' && call.options.qos === 1 && call.options.retain === false));
     const before = calls.length;
-    for (const body of [{}, { brightness: 2, switch: 1 }, { channel: 2 }, { brightness: 101 }, { color_on: '#123456\n' }]) await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', body));
+    for (const body of [null, [], {}, { brightness: 2, switch: 1 }, { channel: 2 }, { brightness: -1 }, { brightness: 101 }, { brightness: 0.5 }, { brightness: '0' }, { color_on: '#123456\n' }, { color_off: '#FFF' }]) await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', body));
     await assert.rejects(emqxService.sendDeviceDisplayConfig('bad/+/id', { brightness: 2 })); assert.equal(calls.length, before);
     client.connected = false; await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 2 })); client.connected = true;
+    client.publish = (_topic, _payload, _options, callback) => callback(new Error('Broker unavailable'));
+    await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 2 }), /Broker unavailable/);
+    client.publish = (_topic, _payload, _options, callback) => callback(null, { reasonCode: 128 });
+    await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 2 }), /publish rejected/);
+    client.publish = () => { throw new Error('Publish failed'); };
+    await assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 2 }), /Publish failed/);
     context.mock.timers.enable({ apis: ['setTimeout'] }); let attempts = 0; client.publish = () => { attempts++; };
     const rejected = assert.rejects(emqxService.sendDeviceDisplayConfig('led-fixture', { brightness: 2 }), /timed out/i); context.mock.timers.tick(8001); await rejected; assert.equal(attempts, 1);
   } finally { context.mock.timers.reset(); emqxService.client = original; ENV.MQTT_USE_LEGACY_COMMAND_TOPICS = legacy; }

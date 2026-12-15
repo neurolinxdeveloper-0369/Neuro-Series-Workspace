@@ -13,7 +13,7 @@ export const MQTT_TOPICS = {
   // Example: devices/nt8k-BC88-TP8/set
   getCommandTopic: (deviceId: string) => `devices/${deviceId}/set`,
 
-  // Device-wide appearance settings. The body contains only changed color/brightness fields.
+  // Device-wide backlight envelope: { v, ts, msgId, payload: { backlight: partial color/brightness fields } }.
   getDisplayConfigTopic: (deviceId: string) => `devices/${deviceId}/config`,
   getWaterLevelsRequestTopic: (deviceId: string) => `devices/${deviceId}/get`,
 

@@ -1,4 +1,5 @@
 import mqtt, { type MqttClient } from 'mqtt';
+import { randomUUID } from 'node:crypto';
 import { ENV } from '../../config/env.js';
 import { MQTT_TOPICS } from './emqx.topics.js';
 import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
@@ -67,7 +68,12 @@ class EmqxService {
     }
     const client = this.client;
     if (!client?.connected) throw new Error('MQTT broker is offline');
-    const payload = JSON.stringify(patch);
+    const payload = JSON.stringify({
+      v: 1,
+      ts: new Date().toISOString(),
+      msgId: randomUUID(),
+      payload: { backlight: patch },
+    });
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Device display publish timed out')), 8000);
       try {
@@ -75,6 +81,7 @@ class EmqxService {
           clearTimeout(timeout);
           if (error) reject(error);
           else if (packet && 'reasonCode' in packet && typeof packet.reasonCode === 'number' && packet.reasonCode >= 128) reject(new Error('Device display publish rejected'));
+          // A broker PUBACK does not confirm that firmware applied the backlight settings.
           else resolve();
         });
       } catch (error) { clearTimeout(timeout); reject(error); }
