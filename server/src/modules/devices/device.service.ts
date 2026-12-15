@@ -154,6 +154,8 @@ class DeviceService {
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switches JSONB DEFAULT '{}';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switches_reported_at TIMESTAMPTZ;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_reported_at JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_event JSONB;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_event_reported_at TIMESTAMPTZ;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS switch_configs JSONB DEFAULT '[]';
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS uptime_sec INT DEFAULT NULL;
 

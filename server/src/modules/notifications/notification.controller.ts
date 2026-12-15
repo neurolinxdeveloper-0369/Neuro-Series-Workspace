@@ -4,6 +4,7 @@ import { db } from '../../config/database.js';
 import { authenticateToken, type AuthenticatedRequest } from '../auth/auth.middleware.js';
 
 export const notificationRouter = Router();
+notificationRouter.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 notificationRouter.use(authenticateToken);
 
 const access = `(h.owner_id = $1 OR EXISTS (
@@ -21,12 +22,20 @@ export async function initializeNotifications() {
     );
     ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS device_id UUID REFERENCES devices(id) ON DELETE SET NULL;
     ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS detail TEXT;
+    ALTER TABLE device_notifications DROP CONSTRAINT IF EXISTS device_notifications_kind_check;
+    ALTER TABLE device_notifications ADD CONSTRAINT device_notifications_kind_check CHECK (kind IN ('offline', 'online', 'alert', 'relay'));
+    ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS event_source TEXT;
+    ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS relay INTEGER;
+    ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS state BOOLEAN;
+    ALTER TABLE device_notifications ADD COLUMN IF NOT EXISTS event_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS device_notifications_event_key ON device_notifications(device_id,event_key);
     CREATE INDEX IF NOT EXISTS device_notifications_home_id ON device_notifications(home_id, id DESC);
     CREATE TABLE IF NOT EXISTS notification_reads (
       notification_id BIGINT REFERENCES device_notifications(id) ON DELETE CASCADE,
       user_id UUID REFERENCES users(id) ON DELETE CASCADE,
       PRIMARY KEY (notification_id, user_id)
     );
+    ALTER TABLE notification_reads ADD COLUMN IF NOT EXISTS dismissed BOOLEAN NOT NULL DEFAULT false;
     CREATE OR REPLACE FUNCTION notify_device_update() RETURNS TRIGGER LANGUAGE plpgsql AS $$
     BEGIN
       IF NEW.home_id IS NULL THEN RETURN NEW; END IF;
@@ -51,18 +60,56 @@ export async function initializeNotifications() {
 
 notificationRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {
+    // Older apps reject an inbox containing a new kind. Relay-aware clients
+    // explicitly opt in while the default response keeps the legacy contract.
+    const includeRelay = req.query.include === 'relay';
     const result = await db.query(`
-      SELECT n.id::text, n.device_name, n.kind, n.detail, n.created_at, h.name AS home_name,
+      SELECT n.id::text, n.home_id::text, n.device_id::text, n.device_name, n.kind, n.detail, n.created_at, h.name AS home_name,
+             n.event_source, n.relay, n.state,
              r.notification_id IS NOT NULL AS read
       FROM device_notifications n JOIN homes h ON h.id = n.home_id LEFT JOIN devices d ON d.id = n.device_id
       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = $1
-      WHERE ${access} AND n.created_at > NOW() - INTERVAL '30 days'
-      ORDER BY n.id DESC LIMIT 50
-    `, [req.user!.id]);
+      WHERE ${access} AND n.created_at > NOW() - INTERVAL '30 days' AND NOT COALESCE(r.dismissed,false)
+        AND (n.kind IN ('offline','online','alert') OR ($2::boolean AND n.kind='relay'))
+      ORDER BY n.created_at DESC,n.id DESC LIMIT 50
+    `, [req.user!.id, includeRelay]);
     res.json({ notifications: result.rows });
   } catch (error) {
     next(error);
   }
+});
+
+notificationRouter.post('/read-all', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const result = await db.query(`
+      WITH accessible AS MATERIALIZED (
+        SELECT n.id FROM device_notifications n JOIN homes h ON h.id=n.home_id LEFT JOIN devices d ON d.id=n.device_id
+        WHERE ${access}
+      ), marked AS (
+        INSERT INTO notification_reads(notification_id,user_id)
+        SELECT id,$1 FROM accessible ORDER BY id ON CONFLICT DO NOTHING RETURNING notification_id
+      ) SELECT MAX(id)::text AS cutoff FROM accessible
+    `, [req.user!.id]);
+    return res.json({ success: true, readThroughId: result.rows[0].cutoff });
+  } catch (error) { next(error); }
+});
+
+// Clearing is private to the current account. Keep shared history and durable
+// event identities so another household member and MQTT replay are unaffected.
+notificationRouter.delete('/', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const result = await db.query(`
+      WITH accessible AS MATERIALIZED (
+        SELECT n.id FROM device_notifications n JOIN homes h ON h.id=n.home_id LEFT JOIN devices d ON d.id=n.device_id
+        WHERE ${access}
+      ), cleared AS (
+        INSERT INTO notification_reads(notification_id,user_id,dismissed)
+        SELECT id,$1,true FROM accessible ORDER BY id
+        ON CONFLICT (notification_id,user_id) DO UPDATE SET dismissed=true RETURNING notification_id
+      ) SELECT MAX(id)::text AS cutoff FROM accessible
+    `, [req.user!.id]);
+    return res.json({ success: true, clearedThroughId: result.rows[0].cutoff });
+  } catch (error) { next(error); }
 });
 
 notificationRouter.post('/read', async (req: AuthenticatedRequest, res, next) => {

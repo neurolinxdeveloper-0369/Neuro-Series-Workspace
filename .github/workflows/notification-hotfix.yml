@@ -1,0 +1,33 @@
+name: Notification-only hotfix validation
+
+on:
+  push:
+    branches: [codex/notification-api-hotfix]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: notification-fixture-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm --prefix server ci
+      - run: npm --prefix server run build
+      - name: Test sources, inbox mutations, permissions and guarded overlay
+        run: node --test --test-concurrency=1 server/test/notification-source.test.mjs server/test/notification-source.integration.test.mjs server/test/notification-overlay.test.mjs server/test/notification-package.test.mjs server/test/telemetry-timing.test.mjs server/test/home-sharing.integration.test.mjs server/test/energy-freshness.integration.test.mjs
+        env:
+          NEURO_TEST_DATABASE_URL: postgresql://postgres:notification-fixture-only@127.0.0.1:5432/postgres
