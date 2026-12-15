@@ -91,7 +91,7 @@ export function useNotifications(account?: string) {
       const revision = snapshotRevision.current;
       setLoading(true);
       try {
-        const response = await api.get<{ notifications: DeviceNotification[] }>('/notifications');
+        const response = await api.get<{ notifications: DeviceNotification[] }>('/notifications?include=relay');
         if (!active || !current() || revision !== snapshotRevision.current) return;
         const incoming = notificationSnapshot(response.notifications).map(item => readAcknowledgements.current.account === account && readAcknowledgements.current.ids.has(item.id) ? { ...item, read: true } : item);
         const seen = lastSeen.current;

@@ -79,33 +79,54 @@ test('hardware sources are truthful and replay-safe; notification actions remain
       await report(d, false, 'APP', { ts: new Date(Date.now() - 4000).toISOString() });
       assert.equal((await notices(d)).length, 1); assert.equal((await stored(d)).switches['1'], true);
     });
-    await context.test('read-all and clear affect only accessible notifications for the current user and preserve later events', async () => {
+    await context.test('legacy default and relay opt-in preserve scoped read-all, clear, later events and durable deduplication', async () => {
       const d = await device(), hidden = await device();
       await report(d, true, 'TOUCH', { msgId: 'scope-first' }); await report(hidden, true, 'APP');
       await db.query('INSERT INTO home_members(home_id,user_id,role,device_ids) VALUES($1,$2,\'view\',$3::uuid[])', [home, member, [d.id]]);
       const first = (await notices(d))[0];
+      const legacy = (await db.query(`INSERT INTO device_notifications(home_id,device_id,device_name,kind)
+        SELECT $1,$2,'Fixture panel',kind FROM unnest($3::text[]) kind RETURNING *`,
+        [home, d.id, ['offline', 'online', 'alert']])).rows;
+      const hiddenLegacy = (await db.query(`INSERT INTO device_notifications(home_id,device_id,device_name,kind)
+        VALUES($1,$2,'Hidden fixture','alert') RETURNING id`, [home, hidden.id])).rows[0];
+      const accessibleIds = [first.id, ...legacy.map(row => row.id)];
+      const cutoff = accessibleIds.reduce((max, id) => BigInt(id) > BigInt(max) ? id : max);
       const feed = await request(member); assert.equal(feed.headers.get('cache-control'), 'no-store');
-      const visible = (await feed.json()).notifications;
-      assert.deepEqual(visible.map(row => row.id), [first.id]);
-      assert.equal(visible[0].event_source, 'TOUCH'); assert.equal(visible[0].relay, 1); assert.equal(visible[0].state, true);
+      const defaultVisible = (await feed.json()).notifications;
+      assert.deepEqual(defaultVisible.map(row => row.id).sort(), legacy.map(row => row.id).sort());
+      assert.ok(defaultVisible.every(row => ['offline', 'online', 'alert'].includes(row.kind)));
+      assert.ok(defaultVisible.every(row => row.event_source === null && row.relay === null && row.state === null));
+      for (const query of ['?include=unknown', '?include=RELAY', '?include=relay&include=other']) {
+        assert.deepEqual((await (await request(member, query)).json()).notifications.map(row => row.id).sort(), legacy.map(row => row.id).sort());
+      }
+      const visible = (await (await request(member, '?include=relay')).json()).notifications;
+      assert.deepEqual(visible.map(row => row.id).sort(), accessibleIds.sort());
+      const relay = visible.find(row => row.id === first.id);
+      assert.equal(relay.kind, 'relay'); assert.equal(relay.event_source, 'TOUCH'); assert.equal(relay.relay, 1); assert.equal(relay.state, true);
+      assert.deepEqual((await (await request(other, '?include=relay')).json()).notifications, []);
       const read = await request(member, '/read-all', 'POST'); assert.equal(read.status, 200);
-      assert.deepEqual(await read.json(), { success: true, readThroughId: first.id });
+      assert.deepEqual(await read.json(), { success: true, readThroughId: cutoff });
       assert.ok((await (await request(member)).json()).notifications.every(row => row.read));
-      assert.ok((await (await request(owner)).json()).notifications.every(row => !row.read));
+      assert.ok((await (await request(member, '?include=relay')).json()).notifications.every(row => row.read));
+      assert.equal((await db.query('SELECT 1 FROM notification_reads WHERE user_id=$1 AND notification_id=ANY($2::bigint[])',
+        [member, accessibleIds])).rowCount, accessibleIds.length);
+      assert.ok((await (await request(owner, '?include=relay')).json()).notifications.every(row => !row.read));
       const cleared = await request(member, '', 'DELETE'); assert.equal(cleared.status, 200);
-      assert.deepEqual(await cleared.json(), { success: true, clearedThroughId: first.id });
+      assert.deepEqual(await cleared.json(), { success: true, clearedThroughId: cutoff });
       assert.deepEqual((await (await request(member)).json()).notifications, []);
+      assert.deepEqual((await (await request(member, '?include=relay')).json()).notifications, []);
       assert.equal((await db.query('SELECT 1 FROM device_notifications WHERE id=$1', [first.id])).rowCount, 1);
       assert.equal((await db.query('SELECT 1 FROM notification_reads WHERE user_id=$1 AND notification_id=ANY($2::bigint[])',
-        [member, (await notices(hidden)).map(row => row.id)])).rowCount, 0);
+        [member, [...(await notices(hidden)).map(row => row.id), hiddenLegacy.id]])).rowCount, 0);
       const forbidden = await request(other, '', 'DELETE'); assert.deepEqual(await forbidden.json(), { success: true, clearedThroughId: null });
       assert.equal((await db.query('SELECT 1 FROM notification_reads WHERE user_id=$1', [other])).rowCount, 0);
       await report(d, false, 'RELAY_IR', { msgId: 'scope-second' });
-      const newer = (await (await request(member)).json()).notifications;
-      assert.equal(newer.length, 1); assert.equal(newer[0].read, false); assert.ok(BigInt(newer[0].id) > BigInt(first.id));
+      assert.deepEqual((await (await request(member)).json()).notifications, []);
+      const newer = (await (await request(member, '?include=relay')).json()).notifications;
+      assert.equal(newer.length, 1); assert.equal(newer[0].read, false); assert.ok(BigInt(newer[0].id) > BigInt(cutoff));
       await report(d, true, 'TOUCH', { msgId: 'scope-first' }); // clear retains event deduplication
       assert.equal((await notices(d)).length, 2);
-      assert.ok((await (await request(owner)).json()).notifications.some(row => row.id === first.id));
+      assert.ok((await (await request(owner, '?include=relay')).json()).notifications.some(row => row.id === first.id));
       assert.equal((await request(member, '/read', 'POST', { ids: [(await notices(hidden))[0].id] })).status, 200);
       assert.equal((await db.query('SELECT 1 FROM notification_reads WHERE user_id=$1 AND notification_id=$2', [member, (await notices(hidden))[0].id])).rowCount, 0);
     });

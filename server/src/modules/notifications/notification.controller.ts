@@ -60,6 +60,9 @@ export async function initializeNotifications() {
 
 notificationRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {
+    // Older apps reject an inbox containing a new kind. Relay-aware clients
+    // explicitly opt in while the default response keeps the legacy contract.
+    const includeRelay = req.query.include === 'relay';
     const result = await db.query(`
       SELECT n.id::text, n.home_id::text, n.device_id::text, n.device_name, n.kind, n.detail, n.created_at, h.name AS home_name,
              n.event_source, n.relay, n.state,
@@ -67,8 +70,9 @@ notificationRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
       FROM device_notifications n JOIN homes h ON h.id = n.home_id LEFT JOIN devices d ON d.id = n.device_id
       LEFT JOIN notification_reads r ON r.notification_id = n.id AND r.user_id = $1
       WHERE ${access} AND n.created_at > NOW() - INTERVAL '30 days' AND NOT COALESCE(r.dismissed,false)
+        AND (n.kind IN ('offline','online','alert') OR ($2::boolean AND n.kind='relay'))
       ORDER BY n.created_at DESC,n.id DESC LIMIT 50
-    `, [req.user!.id]);
+    `, [req.user!.id, includeRelay]);
     res.json({ notifications: result.rows });
   } catch (error) {
     next(error);

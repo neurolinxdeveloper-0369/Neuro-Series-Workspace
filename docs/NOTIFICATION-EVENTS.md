@@ -40,6 +40,7 @@ Only an accepted, corroborated switch-state change creates a relay notice. A per
 
 ## Reading and clearing
 
+- Clients that understand source events request `GET /notifications?include=relay`. The default `GET /notifications` preserves the legacy connection/alert feed so older APKs do not reject a new event type. Use APK 1.0.16 or later for source events with this compatible API.
 - Mark read acknowledges the selected record on the server before changing the displayed state.
 - Mark all as read includes accessible records beyond the currently displayed page.
 - Clear log removes existing notifications from the signed-in account's inbox after confirmation and a successful server response. It does not erase another household member's inbox or device/energy history.

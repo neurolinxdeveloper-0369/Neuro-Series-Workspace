@@ -84,6 +84,18 @@ test('mark all as read remains available when this entire page is read but older
   action.props.onClick(); await settle(); assert.equal(marked, 1); f.unmount();
 });
 
+test('notification loads explicitly opt into relay events on initial, polling, manual and resume refreshes', async () => {
+  const relay = item(1, 0, { kind: 'relay', event_source: 'APP', relay: 1, state: true });
+  const f = fixture('useNotifications', { account: 'a' }, { get: async path => ({ notifications: path === '/notifications?include=relay' ? [relay] : [] }) });
+  await settle(); f.render(); assert.equal(f.value.items[0]?.kind, 'relay');
+  f.poll(); await settle(); f.render();
+  f.value.refresh(); f.render(); await settle(); f.render();
+  f.event('focus'); f.render(); await settle(); f.render();
+  assert.equal(f.calls.get.length, 4);
+  assert.ok(f.calls.get.every(path => path === '/notifications?include=relay'));
+  assert.equal(f.value.items[0]?.event_source, 'APP'); f.unmount();
+});
+
 test('foreground updates remain in-app; background new events alert once, not on older/replayed/empty snapshots', async () => {
   let snapshot = [item(1)]; const storage = new Map([['neuro_system_alerts:a', 'on']]);
   const f = fixture('useNotifications', { account: 'a' }, { storage, get: async () => ({ notifications: snapshot }) });
