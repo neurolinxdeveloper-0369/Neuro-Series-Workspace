@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Bell, ChevronRight, Grid2X2, Headset, House, Layers, Power, Settings, UserRound } from 'lucide-react';
+import { Bell, ChevronRight, Grid2X2, Headset, House, Power, Settings, UserRound } from 'lucide-react';
 import type { UserProfile } from '../services/auth';
 import type { Room } from '../services/home';
 import { Modal } from './Modal';
 import { VoiceIntegrationPanel } from './VoiceIntegrationPanel';
 import { getAlexaSkillLink } from '../utils/alexaSkillLink';
+import { getAssetUrl } from '../utils/assets';
 import { openAlexaSkillLink } from '../services/alexaSkill';
 import './MenuTabContent.css';
 
@@ -22,6 +23,12 @@ export function MenuTabContent({ isSignedIn, user, onBrowse, onExplore, onAssist
       {count > 0 && <span className="menu-unread" aria-label={count + ' unread notifications'}>{count > 99 ? '99+' : count}</span>}
       <ChevronRight aria-hidden="true" className="menu-row-arrow" />
     </button>;
+  const voiceRow = (name: string, description: string, icon: string) =>
+    <button type="button" className="menu-settings-row" onClick={() => setPanel('integrations')}>
+      <span className="menu-row-icon menu-row-brand"><img src={getAssetUrl(icon)} alt="" width="30" height="30" /></span>
+      <span className="menu-row-copy"><strong>{name}</strong><span>{description}</span></span>
+      <ChevronRight aria-hidden="true" className="menu-row-arrow" />
+    </button>;
   return <div className="menu-design">
     <header><h1>Menu</h1><p>Manage your account, home and app settings.</p></header>
     <button type="button" className="menu-profile" onClick={() => isSignedIn ? setPanel('profile') : onSettings()}>
@@ -33,8 +40,11 @@ export function MenuTabContent({ isSignedIn, user, onBrowse, onExplore, onAssist
     <section><h2>HOME &amp; SPACES</h2><div className="menu-row-group">{row('Home Management', isSignedIn ? 'Rooms, devices and access' : 'Sign in to manage your homes', House, isSignedIn && onHomeManagement ? onHomeManagement : onSettings)}{row('Join a home', 'Scan a QR code or paste an invitation', House, isSignedIn ? onJoin : onSettings)}</div></section>
     <section><h2>APP &amp; SERVICES</h2><div className="menu-row-group">
       {row('Notifications', 'Alerts, device status, updates', Bell, onNotifications || onSettings, unread)}
-      {row('Integrations', 'Alexa voice control and app services', Layers, () => setPanel('integrations'))}
       {row('Explore', 'Device models, inspiration and guides', Grid2X2, onExplore || onBrowse)}
+    </div></section>
+    <section><h2>VOICE ASSISTANTS</h2><div className="menu-row-group">
+      {voiceRow('Alexa', 'Set up the Neuro Touch skill', 'brands/alexa.svg')}
+      {voiceRow('Google Home', 'Not yet available', 'brands/google-home.svg')}
     </div></section>
     <section><h2>SUPPORT &amp; PREFERENCES</h2><div className="menu-row-group">
       {row('Help & Support', 'FAQs, guides and contact us', Headset, onHelp)}

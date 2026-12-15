@@ -21,10 +21,12 @@ export function useNotifications(account?: string) {
   const preferenceWork = useRef(0);
   const preferencePending = useRef(false);
   const readsInFlight = useRef(new Set<string>());
+  const bulkWork = useRef<'read-all' | 'clear' | null>(null);
+  const snapshotRevision = useRef(0);
   const readAcknowledgements = useRef<{ account?: string; ids: Set<string> }>({ ids: new Set() });
   const nativeActive = useRef(true);
   const nativeStateRevision = useRef(0);
-  if (scopeChanged) { permissionWork.current++; preferenceWork.current++; preferencePending.current = false; readsInFlight.current = new Set(); }
+  if (scopeChanged) { permissionWork.current++; preferenceWork.current++; preferencePending.current = false; readsInFlight.current = new Set(); bulkWork.current = null; snapshotRevision.current++; }
   const lastSeen = useRef<{ account: string; id: bigint | null } | null>(null);
   const [entries, setEntries] = useState<{ account?: string; items: DeviceNotification[] }>({ items: [] });
   const [error, setError] = useState('');
@@ -32,6 +34,8 @@ export function useNotifications(account?: string) {
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
   const [markingRead, setMarkingRead] = useState<string[]>([]);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [systemBusy, setSystemBusy] = useState(false);
   const [permission, setPermission] = useState('prompt');
   const permissionRef = useRef(permission); permissionRef.current = permission;
@@ -39,12 +43,13 @@ export function useNotifications(account?: string) {
   const [pref, setPref] = useState<{ account?: string; enabled: boolean }>();
   const enabled = !!account && (pref?.account === account ? !!pref.enabled : readPreference(prefKey) === 'on');
   const enabledRef = useRef(enabled); enabledRef.current = enabled;
-  const items = entries.account === account ? entries.items : [];
+  const visible = !!account && !scopeChanged && authStorage.isCurrentSession(sessionIdentity);
+  const items = visible && entries.account === account ? entries.items : [];
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; permissionWork.current++; preferenceWork.current++; }; }, []);
 
   useEffect(() => {
-    setError(''); setNotice(''); setMarkingRead([]); setSystemBusy(false);
+    setError(''); setNotice(''); setMarkingRead([]); setMarkingAllRead(false); setClearing(false); setSystemBusy(false); setLoading(false);
     if (!account) return;
     let active = true;
     nativeActive.current = true;
@@ -81,12 +86,13 @@ export function useNotifications(account?: string) {
     if (readAcknowledgements.current.account !== account) readAcknowledgements.current = { account, ids: new Set() };
     if (lastSeen.current?.account !== account) lastSeen.current = { account, id: notificationId(readPreference('neuro_notification_seen:' + account)) };
     async function load() {
-      if (busy || !current()) return;
+      if (busy || !current() || bulkWork.current) return;
       busy = true;
+      const revision = snapshotRevision.current;
       setLoading(true);
       try {
         const response = await api.get<{ notifications: DeviceNotification[] }>('/notifications');
-        if (!active || !current()) return;
+        if (!active || !current() || revision !== snapshotRevision.current) return;
         const incoming = notificationSnapshot(response.notifications).map(item => readAcknowledgements.current.account === account && readAcknowledgements.current.ids.has(item.id) ? { ...item, read: true } : item);
         const seen = lastSeen.current;
         const previous = seen?.account === account ? seen!.id : null;
@@ -102,7 +108,7 @@ export function useNotifications(account?: string) {
         if (background && enabledRef.current && permissionRef.current === 'granted' && update.hasRecentUnread && current()) {
           void deviceFeatures.showNotification().catch(() => { if (active && current()) setNotice('A system alert could not be displayed. Activity remains in this list.'); });
         }
-      } catch { if (active && current()) setError('Notifications could not be refreshed. Previously loaded activity may be out of date.'); }
+      } catch { if (active && current() && revision === snapshotRevision.current) setError('Notifications could not be refreshed. Previously loaded activity may be out of date.'); }
       finally { busy = false; if (active && current()) setLoading(false); }
     }
     void load();
@@ -137,11 +143,11 @@ export function useNotifications(account?: string) {
   }
 
   async function markRead(ids: string[]) {
-    if (!current()) return;
+    if (!current() || bulkWork.current) return;
     const flight = readsInFlight.current;
     const selected = [...new Set(ids)].filter(id => items.some(item => item.id === id && !item.read) && !flight.has(id)).slice(0, 50);
     if (!selected.length) return;
-    selected.forEach(id => flight.add(id)); setMarkingRead([...flight]);
+    selected.forEach(id => flight.add(id)); setMarkingRead([...flight]); setError(''); setNotice('');
     try {
       const response = await api.post<{ success: boolean }>('/notifications/read', { ids: selected });
       if (!current()) return;
@@ -151,10 +157,61 @@ export function useNotifications(account?: string) {
         readAcknowledgements.current.ids = new Set([...acknowledgements].slice(-200));
       }
       setEntries(previous => previous.account === account ? { ...previous, items: previous.items.map(item => selected.includes(item.id) ? { ...item, read: true } : item) } : previous);
+      setNotice(selected.length === 1 ? 'Notification marked as read.' : 'Notifications marked as read.');
       setRefresh(value => value + 1);
     } catch { if (current()) setError('Could not mark notifications as read.'); }
     finally { selected.forEach(id => flight.delete(id)); if (current()) setMarkingRead([...flight]); }
   }
 
-  return { items, unread: items.filter(item => !item.read).length, error, notice, enabled, permission, systemBusy, loading, markingRead, setSystemEnabled, markRead, refresh: () => { if (current()) setRefresh(value => value + 1); } };
+  async function markAllRead() {
+    if (!current() || bulkWork.current || readsInFlight.current.size) return;
+    bulkWork.current = 'read-all'; snapshotRevision.current++;
+    let succeeded = false;
+    setMarkingAllRead(true); setLoading(false); setError(''); setNotice('');
+    try {
+      const response = await api.post<{ success: boolean; readThroughId: string | null }>('/notifications/read-all');
+      if (!current()) return;
+      const through = notificationId(response.readThroughId);
+      if (response.success !== true || response.readThroughId !== null && through === null) throw new Error('Read acknowledgement missing');
+      const selected = items.filter(item => through !== null && BigInt(item.id) <= through).map(item => item.id);
+      if (readAcknowledgements.current.account === account) {
+        readAcknowledgements.current.ids = new Set([...readAcknowledgements.current.ids, ...selected].slice(-200));
+      }
+      setEntries(previous => previous.account === account ? { ...previous, items: previous.items.map(item => selected.includes(item.id) ? { ...item, read: true } : item) } : previous);
+      setNotice('Notifications marked as read.');
+      succeeded = true;
+    } catch { if (current()) setError('Could not mark all notifications as read. Try again.'); }
+    finally {
+      if (current()) { bulkWork.current = null; setMarkingAllRead(false); if (succeeded) setRefresh(value => value + 1); }
+    }
+  }
+
+  async function clearAll() {
+    if (!current() || bulkWork.current || readsInFlight.current.size) return false;
+    bulkWork.current = 'clear'; snapshotRevision.current++;
+    let succeeded = false;
+    setClearing(true); setLoading(false); setError(''); setNotice('');
+    try {
+      const response = await api.del<{ success: boolean; clearedThroughId: string | null }>('/notifications');
+      if (!current()) return false;
+      const through = notificationId(response.clearedThroughId);
+      if (response.success !== true || response.clearedThroughId !== null && through === null) throw new Error('Clear acknowledgement missing');
+      // Invalidate GETs begun before this action. Only remove acknowledged records
+      // from this view; future access changes still use the authoritative inbox.
+      setEntries(previous => previous.account === account ? { ...previous, items: previous.items.filter(item => through !== null && BigInt(item.id) > through) } : previous);
+      setNotice('Notification log cleared for your account.');
+      succeeded = true;
+      return true;
+    } catch { if (current()) setError('Could not clear the notification log. Try again.'); return false; }
+    finally {
+      if (current()) { bulkWork.current = null; setClearing(false); if (succeeded) setRefresh(value => value + 1); }
+    }
+  }
+
+  return { items, unread: items.filter(item => !item.read).length, scopeKey: sessionIdentity + ':' + scopeRevision,
+    error: visible ? error : '', notice: visible ? notice : '', enabled, permission,
+    systemBusy: visible && systemBusy, loading: visible && loading, markingRead: visible ? markingRead : [],
+    markingAllRead: visible && markingAllRead, clearing: visible && clearing,
+    setSystemEnabled, markRead, markAllRead, clearAll,
+    refresh: () => { if (current() && !bulkWork.current) setRefresh(value => value + 1); } };
 }

@@ -133,11 +133,15 @@ test('kiosk Explore does not start automatic rotation but manual slides and full
   f.nodes().find(node=>node.props['aria-label']==='View all automation concepts').props.onClick();f.render();assert.match(f.text(),/Automation concepts.*No installable templates/);f.button('← Back to Explore').props.onClick();f.render();assert.equal(f.timers.size,0);f.unmount();
 });
 
-test('Menu opens Voice Integration without claiming a linked account and keeps app features accessible',()=>{
-  const f=fixture('MenuTabContent',{isSignedIn:true,onBrowse(){},onJoin(){},onSettings(){},onHelp(){}});f.nodes().find(node=>node.type==='button'&&flattenText(node).includes('Integrations')).props.onClick();f.render();
-  assert.ok(f.nodes().some(node=>node.type==='Modal'&&node.props.title==='Voice Integration'));
-  const panel=f.nodes().find(node=>node.type==='VoiceIntegrationPanel');assert.ok(panel);assert.equal(panel.props.skillUrl,null);assert.equal(typeof panel.props.onOpenSkill,'function');
-  assert.match(f.text(),/Available in Neuro Touch/);assert.doesNotMatch(f.text(),/account connected|account linked|coming soon/i);assert.equal(f.nodes().some(node=>node.type==='button'&&flattenText(node)==='Connect'),false);
+test('Menu shows both voice brands and opens setup without claiming a linked account',()=>{
+  for(const [provider,icon] of [['Alexa','brands/alexa.svg'],['Google Home','brands/google-home.svg']]){
+    const f=fixture('MenuTabContent',{isSignedIn:true,onBrowse(){},onJoin(){},onSettings(){},onHelp(){}});
+    const row=f.nodes().find(node=>node.type==='button'&&flattenText(node).includes(provider));assert.ok(row);
+    assert.ok(f.nodes().some(node=>node.type==='img'&&node.props.src===icon));assert.match(f.text(),/Google Home Not yet available/);
+    row.props.onClick();f.render();assert.ok(f.nodes().some(node=>node.type==='Modal'&&node.props.title==='Voice Integration'));
+    const panel=f.nodes().find(node=>node.type==='VoiceIntegrationPanel');assert.ok(panel);assert.equal(panel.props.skillUrl,null);assert.equal(typeof panel.props.onOpenSkill,'function');
+    assert.match(f.text(),/Available in Neuro Touch/);assert.doesNotMatch(f.text(),/account connected|account linked|coming soon/i);assert.equal(f.nodes().some(node=>node.type==='button'&&flattenText(node)==='Connect'),false);f.unmount();
+  }
 });
 
 test('support summary is allowlisted and copying needs review plus a user gesture',async()=>{

@@ -55,7 +55,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 function panelFixture(skillUrl, action = async () => {}) {
   const hooks = [], calls = []; let cursor = 0, tree, effects = [], writes = 0;
-  const context = vm.createContext({ ArrowUpRight: 'ArrowUpRight', AudioLines: 'AudioLines',
+  const context = vm.createContext({ ArrowUpRight: 'ArrowUpRight', getAssetUrl: value => '/neuro-series/' + value,
     useState: initial => { const i = cursor++; if (!(i in hooks)) hooks[i] = initial; return [hooks[i], value => { writes++; hooks[i] = value; }]; },
     useRef: initial => hooks[cursor++] ||= { current: initial },
     useEffect: (fn, deps) => { const i = cursor++; if (!hooks[i]) effects.push(() => { hooks[i] = { deps, cleanup: fn() }; }); },
@@ -76,6 +76,15 @@ test('Voice Integration sends one explicit open request, guards repeated taps an
   click(); click(); f.render(); assert.equal(f.calls.length, 1); assert.equal(f.calls[0], url); assert.equal(f.button().props.disabled, true);
   assert.match(f.text(), /Enable to Use/); assert.match(f.text(), /does not confirm that your account is linked/);
   pending.resolve(); await settle(); f.render(); assert.equal(f.button().props.disabled, false); f.unmount();
+});
+
+test('voice providers use local brand artwork and Google Home has no account-link action', () => {
+  const f = panelFixture(url);
+  assert.deepEqual(f.nodes().filter(n => n.type === 'img').map(n => n.props.src), ['/neuro-series/brands/alexa.svg', '/neuro-series/brands/google-home.svg']);
+  assert.match(f.text(), /Google Home.*Not yet available.*Google Home account linking is not available in Neuro Touch yet/);
+  assert.equal(f.nodes().filter(n => n.type === 'button').length, 1);
+  assert.equal(f.button().props['aria-label'], 'Open Neuro Touch skill in Alexa');
+  assert.deepEqual(f.calls, []); f.unmount();
 });
 test('failed opens can be retried and late completions cannot change a closed panel', async () => {
   const f = panelFixture(url, async () => { throw new Error('Failed'); }); f.button().props.onClick(); await settle(); f.render();

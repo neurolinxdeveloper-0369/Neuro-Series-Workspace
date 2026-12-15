@@ -4,6 +4,7 @@ import { markObserved } from '../history/history.service.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { energyTiming,maximumEnergyDelayMs } from '../history/energy-policy.js';
 import { persistEnergyReading } from '../history/energy-ingest.js';
+import { recordRelayEvent } from '../notifications/relay-event.js';
 import { finiteMetric, normalizeReadings, normalizeSwitches, telemetryTiming, type TelemetryMetadata } from './telemetry.js';
 import { parseWaterTankConfig, parseWaterLevels, waterTankConfigId } from '../../config/water-tank.js';
 
@@ -64,6 +65,8 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
     const ids = identity ? [...recent, identity].slice(-128) : recent;
     const reportSwitches = Object.fromEntries(Object.entries(switches).filter(([channel]) => getDeviceModel(stored.model_code)?.relayControls.some(control => control.channel === Number(channel)) || stored.model_code === 'GATE' && channel === '1'));
     const hasSwitchReport = Object.keys(reportSwitches).length > 0;
+    const relayEvent = kind === 'telemetry' ? await recordRelayEvent(client, stored, data.lastEvent, reportSwitches, timing) : null;
+    if (relayEvent === 'replay') { await client.query('ROLLBACK'); return; }
     const isOnline = eventTime < new Date(stored.last_seen_at ?? 0).getTime() ? stored.is_online === true : typeof data.online === 'boolean' ? data.online : true;
     const report = (await client.query(
       `UPDATE devices SET switches=COALESCE(switches,'{}'::jsonb)||$2::jsonb,
@@ -101,6 +104,7 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
       ...(rssi !== null ? { rssi } : {}), ...(uptime !== null ? { uptime_sec: uptime } : {}),
       ...(hasSwitchReport ? { switches_reported_at: report.switches_reported_at, switch_reported_at: report.switch_reported_at, relay: reportSwitches['1'] } : {}),
       ...metrics,...meter,
+      ...(relayEvent ? { last_event: relayEvent, last_event_reported_at: timing.reportedAt } : {}),
       ...(waterLevels ? { water_config_id: waterConfigId, water_levels: waterLevels, water_level_reported_at: Object.fromEntries(Object.keys(waterLevels).map(id => [id, timing.reportedAt])) } : {}),
       ...(tripReason !== null ? { trip_reason: tripReason } : {}), ...(alerts !== null ? { alerts } : {}) };
     } else if (meter) {

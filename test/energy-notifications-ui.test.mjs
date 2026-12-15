@@ -18,7 +18,7 @@ function fixture(name, initial = {}, deps = {}) {
   let cursor = 0, effects = [], tree, valid = true, writes = 0, active = true;
   const props = initial;
   const state = { hidden: false };
-  const calls = { get: [], post: [], put: [], alerts: 0, permission: [] };
+  const calls = { get: [], post: [], put: [], del: [], alerts: 0, permission: [] };
   const react = {
     useRef(value) { return hooks[cursor++] ||= { current: value }; },
     useState(value) { const index = cursor++; if (!(index in hooks)) hooks[index] = typeof value === 'function' ? value() : value; return [hooks[index], next => { writes++; hooks[index] = typeof next === 'function' ? next(hooks[index]) : next; }]; },
@@ -39,6 +39,7 @@ function fixture(name, initial = {}, deps = {}) {
       get(path) { calls.get.push(path); return deps.get ? deps.get(path) : Promise.resolve({ notifications: [] }); },
       post(path, body) { calls.post.push({ path, body }); return deps.post ? deps.post(path, body) : Promise.resolve({ success: true }); },
       put(path, body) { calls.put.push({ path, body }); return deps.put ? deps.put(path, body) : Promise.resolve({ success: true }); },
+      del(path) { calls.del.push(path); return deps.del ? deps.del(path) : Promise.resolve({ success: true, clearedThroughId: null }); },
     },
   });
   vm.runInContext(code.get(name) + '\nglobalThis.Component = ' + name + ';', context);
@@ -55,13 +56,32 @@ function fixture(name, initial = {}, deps = {}) {
 }
 
 test('notification snapshots validate BIGINT identity, deduplicate and sort without numeric precision loss', () => {
-  const rows = notificationState.notificationSnapshot([item('9000000000000000001'), item('2'), item('2')]);
+  const created_at = new Date().toISOString();
+  const rows = notificationState.notificationSnapshot([item('9000000000000000001', 0, { created_at }), item('2', 0, { created_at }), item('2', 0, { created_at })]);
   assert.deepEqual(rows.map(row => row.id), ['9000000000000000001', '2']);
   for (const id of ['x', '0', '9223372036854775808']) assert.throws(() => notificationState.notificationSnapshot([item(id)]));
   assert.equal(notificationState.notificationAdvance([item(2)], 5n).latest, 5n);
   assert.equal(notificationState.notificationAdvance([], 5n).latest, 5n);
   assert.equal(notificationState.notificationAdvance([item(6, 3600000)], 5n).hasRecentUnread, false);
   assert.equal(notificationState.notificationAdvance([item(6, -60000)], 5n).hasRecentUnread, false);
+});
+
+test('delayed relay events keep recorded-time order across midnight while notification identity still advances', () => {
+  const rows = notificationState.notificationSnapshot([
+    item('2', 0, { created_at: '2026-12-14T18:29:59Z' }),
+    item('1', 0, { created_at: '2026-12-14T18:30:02Z' }),
+    item('9000000000000000001', 0, { created_at: '2026-12-14T18:29:59Z' }),
+  ]);
+  assert.deepEqual(rows.map(row => row.id), ['1', '9000000000000000001', '2']);
+  assert.equal(notificationState.notificationAdvance(rows, 0n).latest, 9000000000000000001n);
+});
+
+test('mark all as read remains available when this entire page is read but older records may be unread', async () => {
+  let marked = 0;
+  const f = fixture('NotificationCenter', { notifications: { items: Array.from({ length: 50 }, (_, index) => item(index + 2, 0, { read: true })), markingRead: [], permission: 'granted', enabled: true, scopeKey: 'session-a', markAllRead: async () => { marked++; } }, onClose() {} });
+  const action = f.nodes().find(node => node.type === 'button' && node.props.children === 'Mark all as read');
+  assert.equal(action.props.disabled, false);
+  action.props.onClick(); await settle(); assert.equal(marked, 1); f.unmount();
 });
 
 test('foreground updates remain in-app; background new events alert once, not on older/replayed/empty snapshots', async () => {
@@ -128,6 +148,82 @@ test('a stale refresh cannot revert a successfully acknowledged mark-read', asyn
   const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(1)] }) });
   await settle(); f.render(); await f.value.markRead(['1']); f.render(); await settle(); f.render();
   assert.equal(f.value.items[0].read, true); assert.equal(f.value.unread, 0); f.unmount();
+});
+
+test('relay notifications validate the reported source, switch number and boolean state while preserving legacy records', () => {
+  const relay = item(1, 0, { kind: 'relay', event_source: 'TOUCH', relay: 1, state: false });
+  for (const source of ['TOUCH', 'RELAY_IR', 'TOUCH_IR', 'APP', 'BOOT', 'OTHER']) {
+    assert.equal(notificationState.notificationSnapshot([{ ...relay, event_source: source }])[0].event_source, source);
+  }
+  for (const invalid of [{ event_source: 'VOICE' }, { event_source: null }, { relay: 0 }, { relay: 13 }, { relay: 1.5 }, { state: 'OFF' }, { state: null }]) {
+    assert.throws(() => notificationState.notificationSnapshot([{ ...relay, ...invalid }]));
+  }
+  assert.equal(notificationState.notificationSnapshot([item(2, 0, { event_source: null, relay: null, state: null })]).length, 1);
+});
+
+test('notification center labels every reported source without inferring a voice assistant', () => {
+  const sources = ['TOUCH', 'RELAY_IR', 'TOUCH_IR', 'APP', 'BOOT', 'OTHER'];
+  const f = fixture('NotificationCenter', { notifications: { items: sources.map((event_source, index) => item(index + 1, 0, { kind: 'relay', event_source, relay: index + 1, state: index % 2 === 0 })), permission: 'granted', enabled: true, markingRead: [], scopeKey: 'session-a' }, onClose() {} });
+  for (const source of ['Touch panel', 'Relay IR remote', 'Touch IR remote', 'App or connected service', 'Device startup', 'Other device source']) assert.match(f.text(), new RegExp(source));
+  assert.match(f.text(), /reported switch 1 ON/); assert.match(f.text(), /reported switch 2 OFF/);
+  assert.doesNotMatch(f.text(), /Alexa|voice assistant|Google Assistant/i); f.unmount();
+});
+
+test('mark all read calls the server action once, keeps logs and acknowledges only the returned cutoff', async () => {
+  const pending = deferred();
+  const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(2), item(1)] }), post: () => pending.promise });
+  await settle(); f.render(); const first = f.value.markAllRead(), second = f.value.markAllRead(); f.render();
+  assert.equal(f.value.markingAllRead, true); assert.equal(f.calls.post.length, 1); assert.equal(f.calls.post[0].path, '/notifications/read-all');
+  pending.resolve({ success: true, readThroughId: '1' }); await Promise.all([first, second]); f.render(); await settle(); f.render();
+  assert.equal(f.value.items.length, 2); assert.equal(f.value.items.find(row => row.id === '1').read, true); assert.equal(f.value.items.find(row => row.id === '2').read, false);
+  assert.equal(f.calls.del.length, 0); assert.equal(f.value.markingAllRead, false); f.unmount();
+});
+
+test('a failed or invalid bulk acknowledgement preserves logs and exposes a retryable error', async () => {
+  for (const action of ['markAllRead', 'clearAll']) {
+    for (const response of [{ success: false }, { success: true }]) {
+      const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(1)] }), post: async () => response, del: async () => response });
+      await settle(); f.render(); await f.value[action](); f.render();
+      assert.equal(f.value.items.length, 1); assert.equal(f.value.items[0].read, false); assert.match(f.value.error, /Could not.*Try again/);
+      assert.equal(f.value.markingAllRead, false); assert.equal(f.value.clearing, false); f.unmount();
+    }
+  }
+});
+
+test('clear all uses the server cutoff and a late GET cannot resurrect cleared activity', async () => {
+  const late = deferred(), next = deferred(), clearing = deferred(); let gets = 0;
+  const f = fixture('useNotifications', { account: 'a' }, { get: () => ++gets === 1 ? Promise.resolve({ notifications: [item(1)] }) : gets === 2 ? late.promise : next.promise, del: () => clearing.promise });
+  await settle(); f.render(); f.poll(); const first = f.value.clearAll(), second = f.value.clearAll(); f.render();
+  assert.equal(f.value.clearing, true); assert.equal(f.calls.del.length, 1); assert.equal(f.calls.del[0], '/notifications');
+  clearing.resolve({ success: true, clearedThroughId: '1' }); assert.equal(await first, true); assert.equal(await second, false); f.render();
+  assert.equal(f.value.items.length, 0); assert.match(f.value.notice, /cleared for your account/);
+  late.resolve({ notifications: [item(1)] }); await settle(); f.render(); assert.equal(f.value.items.length, 0);
+  next.resolve({ notifications: [item(2)] }); await settle(); f.render(); assert.equal(f.value.items[0].id, '2'); f.unmount();
+});
+
+test('bulk actions cannot overlap reads and their late completions cannot affect another account or session', async () => {
+  for (const action of ['markAllRead', 'clearAll']) {
+    const pending = deferred();
+    const f = fixture('useNotifications', { account: 'a' }, { get: async () => ({ notifications: [item(1)] }), post: () => pending.promise, del: () => pending.promise });
+    await settle(); f.render(); const work = f.value[action](); await f.value.markRead(['1']); await f.value[action === 'clearAll' ? 'markAllRead' : 'clearAll']();
+    assert.equal(f.calls.post.length + f.calls.del.length, 1);
+    f.props.account = 'b'; f.render(); assert.equal(f.value.items.length, 0); await settle(); f.render();
+    f.props.account = 'a'; f.render(); await settle(); f.render();
+    pending.resolve({ success: true, readThroughId: '1', clearedThroughId: '1' }); await work; f.render();
+    assert.equal(f.value.items.length, 1); assert.equal(f.value.items[0].read, false); assert.equal(f.value.notice, '');
+    f.invalidate(); f.render(); assert.equal(f.value.items.length, 0); const writes = f.writes(); await f.value[action](); assert.equal(f.writes(), writes); f.unmount();
+  }
+});
+
+test('clear log requires an explicit confirmation, can be canceled, and cannot carry across account scope', async () => {
+  let clears = 0;
+  const props = { notifications: { items: [item(1)], markingRead: [], permission: 'granted', enabled: true, scopeKey: 'session-a:0', clearAll: async () => { clears++; return true; } }, onClose() {} };
+  const f = fixture('NotificationCenter', props);
+  const button = label => f.nodes().find(node => node.type === 'button' && node.props.children === label);
+  button('Clear all logs').props.onClick(); f.render(); assert.equal(clears, 0); assert.match(f.text(), /including older entries.*Other members keep.*cannot be undone/);
+  button('Keep logs').props.onClick(); f.render(); assert.equal(button('Clear my notification log'), undefined);
+  button('Clear all logs').props.onClick(); f.render(); props.notifications.scopeKey = 'session-a:1'; f.render(); assert.equal(button('Clear my notification log'), undefined);
+  button('Clear all logs').props.onClick(); f.render(); button('Clear my notification log').props.onClick(); await settle(); f.render(); assert.equal(clears, 1); assert.equal(button('Clear my notification log'), undefined); f.unmount();
 });
 
 test('history changes hide previous device records synchronously and reject late old responses', async () => {
