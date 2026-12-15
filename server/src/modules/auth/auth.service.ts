@@ -224,7 +224,7 @@ export class AuthService {
       if (sent.success !== true) throw new AuthError('WhatsApp delivery could not be confirmed. Try again later.', 503);
     } catch (error) { return this.failOtp('phone_otps', id, error); }
     await this.activateOtp('phone_otps', 'phone_number', phone, id, 5);
-    return { success: true, message: 'Verification code sent to your WhatsApp', phoneNumber: phone, resendAfterSeconds: 60, expiresInSeconds: 300 };
+    return { success: true, delivery: 'provider_accepted' as const, message: 'WhatsApp verification code request accepted. Delivery is not confirmed.', phoneNumber: phone, resendAfterSeconds: 60, expiresInSeconds: 300 };
   }
 
   private async verifyOtp(table: OtpTable, column: OtpColumn, provider: 'email' | 'whatsapp', identity: string, otp: string, name?: string) {

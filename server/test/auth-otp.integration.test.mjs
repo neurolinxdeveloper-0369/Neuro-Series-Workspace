@@ -151,9 +151,26 @@ test('OTP delivery, cooldowns, validation and verification remain atomic with mo
         assert.match(result.error,/resend timer/);assert.equal(JSON.stringify(result).includes(secret),false);
       }
       const other='9192'+String(BigInt('0x'+suffix)%100000000n).padStart(8,'0');phones.push(other);
-      openwaService.sendOtp=async()=>({success:true,messageId:secret});
+      let acceptedOtp;
+      openwaService.sendOtp=async(_phone,otp)=>{acceptedOtp=otp;return{success:true,messageId:secret};};
       const accepted=await request('/whatsapp/send-otp',{phoneNumber:other}),body=await accepted.json();
-      assert.equal(accepted.status,200);assert.equal(body.success,true);assert.equal(Object.hasOwn(body,'messageId'),false);assert.equal(JSON.stringify(body).includes(secret),false);
+      assert.equal(accepted.status,200);assert.equal(body.success,true);assert.equal(body.delivery,'provider_accepted');assert.match(body.message,/request accepted.*Delivery is not confirmed/);assert.equal(Object.hasOwn(body,'messageId'),false);assert.equal(JSON.stringify(body).includes(secret),false);assert.equal(JSON.stringify(body).includes(acceptedOtp),false);
+    });
+
+    await context.test('a disconnected WhatsApp session cannot POST a message or activate an OTP', async () => {
+      const phone='9191'+String(BigInt('0x'+suffix)%100000000n).padStart(8,'0');phones.push(phone);let posts=0;
+      openwaService.sendOtp=whatsappOriginal;
+      globalThis.fetch=async(url,options)=>{
+        assert.ok(options.signal);
+        if(String(url)==='https://gateway.invalid/api/sessions')return new Response(JSON.stringify([{id:'fixture-session',name:'fixture-session',status:'disconnected'}]),{status:200});
+        posts++;throw new Error('A disconnected session must not send');
+      };
+      try {
+        const response=await request('/whatsapp/send-otp',{phoneNumber:phone}),body=await response.json();
+        assert.equal(response.status,503);assert.equal(body.code,'AUTH_DELIVERY_UNAVAILABLE');assert.equal(body.success,false);assert.equal(posts,0);
+        const row=(await db.query('SELECT delivered,verified,otp FROM phone_otps WHERE phone_number=$1',[phone])).rows[0];
+        assert.equal(row.delivered,false);assert.equal(row.verified,true);assert.equal(JSON.stringify(body).includes(row.otp),false);
+      } finally {globalThis.fetch=async()=>{throw new Error('Unexpected upstream request');};openwaService.sendOtp=async()=>{throw new Error('Unexpected WhatsApp request');};}
     });
 
     await context.test('Google HTTP invalid credential, upstream429 and outage retain distinct safe guidance', async () => {
@@ -168,7 +185,7 @@ test('OTP delivery, cooldowns, validation and verification remain atomic with mo
 
     await context.test('OpenWA requires positive ACK and one abort budget; 429 is never retried', async () => {
       let payload={messageId:'fixture-message'}; let status=200; let calls=0;
-      globalThis.fetch=async(url,options)=>{assert.ok(String(url).startsWith('https://gateway.invalid/api/'));assert.ok(options.signal);calls++;return new Response(JSON.stringify(payload),{status,headers:{'Retry-After':'90'}});};
+      globalThis.fetch=async(url,options)=>{assert.ok(String(url).startsWith('https://gateway.invalid/api/'));assert.ok(options.signal);if(String(url).endsWith('/sessions'))return new Response(JSON.stringify([{id:'fixture-session',name:'fixture-session',status:'ready'}]),{status:200});calls++;return new Response(JSON.stringify(payload),{status,headers:{'Retry-After':'90'}});};
       assert.equal((await openwaService.sendTextMessage('919876543210','fixture',undefined,'fixture-session')).success,true);
       payload={success:true};assert.equal((await openwaService.sendTextMessage('919876543210','fixture',undefined,'fixture-session')).success,true);
       for(const invalid of [{},{success:false,messageId:'id'},{error:'rejected',messageId:'id'},{statusCode:500,messageId:'id'}]) {payload=invalid;await assert.rejects(openwaService.sendTextMessage('919876543210','fixture',undefined,'fixture-session'),error=>error.status===503);}

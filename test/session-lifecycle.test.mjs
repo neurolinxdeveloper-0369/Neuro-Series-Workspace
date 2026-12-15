@@ -25,6 +25,18 @@ test('each login is a new non-secret identity; profile refresh preserves it and 
   for (const key of ['neuro_biometrics:account-a', 'neuro_system_alerts:account-a', 'neuro_sign_in_identifier']) assert.equal(f.localStorage.getItem(key), 'preference');
 });
 
+test('OTP verification persists a session only for literal boolean success', async () => {
+  for (const method of ['verifyEmailOtp', 'verifyWhatsAppOtp']) {
+    for (const success of ['false', false, 1, true]) {
+      const f = createSessionFixture(), token = f.jwt('account-a');
+      f.setFetch(async () => jsonResponse({ success, token, user: profile('account-a') }));
+      await f.authApi[method](method === 'verifyEmailOtp' ? 'person@example.test' : '+919876543210', '012345');
+      assert.equal(f.authStorage.getToken(), success === true ? token : null, method + ': ' + JSON.stringify(success));
+      assert.equal(f.authStorage.getUser()?.id ?? null, success === true ? profile('account-a').id : null);
+    }
+  }
+});
+
 test('a foreground deadline expires an idle signed-in session without a request', () => {
   const f = createSessionFixture({ fakeTimers: true });
   f.authStorage.setSession(f.jwt('account-a', 5), profile('account-a'));

@@ -16,7 +16,7 @@ const text = node => Array.isArray(node) ? node.map(text).join(' ') : node && ty
 // Render the real screen and invoke its actual forms/paste/resend handlers.
 // The provider boundary is an inert spy; no API client or message transport runs.
 function screen(method,extraProps={}) {
-  let cursor = 0, tree, clock = Date.now(), sendFailure, verifyFailure,googleOptions;
+  let cursor = 0, tree, clock = Date.now(), sendFailure, sendResponse, verifyFailure, verifyResponse, googleOptions;
   const hooks = [], effects = [], ticks = [], calls = [], commits = [];
   const identifier = method === 'email' ? 'person@example.test' : '9876543210';
   const values = new Map([['neuro_sign_in_identifier', JSON.stringify({ method, identifier })]]);
@@ -25,8 +25,8 @@ function screen(method,extraProps={}) {
   const useRef = initial => { const index = cursor++; return hooks[index] ||= { current: initial }; };
   const useCallback = (callback, deps) => { const index = cursor++; if (!hooks[index] || dependenciesChanged(hooks[index].deps, deps)) hooks[index] = { deps, callback }; return hooks[index].callback; };
   const useEffect = (effect, deps) => { const index = cursor++, old = hooks[index]; if (!old || dependenciesChanged(old.deps, deps)) effects.push(() => { old?.cleanup?.(); hooks[index] = { deps, cleanup: effect() }; }); };
-  const send = async (selected, destination) => { calls.push({ action: 'send', method: selected, destination }); if (sendFailure) throw sendFailure; return { success: true, resendAfterSeconds: 60, expiresInSeconds: selected === 'email' ? 600 : 300 }; };
-  const verify = async (selected, destination, value) => { calls.push({ action: 'verify', method: selected, destination, value }); if (verifyFailure) throw verifyFailure; return { success: false, error: 'private-untrusted-response' }; };
+  const send = async (selected, destination) => { calls.push({ action: 'send', method: selected, destination }); if (sendFailure) throw sendFailure; return sendResponse ?? { success: true, message: 'Request accepted.', ...(selected === 'whatsapp' ? { delivery: 'provider_accepted' } : {}), resendAfterSeconds: 60, expiresInSeconds: selected === 'email' ? 600 : 300 }; };
+  const verify = async (selected, destination, value) => { calls.push({ action: 'verify', method: selected, destination, value }); if (verifyFailure) throw verifyFailure; return verifyResponse ?? { success: false, error: 'private-untrusted-response' }; };
   class Clock extends Date { static now() { return clock; } }
   const context = vm.createContext({
     ...otpInput, signInFailure, useState, useRef, useCallback, useEffect, Date: Clock,
@@ -48,7 +48,8 @@ function screen(method,extraProps={}) {
   return {
     render, calls, commits, identifier, text: () => text(tree), nodes,
     googleFailure(message){googleOptions.onError(message);googleOptions.onLoading(false);render();},
-    setSendFailure: value => { sendFailure = value; }, setVerifyFailure: value => { verifyFailure = value; },
+    setSendFailure: value => { sendFailure = value; }, setSendResponse: value => { sendResponse = value; },
+    setVerifyFailure: value => { verifyFailure = value; }, setVerifyResponse: value => { verifyResponse = value; },
     advance: seconds => { clock += seconds * 1000; ticks.forEach(tick => tick()); render(); },
     submit: async () => { await nodes().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }); render(); },
     paste: (value, index = 0) => { nodes().filter(node => node.type === 'input' && node.props['aria-label']?.startsWith('Verification code digit'))[index].props.onPaste({ preventDefault() {}, clipboardData: { getData: () => value } }); render(); },
@@ -74,6 +75,53 @@ test('Google email fallback preserves an open invitation and typed email without
   f.googleFailure('Google return could not be completed.');f.button('Use email instead').props.onClick();f.render();
   assert.equal(f.nodes().find(node=>node.type==='input'&&node.props.id==='signin-email').props.value,f.identifier);
   assert.equal(f.nodes().find(node=>node.type==='HomeInvitationOpenApp').props.code,code);assert.equal(f.calls.length,0);
+});
+
+test('WhatsApp acceptance shows requested codes and unconfirmed delivery through initial request and resend', async () => {
+  const f = screen('whatsapp');
+  assert.match(f.text(), /to request a 6-digit code via WhatsApp/);
+  assert.ok(f.button('Request WhatsApp code'));
+  // Older providers may still return delivery claims in their message; the screen uses its own receipt copy.
+  f.setSendResponse({ success: true, delivery: 'provider_accepted', message: 'The WhatsApp code was delivered.', resendAfterSeconds: 60, expiresInSeconds: 300 });
+  await f.submit();
+  assert.equal(text(f.nodes().find(node => node.type === 'h1')), 'WhatsApp code requested');
+  assert.match(f.text(), /WhatsApp code request accepted for \+919876543210/);
+  assert.match(text(f.nodes().find(node => node.props.id === 'signin-otp-instructions')), /Delivery has not been confirmed.*Enter the code if it arrives/);
+  assert.doesNotMatch(f.text(), /\b(?:sent|delivered)\b/i);
+  f.paste('012345'); f.advance(61);
+  await f.button('Resend code via WhatsApp').props.onClick(); f.render();
+  assert.match(f.text(), /New WhatsApp code request accepted/);
+  assert.match(f.text(), /Delivery has not been confirmed.*Use the newest code if it arrives/);
+  assert.doesNotMatch(f.text(), /\b(?:sent|delivered)\b/i);
+  assert.equal(f.digits(), '');
+});
+
+test('email acceptance retains sent wording for initial codes and resend', async () => {
+  const f = screen('email'); await f.submit();
+  assert.equal(text(f.nodes().find(node => node.type === 'h1')), 'Verify your email');
+  assert.match(f.text(), /A 6-digit verification code was sent to person@example.test/);
+  assert.match(text(f.nodes().find(node => node.props.id === 'signin-otp-instructions')), /verification code sent to.*person@example.test/);
+  f.advance(61); await f.button('Resend code via email').props.onClick(); f.render();
+  assert.match(f.text(), /A new code was sent to person@example.test.*Use the newest code/);
+});
+
+test('truthy nonboolean OTP success cannot create or replace a challenge or authenticate', async () => {
+  for (const method of ['email', 'whatsapp']) {
+    const malformed = { success: 'false', message: 'The code was delivered.', resendAfterSeconds: 60, expiresInSeconds: 300 };
+    const first = screen(method); first.setSendResponse(malformed); await first.submit();
+    assert.equal(first.nodes().filter(node => node.props['aria-label']?.startsWith('Verification code digit')).length, 0);
+    assert.equal(first.nodes().find(node => node.type === 'input' && ['email', 'tel'].includes(node.props.type)).props.value, first.identifier);
+    assert.match(first.text(), /could not confirm sending/);
+    assert.doesNotMatch(first.text(), /The code was delivered/);
+
+    const retry = screen(method); await retry.submit(); retry.paste('012345'); retry.advance(61); retry.setSendResponse(malformed);
+    await retry.button(method === 'email' ? 'Resend code via email' : 'Resend code via WhatsApp').props.onClick(); retry.render();
+    assert.equal(retry.digits(), '012345');
+    assert.match(retry.text(), /could not confirm sending/);
+    retry.setVerifyResponse({ success: 'false', token: 'synthetic-session', user: { id: 'fixture-user' } }); await retry.submit();
+    assert.equal(retry.commits.length, 0);
+    assert.equal(retry.digits(), '012345');
+  }
 });
 
 test('email and WhatsApp delivery outages preserve selected destination and enforce the returned resend deadline', async () => {

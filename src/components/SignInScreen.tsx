@@ -167,10 +167,12 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
     try {
       const result = target.method === 'email' ? await authApi.sendEmailOtp(target.identifier) : await authApi.sendWhatsAppOtp(target.identifier);
       if (!isCurrent(requestId)) return;
-      if (!result.success) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
+      if (result.success !== true) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
       setChallenge({ ...target, expiresAt: Date.now() + boundedSeconds(result.expiresInSeconds, target.method === 'email' ? 600 : 300) * 1000 });
       setCooldown(target.key, boundedSeconds(result.resendAfterSeconds, 60)); clearOtp(); setStep('otp'); setFocusTick(value => value + 1);
-      setSuccessMessage(`A 6-digit verification code was sent ${target.method === 'email' ? 'to' : 'via WhatsApp to'} ${target.identifier}.`);
+      setSuccessMessage(target.method === 'email'
+        ? `A 6-digit verification code was sent to ${target.identifier}.`
+        : `WhatsApp code request accepted for ${target.identifier}. Delivery has not been confirmed.`);
       remember(target.method, target.identifier, rememberId);
     } catch (failure) { if (isCurrent(requestId)) requestFailed(failure, target.key); }
     finally { finish(requestId); }
@@ -205,7 +207,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
         ? await authApi.verifyEmailOtp(target.identifier, code, undefined, { persistSession: false })
         : await authApi.verifyWhatsAppOtp(target.identifier, code, undefined, { persistSession: false });
       if (!isCurrent(requestId)) return;
-      if (result.success && result.user && result.token) { authStorage.setSession(result.token, result.user); completeSignIn(result.user); }
+      if (result.success === true && result.user && result.token) { authStorage.setSession(result.token, result.user); completeSignIn(result.user); }
       else { requestFailed({ status: 400 }, target.key, true); }
     } catch (failure) { if (isCurrent(requestId)) requestFailed(failure, target.key, true); }
     finally { finish(requestId); }
@@ -218,10 +220,12 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
     try {
       const result = target.method === 'email' ? await authApi.sendEmailOtp(target.identifier) : await authApi.sendWhatsAppOtp(target.identifier);
       if (!isCurrent(requestId)) return;
-      if (!result.success) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
+      if (result.success !== true) { requestFailed({ status: 503, code: 'AUTH_DELIVERY_UNAVAILABLE' }, target.key); return; }
       setChallenge({ ...target, expiresAt: Date.now() + boundedSeconds(result.expiresInSeconds, target.method === 'email' ? 600 : 300) * 1000 });
       setCooldown(target.key, boundedSeconds(result.resendAfterSeconds, 60)); clearOtp(); setFocusTick(value => value + 1);
-      setSuccessMessage(`A new code was sent ${target.method === 'email' ? 'to' : 'via WhatsApp to'} ${target.identifier}. Use the newest code.`);
+      setSuccessMessage(target.method === 'email'
+        ? `A new code was sent to ${target.identifier}. Use the newest code.`
+        : `New WhatsApp code request accepted for ${target.identifier}. Delivery has not been confirmed. Use the newest code if it arrives.`);
     } catch (failure) { if (isCurrent(requestId)) requestFailed(failure, target.key); }
     finally { finish(requestId); }
   }
@@ -241,7 +245,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
       className="signin-screen app-screen fixed inset-0 z-50 overflow-y-auto flex flex-col justify-between select-none pointer-events-auto font-sans animate-in fade-in duration-200"
     >
       {/* Real-time Neuro Touch Glowing Light Blue Loader */}
-      {isLoading && <><div role="status" aria-live="polite"><NeuroLoader message={googleLoading || google.isPending ? 'Completing Google sign-in…' : otpAction === 'verify' ? 'Verifying code…' : 'Sending verification code…'} /></div><button type="button" onClick={closeScreen} className="fixed bottom-6 left-1/2 z-[110] min-h-11 -translate-x-1/2 rounded-xl border border-sky-200 bg-white px-5 text-sm font-semibold text-sky-800 shadow-sm">Cancel sign-in</button></>}
+      {isLoading && <><div role="status" aria-live="polite"><NeuroLoader message={googleLoading || google.isPending ? 'Completing Google sign-in…' : otpAction === 'verify' ? 'Verifying code…' : authMethod === 'whatsapp' ? 'Requesting verification code…' : 'Sending verification code…'} /></div><button type="button" onClick={closeScreen} className="fixed bottom-6 left-1/2 z-[110] min-h-11 -translate-x-1/2 rounded-xl border border-sky-200 bg-white px-5 text-sm font-semibold text-sky-800 shadow-sm">Cancel sign-in</button></>}
 
       {/* Top Header */}
       <header className="screen-top-header w-full shrink-0 flex items-center justify-between px-5 sm:px-10 py-5 sm:py-6">
@@ -346,7 +350,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                     />
                   </div>
                   <p id="signin-phone-help" className="text-[11px] sm:text-xs text-slate-500 font-medium mt-1.5 px-1">
-                    Enter an Indian mobile number. A 6-digit code will be sent via WhatsApp.
+                    Enter an Indian mobile number to request a 6-digit code via WhatsApp. Delivery is not confirmed by the request.
                   </p>
                 </div>
               ) : (
@@ -410,7 +414,7 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
                   ) : canResumeChallenge ? 'Enter verification code' : authMethod === 'whatsapp' ? (
                     <span className="flex items-center gap-2">
                       <WhatsAppIcon className="w-4 h-4" />
-                      <span>Send WhatsApp OTP</span>
+                      <span>Request WhatsApp code</span>
                     </span>
                   ) : (
                     'Send Email OTP'
@@ -459,12 +463,12 @@ export const SignInScreen = ({ isOpen, onClose, onSignInSuccess, onHelp, invitat
             )}
 
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 text-center leading-snug tracking-tight mb-2 font-sans">
-              {authMethod === 'whatsapp' ? 'Verify your WhatsApp' : 'Verify your email'}
+              {authMethod === 'whatsapp' ? 'WhatsApp code requested' : 'Verify your email'}
             </h1>
             <p id="signin-otp-instructions" className="text-xs sm:text-sm text-slate-600 text-center mb-6 max-w-xs font-sans">
-              Enter the 6-digit verification code sent to{' '}
-              {authMethod === 'whatsapp' ? 'your WhatsApp at ' : ''}
+              {authMethod === 'whatsapp' ? 'A 6-digit code was requested via WhatsApp for ' : 'Enter the 6-digit verification code sent to '}
               <span className="font-semibold text-slate-900 break-all">{challenge?.identifier}</span>
+              {authMethod === 'whatsapp' && '. Delivery has not been confirmed. Enter the code if it arrives.'}
             </p>
 
             {challenge&&challenge.expiresAt<=now&&<p role="status" className="mb-4 text-center text-sm text-amber-900">This code may have expired. Use Resend to request a new code.</p>}

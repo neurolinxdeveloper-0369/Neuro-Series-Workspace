@@ -19,7 +19,7 @@ export interface AuthResponse {
 }
 
 export interface SessionOptions { persistSession?: boolean; }
-export interface OtpSendResponse { success: boolean; message: string; phoneNumber?: string; resendAfterSeconds?: number; expiresInSeconds?: number; }
+export interface OtpSendResponse { success: boolean; message: string; delivery?: 'provider_accepted'; phoneNumber?: string; resendAfterSeconds?: number; expiresInSeconds?: number; }
 
 export const GOOGLE_WEB_CLIENT_ID = 
   import.meta.env.VITE_GOOGLE_CLIENT_ID || 
@@ -93,7 +93,7 @@ export const authApi = {
   verifyEmailOtp: async (email: string, otp: string, fullName?: string, options: SessionOptions = {}): Promise<AuthResponse> => {
     const identity = authStorage.getSessionIdentity();
     const response = await api.post<AuthResponse>('/auth/verify-otp', { email, otp, fullName });
-    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success && response.token && response.user) {
+    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success === true && response.token && response.user) {
       authStorage.setSession(response.token, response.user);
     }
     return response;
@@ -108,7 +108,7 @@ export const authApi = {
   verifyWhatsAppOtp: async (phoneNumber: string, otp: string, fullName?: string, options: SessionOptions = {}): Promise<AuthResponse> => {
     const identity = authStorage.getSessionIdentity();
     const response = await api.post<AuthResponse>('/auth/whatsapp/verify-otp', { phoneNumber, otp, fullName });
-    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success && response.token && response.user) {
+    if (authStorage.isCurrentSession(identity) && options.persistSession !== false && response.success === true && response.token && response.user) {
       authStorage.setSession(response.token, response.user);
     }
     return response;
