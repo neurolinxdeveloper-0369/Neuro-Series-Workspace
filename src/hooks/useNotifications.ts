@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { App as NativeApp } from '@capacitor/app';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import { deviceFeatures, isNativeDevice } from '../services/deviceFeatures';
 import { authStorage } from '../services/auth';
 import { notificationAdvance, notificationId, notificationSnapshot, type DeviceNotification } from '../utils/notificationState';
@@ -8,6 +8,9 @@ export type { DeviceNotification } from '../utils/notificationState';
 
 const readPreference = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const writePreference = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* session still works when storage is blocked */ } };
+const bulkActionError = (problem: unknown, fallback: string) => problem instanceof ApiError && [404, 405].includes(problem.status)
+  ? 'Server update required. Contact support to update the notification service before using this action.'
+  : fallback;
 
 export function useNotifications(account?: string) {
   const sessionIdentity = useRef(authStorage.getSessionIdentity()).current;
@@ -180,7 +183,7 @@ export function useNotifications(account?: string) {
       setEntries(previous => previous.account === account ? { ...previous, items: previous.items.map(item => selected.includes(item.id) ? { ...item, read: true } : item) } : previous);
       setNotice('Notifications marked as read.');
       succeeded = true;
-    } catch { if (current()) setError('Could not mark all notifications as read. Try again.'); }
+    } catch (problem) { if (current()) setError(bulkActionError(problem, 'Could not mark all notifications as read. Try again.')); }
     finally {
       if (current()) { bulkWork.current = null; setMarkingAllRead(false); if (succeeded) setRefresh(value => value + 1); }
     }
@@ -202,7 +205,7 @@ export function useNotifications(account?: string) {
       setNotice('Notification log cleared for your account.');
       succeeded = true;
       return true;
-    } catch { if (current()) setError('Could not clear the notification log. Try again.'); return false; }
+    } catch (problem) { if (current()) setError(bulkActionError(problem, 'Could not clear the notification log. Try again.')); return false; }
     finally {
       if (current()) { bulkWork.current = null; setClearing(false); if (succeeded) setRefresh(value => value + 1); }
     }

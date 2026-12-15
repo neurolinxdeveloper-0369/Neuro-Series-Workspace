@@ -12,6 +12,9 @@ const code = new Map(await Promise.all([
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const item = (id, age = 0, extra = {}) => ({ id: String(id), device_name: 'Fixture meter', home_name: 'Fixture home', kind: 'alert', created_at: new Date(Date.now() - age).toISOString(), read: false, ...extra });
+class MockApiError extends Error {
+  constructor(status) { super('Private backend error'); this.status = status; }
+}
 
 function fixture(name, initial = {}, deps = {}) {
   const hooks = [], timers = new Map(), events = new Map(), storage = deps.storage ?? new Map();
@@ -26,7 +29,7 @@ function fixture(name, initial = {}, deps = {}) {
   };
   const addEventListener = (type, handler) => { const set = events.get(type) ?? new Set(); set.add(handler); events.set(type, set); };
   const removeEventListener = (type, handler) => events.get(type)?.delete(handler);
-  const context = vm.createContext({ ...react, ...notificationState, ...commandStatus, Date, BigInt, console,
+  const context = vm.createContext({ ...react, ...notificationState, ...commandStatus, Date, BigInt, console, ApiError: MockApiError,
     fixtureJsx: (type, attributes, ...children) => { const props = { ...attributes, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) }; return typeof type === 'function' ? type(props) : { type, props }; }, fixtureFragment: 'Fragment',
     Modal: 'Modal', Zap: 'Zap', authStorage: { getSessionIdentity: () => 'fixture-session', isCurrentSession: () => valid },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -198,6 +201,34 @@ test('a failed or invalid bulk acknowledgement preserves logs and exposes a retr
       await settle(); f.render(); await f.value[action](); f.render();
       assert.equal(f.value.items.length, 1); assert.equal(f.value.items[0].read, false); assert.match(f.value.error, /Could not.*Try again/);
       assert.equal(f.value.markingAllRead, false); assert.equal(f.value.clearing, false); f.unmount();
+    }
+  }
+});
+
+test('unsupported bulk routes explain the server update while denied actions preserve their generic failure', async () => {
+  for (const action of ['markAllRead', 'clearAll']) {
+    for (const status of [403, 404, 405]) {
+      const pending = deferred();
+      const f = fixture('useNotifications', { account: 'a' }, {
+        get: async () => ({ notifications: [item(2, 0, { read: true }), item(1)] }),
+        post: () => pending.promise, del: () => pending.promise,
+      });
+      await settle(); f.render();
+      const work = f.value[action](); f.render();
+      assert.equal(f.value.items.length, 2); assert.equal(f.value.items.find(row => row.id === '1').read, false);
+      pending.reject(new MockApiError(status));
+      const result = await work; f.render();
+      if (action === 'clearAll') assert.equal(result, false);
+      assert.equal(f.value.items.length, 2); assert.equal(f.value.items.find(row => row.id === '1').read, false);
+      assert.equal(f.value.items.find(row => row.id === '2').read, true); assert.equal(f.value.notice, '');
+      assert.equal(f.value.markingAllRead, false); assert.equal(f.value.clearing, false);
+      assert.equal(f.calls.post.length, action === 'markAllRead' ? 1 : 0);
+      assert.equal(f.calls.del.length, action === 'clearAll' ? 1 : 0);
+      if (action === 'markAllRead') assert.equal(f.calls.post[0].path, '/notifications/read-all');
+      else assert.equal(f.calls.del[0], '/notifications');
+      if (status === 403) { assert.match(f.value.error, /Could not.*Try again/); assert.doesNotMatch(f.value.error, /server update/i); }
+      else assert.match(f.value.error, /Server update required.*Contact support.*notification service/);
+      assert.doesNotMatch(f.value.error, /Private backend/); f.unmount();
     }
   }
 });
