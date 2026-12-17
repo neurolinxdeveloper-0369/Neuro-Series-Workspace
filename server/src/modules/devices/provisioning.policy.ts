@@ -1,8 +1,9 @@
 import { isIP } from 'node:net';
 import type { ProvisionDeviceDTO } from './device.types.js';
 import { getDeviceModel } from '../../config/device-models.js';
+import { parseWaterTankConfig } from '../../config/water-tank.js';
 
-type ProvisioningCode = 'INVALID_PROVISIONING_INPUT' | 'LOCATION_NOT_FOUND' | 'ROOM_NOT_FOUND' | 'DEVICE_REGISTRATION_CONFLICT' | 'DEVICE_MODEL_CONFLICT' | 'PROVISIONING_BUSY' | 'PROVISIONING_UNAVAILABLE';
+type ProvisioningCode = 'INVALID_PROVISIONING_INPUT' | 'LOCATION_NOT_FOUND' | 'ROOM_NOT_FOUND' | 'DEVICE_REGISTRATION_CONFLICT' | 'DEVICE_MODEL_CONFLICT' | 'DEVICE_WATER_CONFIG_CONFLICT' | 'PROVISIONING_BUSY' | 'PROVISIONING_UNAVAILABLE';
 export class ProvisioningError extends Error {
   constructor(message: string, public status: number, public code: ProvisioningCode) { super(message); }
 }
@@ -17,12 +18,14 @@ function id(value: unknown, label: string): string {
 export function validateProvisioningInput(value: unknown): ProvisionDeviceDTO {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid('Provide the device setup details.');
   const body = value as Record<string, unknown>;
-  const allowed = ['deviceId', 'homeId', 'roomId', 'modelCode', 'mac4', 'customName', 'icon', 'wifiSsid', 'wifiPassword', 'firmwareVersion', 'ipAddress'];
+  const allowed = ['deviceId', 'homeId', 'roomId', 'modelCode', 'mac4', 'customName', 'icon', 'wifiSsid', 'wifiPassword', 'firmwareVersion', 'ipAddress', 'waterTankConfig'];
   if (Object.keys(body).some(key => !allowed.includes(key))) return invalid('Provide only supported device setup details.');
   const homeId = id(body.homeId, 'Location');
   const roomId = body.roomId == null ? null : id(body.roomId, 'Room');
   if (typeof body.modelCode !== 'string' || body.modelCode.length > 30 || controls.test(body.modelCode) || !getDeviceModel(body.modelCode)) return invalid('Choose a supported device model.');
   const modelCode = body.modelCode.trim().toUpperCase();
+  const waterTankConfig = body.waterTankConfig === undefined ? undefined : parseWaterTankConfig(body.waterTankConfig);
+  if (body.waterTankConfig !== undefined && (modelCode !== 'TNK' || !waterTankConfig)) return invalid('Provide a valid Smart Tank Control Basic configuration.');
   if (typeof body.customName !== 'string' || !body.customName.trim() || body.customName.trim().length > 80 || controls.test(body.customName)) return invalid('Device name must be between 1 and 80 characters without control characters.');
   if (typeof body.wifiSsid !== 'string' || !body.wifiSsid.trim() || Buffer.byteLength(body.wifiSsid, 'utf8') > 32 || body.wifiSsid.includes('\0')) return invalid('Wi-Fi name must be between 1 and 32 bytes.');
   const mac4 = body.mac4 === undefined ? 'BC88' : typeof body.mac4 === 'string' ? body.mac4.toUpperCase() : '';
@@ -38,7 +41,8 @@ export function validateProvisioningInput(value: unknown): ProvisionDeviceDTO {
     ...(body.icon !== undefined ? { icon: body.icon as string } : {}),
     ...(body.wifiPassword !== undefined ? { wifiPassword: body.wifiPassword as string } : {}),
     ...(body.firmwareVersion !== undefined ? { firmwareVersion: body.firmwareVersion as string } : {}),
-    ...(body.ipAddress !== undefined ? { ipAddress: body.ipAddress as string } : {}) };
+    ...(body.ipAddress !== undefined ? { ipAddress: body.ipAddress as string } : {}),
+    ...(waterTankConfig ? { waterTankConfig } : {}) };
 }
 
 export function provisioningFailure(error: unknown): ProvisioningError {

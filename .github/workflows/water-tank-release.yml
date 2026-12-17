@@ -1,0 +1,82 @@
+name: Water tank release validation and web image
+
+on:
+  push:
+    branches: [codex/water-tank-live-backport]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: water-tank-release
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: disposable-water-fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm --prefix server ci
+      - name: Validate compatible API and notification preservation
+        run: npm --prefix server test
+        env:
+          NEURO_TEST_DATABASE_URL: postgresql://postgres:disposable-water-fixture@127.0.0.1:5432/postgres
+      - name: Package exact-base TNK overlay
+        run: node scripts/water-tank-overlay/build-context.cjs --output-dir "$RUNNER_TEMP/water-tank-overlay"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: water-tank-overlay-${{ github.sha }}
+          path: ${{ runner.temp }}/water-tank-overlay
+          if-no-files-found: error
+          retention-days: 30
+
+  web:
+    needs: backend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b88fc1b161365bf2343a6b03f1ef56bad4bf3f88
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+        env:
+          VITE_BASE_PATH: /neuro-series/
+          BUILD_REVISION: b88fc1b161365bf2343a6b03f1ef56bad4bf3f88
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish immutable water release web image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ghcr.io/neurolinxdeveloper-0369/neuro-series-workspace:water-b88fc1b161365bf2343a6b03f1ef56bad4bf3f88
+          build-args: |
+            BUILD_REVISION=b88fc1b161365bf2343a6b03f1ef56bad4bf3f88
+            VITE_ALEXA_SKILL_ASIN=${{ vars.ALEXA_SKILL_ASIN }}
+            VITE_ALEXA_SKILL_URL=${{ vars.ALEXA_SKILL_URL }}

@@ -5,6 +5,7 @@ import type { SwitchDisplayConfigPatch } from '../devices/device.types.js';
 import { GatePulseTransport } from './gate-pulse-transport.js';
 import { MqttIngressDiagnostics } from './ingress-diagnostics.js';
 import type { TelemetryMetadata } from '../devices/telemetry.js';
+import { parseWaterTankConfig, waterTankConfigId, type WaterTankConfig } from '../../config/water-tank.js';
 
 export class SwitchPublishError extends Error {
   constructor(public delivery: 'not_sent' | 'unconfirmed') { super(delivery === 'not_sent' ? 'MQTT broker is unavailable' : 'MQTT command delivery is unconfirmed'); }
@@ -78,6 +79,35 @@ class EmqxService {
         });
       } catch (error) { clearTimeout(timeout); reject(error); }
     });
+  }
+
+  private async publishWaterMessage(deviceId: string, topic: string, payload: Record<string, unknown>, requestId: string): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(deviceId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) throw new Error('Invalid water tank request');
+    const client = this.client;
+    if (!client?.connected) throw new SwitchPublishError('not_sent');
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        if (error) reject(new SwitchPublishError('unconfirmed')); else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('Water tank publish timed out')), 8000);
+      try { client.publish(topic, JSON.stringify({ ...payload, request_id: requestId }), { qos: 1, retain: false }, (error, packet) => {
+        const rejected = packet && 'reasonCode' in packet && typeof packet.reasonCode === 'number' && packet.reasonCode >= 128;
+        finish(error || (rejected ? new Error('Water tank publish rejected') : undefined));
+      }); } catch (error) { finish(error); }
+    });
+  }
+
+  public async sendWaterTankConfig(deviceId: string, config: WaterTankConfig, requestId: string): Promise<void> {
+    const parsed = parseWaterTankConfig(config);
+    if (!parsed) throw new Error('Invalid water tank configuration');
+    await this.publishWaterMessage(deviceId, MQTT_TOPICS.getDisplayConfigTopic(deviceId), { water_tank_config: parsed, water_config_id: waterTankConfigId(parsed) }, requestId);
+  }
+
+  public async requestWaterLevels(deviceId: string, requestId: string): Promise<void> {
+    await this.publishWaterMessage(deviceId, MQTT_TOPICS.getWaterLevelsRequestTopic(deviceId), { request: 'water_levels' }, requestId);
   }
 
   /** Legacy call shape; the firmware setting is device-wide and never carries a channel. */

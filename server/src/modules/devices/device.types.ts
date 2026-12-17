@@ -1,3 +1,5 @@
+import type { WaterTankConfig, WaterLevels } from '../../config/water-tank.js';
+
 export interface SmartDevice {
   id: string;
   name: string;
@@ -35,6 +37,9 @@ export interface DeviceRecord {
   switch_reported_at?: Record<string, string>;
   switch_configs?: Array<{ index: number; name: string; iconPath?: string }>;
   display_config?: DeviceDisplayConfig;
+  water_tank_config?: WaterTankConfig | null;
+  water_levels?: WaterLevels;
+  water_level_reported_at?: Record<string, string>;
   is_online: boolean;
   last_seen_at?: string | null;
   created_at: string;
@@ -76,4 +81,5 @@ export interface ProvisionDeviceDTO {
   wifiPassword?: string;
   firmwareVersion?: string;
   ipAddress?: string;
+  waterTankConfig?: WaterTankConfig;
 }

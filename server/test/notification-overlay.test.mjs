@@ -7,11 +7,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 
 const require = createRequire(import.meta.url);
 const { modules, patchRuntime } = require('../../scripts/notification-overlay/patch-runtime.cjs');
 const script = fileURLToPath(new URL('../../scripts/notification-overlay/patch-runtime.cjs', import.meta.url));
-const serverRoot = fileURLToPath(new URL('../', import.meta.url));
+const pinned = JSON.parse(readFileSync(new URL('./fixtures/notification-2c608bb/runtime-fixtures.json', import.meta.url), 'utf8'));
+assert.equal(pinned.sourceRevision, '2c608bbf83d04f028b17da1bc859697bdf99dd29');
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 function runtimeFixture() {
@@ -19,9 +21,11 @@ function runtimeFixture() {
   const originals = new Map(), expected = new Map();
   try {
     for (const specification of modules) {
-      // Linux image builds emit LF. Reverse only the feature additions from the
-      // complete TypeScript build to recover the independently hashed base.
-      const fullBackport = readFileSync(path.join(serverRoot, specification.relativePath), 'utf8').replace(/\r\n/g, '\n');
+      // This historical overlay applies to the exact retained2c runtime.
+      // Keep its independently hashed fixtures fixed as later TNK code evolves.
+      const bytes = gunzipSync(Buffer.from(pinned.files[specification.name].gzipBase64, 'base64'), { maxOutputLength: 1024 * 1024 });
+      assert.equal(hash(bytes), pinned.files[specification.name].sha256);
+      const fullBackport = bytes.toString('utf8');
       let baseline = fullBackport;
       for (const [, addition] of specification.additions) {
         assert.equal(baseline.split(addition).length, 2, 'One feature addition in the complete compiled module');

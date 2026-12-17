@@ -4,11 +4,22 @@ import { markObserved } from '../history/history.service.js';
 import { socketManager } from '../websocket/socket.server.js';
 import { recordRelayEvent } from '../notifications/relay-event.js';
 import { finiteMetric, nextEnergyBaseline, normalizeReadings, normalizeSwitches, telemetryTiming, type TelemetryMetadata } from './telemetry.js';
+import { parseWaterTankConfig, parseWaterLevels, waterTankConfigId } from '../../config/water-tank.js';
 
 /** Reports are serialized across connections and replicas, including their history. */
 export async function persistDeviceReport(deviceId: string, data: Record<string, any>, kind: 'heartbeat' | 'telemetry', metadata: TelemetryMetadata = {}) {
-  const timing = telemetryTiming(data, metadata);
-  if (!timing || !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId)) return;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+  const generalTiming = telemetryTiming(data, metadata);
+  const waterCandidate = kind === 'telemetry' && data.water_levels && typeof data.water_levels === 'object' && !Array.isArray(data.water_levels) && Object.keys(data.water_levels).length > 0;
+  const measurementKey = ['measured_at', 'measuredAt'].find(key => Object.hasOwn(data, key));
+  // Apply the TNK measurement timestamp only after resolving its stored model.
+  // Other hardware retains the existing timestamp and energy behavior.
+  const measured = measurementKey ? data[measurementKey] : undefined;
+  const waterTimestampValid = typeof measured === 'number' && Number.isFinite(measured)
+    || typeof measured === 'string' && (/^\d{10}(?:\d{3})?$/.test(measured)
+      || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(measured));
+  const waterTiming = waterCandidate && measurementKey ? waterTimestampValid ? telemetryTiming({ ...data, ts: measured }, metadata) : null : generalTiming;
+  if ((!generalTiming && !waterTiming) || !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId)) return;
   const switches = kind === 'telemetry' ? normalizeSwitches(data.switches ?? data.payload ?? data.state ?? data) : {};
   const readings = kind === 'telemetry' ? normalizeReadings(data.readings) : [];
   const metrics: Record<string, number> = {};
@@ -29,13 +40,20 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
   const tripReason = kind === 'telemetry' && typeof data.trip_reason === 'string' && data.trip_reason.length <= 255 ? data.trip_reason : null;
   const alerts = kind === 'telemetry' && data.alerts && typeof data.alerts === 'object' && !Array.isArray(data.alerts)
     ? Object.fromEntries(Object.entries(data.alerts).filter(([key, value]) => /^[A-Za-z0-9_-]{1,64}$/.test(key) && typeof value === 'boolean').slice(0, 64)) : null;
-  if (!Object.keys(switches).length && !readings.length && !Object.keys(metrics).length && typeof data.online !== 'boolean' && rssi === null && uptime === null && tripReason === null && !Object.keys(alerts ?? {}).length) return;
+  const otherReport = !!Object.keys(switches).length || !!readings.length || !!Object.keys(metrics).length || typeof data.online === 'boolean' || rssi !== null || uptime !== null || tripReason !== null || !!Object.keys(alerts ?? {}).length;
+  if (!otherReport && !waterCandidate) return;
   const client = await db.connect();
   let broadcast: Record<string, unknown> | undefined;
   try {
     await client.query('BEGIN');
     const stored = (await client.query('SELECT * FROM devices WHERE device_id=$1 FOR UPDATE', [deviceId])).rows[0];
     if (!stored) { await client.query('ROLLBACK'); return; }
+    const timing = stored.model_code === 'TNK' && waterCandidate ? waterTiming : generalTiming;
+    if (!timing) { await client.query('ROLLBACK'); return; }
+    const waterConfig = stored.model_code === 'TNK' ? parseWaterTankConfig(stored.water_tank_config) : null;
+    const waterConfigId = waterConfig ? waterTankConfigId(waterConfig) : null;
+    const waterLevels = waterCandidate && waterConfig && data.water_config_id === waterConfigId ? parseWaterLevels(data.water_levels, waterConfig) : null;
+    if (!otherReport && !waterLevels) { await client.query('ROLLBACK'); return; }
     const sourceTimes = stored.telemetry_source_at ?? {};
     const streamTimes = stored.telemetry_stream_at ?? {};
     const previousSource = Date.parse(sourceTimes[kind] ?? '');
@@ -74,9 +92,12 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
         energy_data=COALESCE(energy_data,'{}'::jsonb)||$8::jsonb,
         telemetry_reported_at=CASE WHEN $14='telemetry' THEN $4::timestamptz ELSE telemetry_reported_at END,
         telemetry_source_at=$15::jsonb,telemetry_recent_ids=$16::text[],telemetry_stream_at=$17::jsonb,
+        water_levels=COALESCE(water_levels,'{}'::jsonb)||$18::jsonb,
+        water_level_reported_at=COALESCE(water_level_reported_at,'{}'::jsonb)||
+          COALESCE((SELECT jsonb_object_agg(key,to_jsonb($4::timestamptz)) FROM jsonb_each($18::jsonb)),'{}'::jsonb),
         last_seen_at=GREATEST(last_seen_at,$4::timestamptz),updated_at=clock_timestamp()
         WHERE id=$1 RETURNING last_seen_at,switches_reported_at,switch_reported_at,energy_reported_at,energy_time_verified`,
-      [stored.id, JSON.stringify(reportSwitches), hasSwitchReport, timing.reportedAt, isOnline, rssi, uptime === null ? null : Math.floor(uptime), JSON.stringify(metrics), tripReason, alerts === null ? null : JSON.stringify(alerts), baseline, energy !== undefined, timing.sourceTimestamp, kind, JSON.stringify(sourceTimes), ids, JSON.stringify(streamTimes)]
+      [stored.id, JSON.stringify(reportSwitches), hasSwitchReport, timing.reportedAt, isOnline, rssi, uptime === null ? null : Math.floor(uptime), JSON.stringify(metrics), tripReason, alerts === null ? null : JSON.stringify(alerts), baseline, energy !== undefined, timing.sourceTimestamp, kind, JSON.stringify(sourceTimes), ids, JSON.stringify(streamTimes), JSON.stringify(waterLevels ?? {})]
     )).rows[0];
     for (const [channel, state] of Object.entries(reportSwitches)) {
       const mapping = getDeviceModel(stored.model_code)?.relayControls.find(control => control.channel === Number(channel));
@@ -94,6 +115,7 @@ export async function persistDeviceReport(deviceId: string, data: Record<string,
       ...(hasSwitchReport ? { switches_reported_at: report.switches_reported_at, switch_reported_at: report.switch_reported_at, relay: reportSwitches['1'] } : {}),
       ...metrics, ...(energy !== undefined ? { energy_reported_at: report.energy_reported_at, energy_time_verified: report.energy_time_verified } : {}),
       ...(relayEvent ? { last_event: relayEvent, last_event_reported_at: timing.reportedAt } : {}),
+      ...(waterLevels ? { water_config_id: waterConfigId, water_levels: waterLevels, water_level_reported_at: Object.fromEntries(Object.keys(waterLevels).map(id => [id, timing.reportedAt])) } : {}),
       ...(tripReason !== null ? { trip_reason: tripReason } : {}), ...(alerts !== null ? { alerts } : {}) };
   } catch {
     await client.query('ROLLBACK').catch(() => {});
