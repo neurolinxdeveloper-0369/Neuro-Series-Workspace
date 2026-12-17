@@ -28,7 +28,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: server/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - name: Install shared UI test compiler
+        run: npm ci
       - run: npm --prefix server ci
       - name: Validate compatible API and notification preservation
         shell: bash
