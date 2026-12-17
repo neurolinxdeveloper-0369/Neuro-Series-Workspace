@@ -339,7 +339,8 @@ class DeviceService {
         }
       }
 
-      if (!targetRoomId && !existing) {
+      if (!targetRoomId && !existing && modelCode !== 'TNK') {
+        // Tanks can belong directly to the home; other models retain their default room.
         // Check if a default 'Living room' exists or create it
         const defaultRoom = await client.query(
           `SELECT id FROM rooms WHERE home_id = $1 AND LOWER(name) = 'living room' ORDER BY created_at,id LIMIT 1 FOR KEY SHARE`,

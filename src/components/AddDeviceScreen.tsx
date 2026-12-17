@@ -1661,7 +1661,7 @@ export const AddDeviceScreen = ({
           }}
             className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
           <h1 className="text-2xl font-bold">Set up {activeModel.name}</h1>
-          <p className="mt-2 text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'} · Name and room come after setup.</p>
+          <p className="mt-2 text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'} · {activeModel.modelCode === 'TNK' ? 'Roof tanks and sumps do not need a room.' : 'Name and room come after setup.'}</p>
           <p role="status" className="mb-5 mt-2 text-sm">{isProvisioning ? setupProgress : isJoiningHotspot ? 'Approve the connection on your phone…' : provisioningFlow.attempt ? 'Setup was sent. A fresh device report is needed to finish.' : hotspotReady ? 'Device Wi-Fi connected.' : 'Check the home Wi-Fi details, then join ' + selectedHotspot + ' to continue.'}</p>
           {!provisioningFlow.attempt && !hotspotReady && !isJoiningHotspot && (
             <div className="mb-5 flex flex-wrap gap-4">
@@ -1716,19 +1716,19 @@ export const AddDeviceScreen = ({
       {currentView === 'device_details' && verifiedDevice?.home_id === homeId && <section className="mx-auto w-full max-w-md p-5 pb-12">
         <div className="mb-5 flex items-center gap-3"><Check className="size-8 rounded-full bg-emerald-100 p-1.5 text-emerald-700" /><h1 className="text-xl font-bold">Device connected</h1></div>
         <p className="mb-2 text-sm text-slate-700">A fresh online report was verified for this device in {activeHome?.name || 'your selected home'}.</p>
-        <p className="mb-5 text-sm text-slate-600">Optional: choose a name and room now, or keep its current details and change them later in Devices.</p>
+        <p className="mb-5 text-sm text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Name your water device, for example Roof water tank. Keep Home only (no room), or choose a room if useful.' : 'Optional: choose a name and room now, or keep its current details and change them later in Devices.'}</p>
         <fieldset disabled={detailsSaving} className="space-y-4">
           <label className="block text-sm font-semibold">Device name
             <input value={customDeviceName} maxLength={80} onChange={event => setCustomDeviceName(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
           </label>
-          <label className="block text-sm font-semibold">Room
+          <label className="block text-sm font-semibold">Room (optional)
             <select value={selectedRoomId} onChange={event => {setSelectedRoomId(event.target.value);setSelectedRoomName(detailsRooms.find(room=>room.id===event.target.value)?.name || '');}} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
-              <option value="">Unassigned</option>
+              <option value="">{verifiedDevice.model_code === 'TNK' ? 'Home only (no room)' : 'Unassigned'}</option>
               {verifiedDevice.room_id && !detailsRooms.some(room=>room.id===verifiedDevice.room_id) && <option value={verifiedDevice.room_id}>Current room</option>}
               {detailsRooms.filter(room=>room.home_id===homeId).map(room=><option key={room.id} value={room.id}>{room.name}</option>)}
             </select>
           </label>
-          <p className="text-xs text-slate-600">Create additional rooms in Home settings. Switch icons can be customized from supported device controls.</p>
+          <p className="text-xs text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Without a room, this device appears in All devices for this home. Tank and sump names describe their locations separately.' : 'Create additional rooms in Home settings. Switch icons can be customized from supported device controls.'}</p>
         </fieldset>
         {detailsError && <p role="alert" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{detailsError}</p>}
         <button type="button" disabled={detailsSaving || !customDeviceName.trim()} onClick={() => void saveDeviceDetails()} className="mt-6 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">{detailsSaving ? 'Saving details…' : 'Save details and finish'}</button>

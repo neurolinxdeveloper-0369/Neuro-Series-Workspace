@@ -5,6 +5,8 @@ This is the new firmware contract implemented by the app/server in this change. 
 ## Setup and capacity
 
 - Setup hotspot: `NEURO-TNK-[MAC4]`, for example `NEURO-TNK-AB12`.
+- A TNK device belongs to a home; a room is optional. New setup defaults to **Home only (no room)** and must not create a Living room for roof tanks. The device appears in that home's All devices view. Owners may optionally assign an existing room, or remove a room assignment later in Manage device. Setup retries preserve an existing room assignment.
+- Names such as **Roof tank** and **Ground sump** describe vessels inside the water configuration; they do not create rooms. Room assignment is app/server metadata (`roomId: null` for home only), so the firmware provisioning JSON needs no room field.
 - The app initially offers Tank 1 and optional Sump 1. A blank sump height omits that sump from configuration and the level screen.
 - Up to **16 total tanks and sumps per device**, including configurations with five or more. At least one tank is required. Each configured container needs a separate supported sensor; app capacity does not establish the number of sensors physically connected to a board.
 - Heights use **centimetres**, from 1 to 10,000, including decimals. Names have 1–40 characters.

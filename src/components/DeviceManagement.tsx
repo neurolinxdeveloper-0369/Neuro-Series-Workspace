@@ -64,7 +64,7 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
     if (inFlight.current || ledInFlight.current || tankInFlight.current || !current()) return;
     setError(''); setMessage('');
     if (!nameValid) { setError('Enter a device name of up to 80 characters.'); return; }
-    if (!roomValid) { setError('The selected room is unavailable. Choose a room in this home or Unassigned.'); return; }
+    if (!roomValid) { setError(device.model_code === 'TNK' ? 'The selected room is unavailable. Choose a room in this home or Home only (no room).' : 'The selected room is unavailable. Choose a room in this home or Unassigned.'); return; }
     inFlight.current = true; setBusy(true); onBusyChange?.(true);
     try {
       const updated = await deviceApi.updateDetails(device.id, name.trim(), room || null);
@@ -109,15 +109,15 @@ function DeviceManagementForm({ device, rooms, devices, onSaved, onRemoved, expa
             className="min-h-11 rounded-xl border border-slate-300 px-3 text-base disabled:opacity-60" />
         </label>
         <label className="grid gap-1.5 font-medium text-slate-800">
-          Move to room
+          {device.model_code === 'TNK' ? 'Room (optional)' : 'Move to room'}
           <select value={room} onChange={event => setRoom(event.target.value)} disabled={locked} aria-invalid={!roomValid}
             className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-base disabled:opacity-60">
-            <option value="">Unassigned</option>
+            <option value="">{device.model_code === 'TNK' ? 'Home only (no room)' : 'Unassigned'}</option>
             {!roomValid && <option value={room} disabled>Current room unavailable — choose a destination</option>}
             {availableRooms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
-        <p className="text-xs leading-relaxed text-slate-600">Rooms belong to this home. Unassigned keeps the device in the home without a room.</p>
+        <p className="text-xs leading-relaxed text-slate-600">{device.model_code === 'TNK' ? 'Roof tanks and sumps do not need a room. Home only keeps this device in All devices for this home.' : 'Rooms belong to this home. Unassigned keeps the device in the home without a room.'}</p>
         <button type="submit" disabled={locked || !nameValid || !roomValid}
           className="min-h-11 rounded-xl bg-sky-700 px-4 font-semibold text-white disabled:opacity-50">
           {busy && !confirmRemove ? 'Saving…' : 'Save changes'}

@@ -1614,7 +1614,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                       <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'kiosk-device-grid grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
                         {filtered.map((dev) => {
                           const devRoom = rooms.find(r => r.id === dev.room_id);
-                          const roomLabel = devRoom?.name ?? 'Unassigned';
+                          const roomLabel = devRoom?.name ?? (dev.model_code === 'TNK' ? 'Home only' : 'Unassigned');
                           return renderCompactDeviceCard(dev, roomLabel);
                         })}
                       </div>
@@ -1691,7 +1691,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
                       <div className={deviceView === 'list' ? 'grid grid-cols-1 gap-3' : 'kiosk-device-grid grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5'}>
                         {filtered.map((dev) => {
                           const devRoom = rooms.find(r => r.id === dev.room_id);
-                          const roomLabel = devRoom ? devRoom.name : 'Unassigned';
+                          const roomLabel = devRoom?.name ?? (dev.model_code === 'TNK' ? 'Home only' : 'Unassigned');
                           return renderCompactDeviceCard(dev, roomLabel);
                         })}
                       </div>
@@ -2395,7 +2395,7 @@ function AccountWorkspace({ session }: { session: SessionSnapshot }) {
       {/* 16. Dedicated Full Screen Layout for Hardware Device Control ("New Screen") */}
       {selectedDeviceForControl && (() => {
         const devRoom = rooms.find(r => r.id === selectedDeviceForControl.room_id);
-        const roomLabel = devRoom ? devRoom.name : 'Unassigned';
+        const roomLabel = devRoom?.name ?? (selectedDeviceForControl.model_code === 'TNK' ? 'Home only' : 'Unassigned');
         const deviceOnline = isDeviceOnline(selectedDeviceForControl);
         const model = getDeviceModel(selectedDeviceForControl.model_code);
         const hasPanelSettings = model?.layoutType === 'touch_panel'

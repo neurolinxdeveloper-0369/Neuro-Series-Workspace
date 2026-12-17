@@ -45,16 +45,52 @@ test('TNK setup, live percentages and configuration requests retain scope, chron
     await context.test('registration keeps the legacy endpoint map and retries cannot silently replace tank heights', async () => {
       let response = await request(owner, '/devices/provision', input); assert.equal(response.status, 201, await response.clone().text());
       tank = await response.json(); assert.deepEqual(tank.device.water_tank_config, config);
+      assert.equal(tank.device.room_id, null, 'a tank without a supplied room belongs directly to its home');
+      assert.equal((await db.query('SELECT 1 FROM rooms WHERE home_id=$1', [homeId])).rowCount, 0, 'tank setup must not create a default room');
       assert.deepEqual(tank.endpoints.map(endpoint => [endpoint.endpoint_index, endpoint.endpoint_type]), [[1, 'SENSOR'], [2, 'RELAY']]);
       const ids = tank.endpoints.map(endpoint => endpoint.id);
       response = await request(owner, '/devices/provision', input); assert.equal(response.status, 201); const retry = await response.json();
       assert.equal(retry.device.id, tank.device.id); assert.deepEqual(retry.endpoints.map(endpoint => endpoint.id), ids);
+      assert.equal(retry.device.room_id, null);
+      assert.equal((await db.query('SELECT 1 FROM rooms WHERE home_id=$1', [homeId])).rowCount, 0, 'retrying roomless tank setup must not create a default room');
       const omitted = { ...input }; delete omitted.waterTankConfig;
       response = await request(owner, '/devices/provision', omitted); assert.equal(response.status, 201); assert.deepEqual((await response.json()).device.water_tank_config, config);
       const different = { ...config, vessels: config.vessels.map(v => ({ ...v, height_cm: v.height_cm + 10 })) };
       response = await request(owner, '/devices/provision', { ...input, customName: 'Must not replace name', waterTankConfig: different });
       assert.equal(response.status, 409); assert.equal((await response.json()).code, 'DEVICE_WATER_CONFIG_CONFLICT');
       const stored = await readDevice(tank.device.id); assert.equal(stored.custom_name, input.customName); assert.deepEqual(stored.water_tank_config, config);
+      assert.equal(configSends.mock.callCount(), 0); assert.equal(reads.mock.callCount(), 0); assert.equal(pumps.mock.callCount(), 0);
+    });
+
+    await context.test('tank room assignment is optional, home-scoped and preserved on setup retries', async () => {
+      const roomId = (await db.query("INSERT INTO rooms(home_id,name) VALUES($1,'Roof') RETURNING id", [homeId])).rows[0].id;
+      const roomlessInput = { ...input, deviceId: 'tank-null-room-' + suffix, roomId: null };
+      let response = await request(owner, '/devices/provision', roomlessInput); assert.equal(response.status, 201, await response.clone().text());
+      const roomless = await response.json(); assert.equal(roomless.device.room_id, null, 'an explicit null must not choose an existing room');
+      response = await request(owner, '/devices/provision', roomlessInput); assert.equal(response.status, 201);
+      assert.equal((await response.json()).device.room_id, null);
+      assert.equal((await db.query('SELECT 1 FROM rooms WHERE home_id=$1', [homeId])).rowCount, 1, 'tank setup must not add a Living room even when other rooms exist');
+
+      const assignedInput = { ...input, deviceId: 'tank-roof-room-' + suffix, roomId };
+      response = await request(owner, '/devices/provision', assignedInput); assert.equal(response.status, 201, await response.clone().text());
+      const assigned = await response.json(); assert.equal(assigned.device.room_id, roomId, 'owners can optionally assign an existing room in this home');
+      const omittedRoom = { ...assignedInput }; delete omittedRoom.roomId;
+      for (const retryInput of [omittedRoom, { ...assignedInput, roomId: null }]) {
+        response = await request(owner, '/devices/provision', retryInput); assert.equal(response.status, 201, await response.clone().text());
+        const retried = await response.json(); assert.equal(retried.device.id, assigned.device.id); assert.equal(retried.device.room_id, roomId, 'a setup retry must preserve the existing room association');
+      }
+
+      const foreignHomeId = (await db.query("INSERT INTO homes(owner_id,name,property_type) VALUES($1,'Other tank home','House') RETURNING id", [outsider])).rows[0].id;
+      const foreignRoomId = (await db.query("INSERT INTO rooms(home_id,name) VALUES($1,'Other roof') RETURNING id", [foreignHomeId])).rows[0].id;
+      const rejectedId = 'tank-foreign-room-' + suffix;
+      for (const deviceId of [rejectedId, assignedInput.deviceId]) {
+        response = await request(owner, '/devices/provision', { ...input, deviceId, roomId: foreignRoomId });
+        assert.equal(response.status, 404); assert.equal((await response.json()).code, 'ROOM_NOT_FOUND');
+      }
+      assert.equal((await db.query('SELECT 1 FROM devices WHERE device_id=$1', [rejectedId])).rowCount, 0);
+      assert.equal((await readDevice(assigned.device.id)).room_id, roomId, 'a rejected foreign-room retry leaves the current association intact');
+      assert.equal((await readDevice(tank.device.id)).room_id, null, 'adding other tanks must not assign the original home-level device');
+      assert.equal((await db.query('SELECT 1 FROM rooms WHERE home_id=$1', [homeId])).rowCount, 1);
       assert.equal(configSends.mock.callCount(), 0); assert.equal(reads.mock.callCount(), 0); assert.equal(pumps.mock.callCount(), 0);
     });
 
