@@ -31,7 +31,25 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm --prefix server ci
       - name: Validate compatible API and notification preservation
-        run: npm --prefix server test
+        shell: bash
+        run: |
+          set +e
+          npm --prefix server test > "$RUNNER_TEMP/water-tank-tests.log" 2>&1
+          result=$?
+          cat "$RUNNER_TEMP/water-tank-tests.log"
+          if [ "$result" -ne 0 ]; then
+            node - "$RUNNER_TEMP/water-tank-tests.log" <<'NODE'
+          const fs = require('node:fs');
+          const lines = fs.readFileSync(process.argv[2], 'utf8').split(/\r?\n/);
+          const safe = value => value.replace(/\x1b\[[0-9;]*m/g, '').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 400);
+          for (let i = 0; i < lines.length; i++) {
+            if (!/not ok \d+|error TS\d+:/.test(lines[i])) continue;
+            const details = lines.slice(i, i + 12).filter(line => /location:|failureType:|error:|Expected |AssertionError/.test(line));
+            console.log('::error title=Water tank test failure::' + safe([lines[i], ...details].join(' | ')));
+          }
+          NODE
+          fi
+          exit "$result"
         env:
           NEURO_TEST_DATABASE_URL: postgresql://postgres:disposable-water-fixture@127.0.0.1:5432/postgres
       - name: Package exact-base TNK overlay
