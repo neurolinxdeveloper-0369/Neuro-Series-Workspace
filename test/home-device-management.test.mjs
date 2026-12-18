@@ -9,6 +9,7 @@ import { isDeviceOnline, mergeDeviceSnapshot, mergeDeviceTelemetry } from '../sr
 import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
 import { getDeviceModel, getControllableRelayChannels } from '../server/src/config/device-models.ts';
 import { waterTankConfigId } from '../server/src/config/water-tank.ts';
+import { ICON_ARTWORK } from '../server/src/config/icon-artwork.ts';
 
 const homeSource = await readFile(new URL('../src/services/home.ts', import.meta.url), 'utf8');
 const deviceSource = await readFile(new URL('../src/services/device.ts', import.meta.url), 'utf8');
@@ -17,7 +18,7 @@ function serviceFixture() {
   const calls = []; let result;
   const localStorage = storage({ neuro_active_home_id: 'home-a' });
   const api = Object.fromEntries(['get', 'post', 'put', 'patch', 'del'].map(method => [method, async (...args) => { calls.push({ method, args }); return result; }]));
-  const context = vm.createContext({ api, localStorage, window: {}, Capacitor: { isNativePlatform: () => false } });
+  const context = vm.createContext({ api, localStorage, window: {}, HARDWARE_ICONS: Object.keys(ICON_ARTWORK), Capacitor: { isNativePlatform: () => false } });
   for (const source of [homeSource, deviceSource]) vm.runInContext(stripTypeScriptTypes(source).replace(/^import [^\n]*\r?\n/gm, '').replace(/^export /gm, ''), context);
   vm.runInContext('globalThis.result = {homeApi,deviceApi};', context);
   return { ...context.result, calls, localStorage, respond: value => { result = value; } };
@@ -59,6 +60,23 @@ test('device move uses UUID or null and cannot invent success from an invalid se
   for (const response of [{ success: false, device: saved }, { success: true }, { success: true, device: device('other') }, { success: true, device: { custom_name: 'Missing identity', room_id: null } }]) {
     f.respond(response); await assert.rejects(f.deviceApi.updateDetails('dev-a', 'Name', null), /did not confirm/);
   }
+});
+
+test('device details save an approved main icon, reset it explicitly and require canonical confirmation', async () => {
+  const f = serviceFixture(), icon = Object.keys(ICON_ARTWORK)[0];
+  f.respond({ success: true, device: { ...device(), custom_name: 'Living room panel', room_id: 'room-a', icon } });
+  assert.equal((await f.deviceApi.updateDetails('dev-a', ' Living room panel ', 'room-a', icon)).icon, icon);
+  assert.equal(JSON.stringify(f.calls[0].args[1]), JSON.stringify({ name: 'Living room panel', roomId: 'room-a', icon }));
+  for (const invalid of ['https://example.test/icon.png', '../icon.png', 'unknown.png']) await assert.rejects(f.deviceApi.updateDetails('dev-a', 'Panel', 'room-a', invalid), /Choose a device icon/);
+  assert.equal(f.calls.length, 1, 'invalid icons must not reach the API');
+  f.respond({ success: true, device: { ...device(), icon: null } });
+  await f.deviceApi.updateDetails('dev-a', 'Panel', null, '');
+  assert.equal(f.calls[1].args[1].icon, '');
+  f.respond({ success: true, device: { ...device(), icon: '' } });
+  await assert.rejects(f.deviceApi.updateDetails('dev-a', 'Panel', null, icon), /did not confirm the device icon/);
+  f.respond({ success: true, device: { ...device(), icon } });
+  await f.deviceApi.updateDetails('dev-a', 'Panel', null);
+  assert.equal(Object.hasOwn(f.calls.at(-1).args[1], 'icon'), false, 'ordinary management must preserve omitted icon');
 });
 
 test('unconfirmed deletion retains active home and throws for either record kind', async () => {

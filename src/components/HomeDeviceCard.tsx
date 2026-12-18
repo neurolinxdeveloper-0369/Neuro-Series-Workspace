@@ -5,6 +5,8 @@ import { getAssetUrl } from '../utils/assets';
 import { getRoomEmoji } from './AddDeviceScreen';
 import { isDeviceOnline } from '../utils/deviceFreshness';
 import { connectionStatusLabel } from '../utils/commandStatus';
+import { HARDWARE_ICONS } from '../utils/icons';
+import { ApplianceIcon } from './ApplianceIcon';
 import './HomeDeviceCard.css';
 
 export function HomeDeviceCard({ device, roomName, list, onOpen }: {
@@ -12,6 +14,7 @@ export function HomeDeviceCard({ device, roomName, list, onOpen }: {
 }) {
   const [imageFailed, setImageFailed] = useState(false);
   const online = isDeviceOnline(device);
+  const savedIcon = typeof device.icon === 'string' && HARDWARE_ICONS.includes(device.icon) ? device.icon : '';
   return <button type="button" onClick={onOpen} aria-label={`Open ${device.custom_name}, ${connectionStatusLabel(online).toLowerCase()}`}
     className={`home-device-card ${list ? 'is-list' : ''} rounded-3xl border border-white bg-gradient-to-br from-white/95 to-sky-100/65 text-left shadow-sm transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700`}>
     <div className="home-device-badges">
@@ -23,7 +26,7 @@ export function HomeDeviceCard({ device, roomName, list, onOpen }: {
       </span>
     </div>
     <div className="home-device-art">
-      {/^TP[0-9]+$/.test(device.model_code) && !imageFailed
+      {savedIcon ? <ApplianceIcon filename={savedIcon} white={false} className="size-16 max-w-full" /> : /^TP[0-9]+$/.test(device.model_code) && !imageFailed
         ? <img src={getAssetUrl('8S.png')} alt="" onError={() => setImageFailed(true)} className="object-contain drop-shadow-sm" />
         : <Cpu aria-hidden="true" className="size-10 text-sky-600" />}
     </div>

@@ -11,6 +11,7 @@ import {waterTankConfigId} from '../server/src/config/water-tank.ts';
 
 const compile=async(name,source)=>(await transformWithOxc(source,name+'.tsx',{jsx:{runtime:'classic',pragma:'fixtureJsx',pragmaFrag:'fixtureFragment'}})).code.replace(/^import [^\n]*\n/gm,'').replace(/^export /gm,'');
 const screen=await compile('AddDeviceScreen',await readFile(new URL('../src/components/AddDeviceScreen.tsx',import.meta.url),'utf8'));
+const HARDWARE_ICONS=[...(await readFile(new URL('../src/utils/icons.ts',import.meta.url),'utf8')).matchAll(/"([^"\n]+\.png)"/g)].map(match=>match[1]);
 const layout=await readFile(new URL('../src/components/DynamicDeviceLayout.tsx',import.meta.url),'utf8');
 const resolver=await compile('actualDeviceResolver',layout.slice(0,layout.indexOf('// 1. TOUCH PANEL')));
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -40,12 +41,12 @@ function fixture(context,overrides={}){
     connectToWifi(ssid,password){calls.joins.push({ssid,password});selected=ssid;},getConnectedSsid:()=>approved?selected:'Home router',getSetupConnectionState:()=>approved?'connected':'pending',unbindProcessFromNetwork(){approved=false;},
     httpPostForSsid(ssid,url,body){calls.hardware.push({ssid,url,body:JSON.parse(body)});return JSON.stringify({status:200,body:JSON.stringify({success:true})});}};
   const config={mqttHost:'broker.fixture.test',mqttPort:1883,mqttUsername:'fixture',mqttPassword:'fixture-only'};
-  const environment=vm.createContext({...react,...icons,createWaterTankDraft,buildWaterTankConfig,waterTankConfigId,WaterTankConfigFields:'WaterTankConfigFields',Date,Math,TextEncoder,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,DEVICE_MODELS,getDeviceModel,ProvisioningFlow,ProvisioningFailure,setupNetworkFromInput,
+  const environment=vm.createContext({...react,...icons,createWaterTankDraft,buildWaterTankConfig,waterTankConfigId,HARDWARE_ICONS,AssignmentIconPicker:'AssignmentIconPicker',WaterTankConfigFields:'WaterTankConfigFields',Date,Math,TextEncoder,URL,AbortSignal,setTimeout,clearTimeout,setInterval,clearInterval,DEVICE_MODELS,getDeviceModel,ProvisioningFlow,ProvisioningFailure,setupNetworkFromInput,
     fixtureJsx:(type,attributes,...children)=>({type,props:{...attributes,...(children.length?{children:children.length===1?children[0]:children}:{})}}),fixtureFragment:'Fragment',
     Capacitor:{isNativePlatform:()=>true,getPlatform:()=> 'android'},CapacitorHttp:{post(){throw Error('Unexpected non-bridge hardware request');}},Camera:overrides.camera??{requestPermissions(){throw Error('Unexpected camera request');}},
     navigator:{userAgent:'Android fixture',platform:'fixture',maxTouchPoints:1},window:{AndroidWifiBridge:bridge,addEventListener(){},removeEventListener(){}},document:{visibilityState:'visible',addEventListener(){},removeEventListener(){}},
     authStorage:{getSessionIdentity:()=> 'fixture-session',isCurrentSession:()=>valid},console:{warn(){},error(){}},
-    deviceApi:{getPairingConfig:async()=>config,provisionDevice:async input=>{calls.registrations.push(input);return{success:true,deviceId:input.deviceId,verificationFrom:new Date().toISOString(),device:{id:'registration-a',device_id:input.deviceId,home_id:input.homeId,room_id:'room-a',custom_name:input.customName,model_code:input.modelCode},endpoints:[]};},getPairingStatus:async()=>report(),updateDetails:async(id,name,roomId)=>{calls.updates.push({id,name,roomId});return{id,device_id:calls.registrations[0].deviceId,home_id:'home-a',room_id:roomId,custom_name:name};}},
+    deviceApi:{getPairingConfig:async()=>config,provisionDevice:async input=>{calls.registrations.push(input);return{success:true,deviceId:input.deviceId,verificationFrom:new Date().toISOString(),device:{id:'registration-a',device_id:input.deviceId,home_id:input.homeId,room_id:input.modelCode==='TNK'?null:'room-a',custom_name:input.customName,model_code:input.modelCode},endpoints:[]};},getPairingStatus:async()=>report(),updateDetails:async(id,name,roomId,icon)=>{calls.updates.push({id,name,roomId,icon});return{id,device_id:calls.registrations[0].deviceId,home_id:'home-a',room_id:roomId,custom_name:name,icon:icon||null};}},
     homeApi:{getHomeWifiCredentials:async()=>({ssid:'Home router',password:'fixture-password'}),getRooms:async()=>props.rooms},
   });
   vm.runInContext(resolver,environment);vm.runInContext(screen+'\nglobalThis.Component=AddDeviceScreen;',environment);
@@ -70,7 +71,7 @@ test('ordinary networks remain in a collapsed reference list and never look like
   f.unmount();
 });
 
-test('actual native screen verifies online status before requiring a touch panel room assignment',async context=>{
+test('actual native screen verifies online status then guides room assignment and main device name and icon',async context=>{
   const f=fixture(context);await f.flush();
   const primary=f.nodes().filter(node=>node.type==='button').find(node=>f.button('Find nearby device')===node);assert.ok(primary);primary.props.onClick();f.render();
   assert.match(f.text(),/Choose your device|Finding your device/);f.button('Select NEURO-TP8-ABCD').props.onClick();f.render();
@@ -82,14 +83,18 @@ test('actual native screen verifies online status before requiring a touch panel
   assert.equal(f.calls.registrations[0].homeId,'home-a');assert.equal(f.calls.registrations[0].roomId,null);assert.equal(f.calls.registrations[0].icon,undefined);
   assert.equal(f.calls.added.length,0);assert.doesNotMatch(f.text(),/Device connected|Device setup complete/);
   f.setReport(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.advance(1500);
-  assert.match(f.text(),/Device connected/);assert.ok(f.input('Device name'));assert.ok(f.input('Room'));assert.equal(f.calls.added.length,1);
+  assert.match(f.text(),/Assign to a room/);assert.equal(f.input('Device name'),undefined);assert.equal(f.nodes().find(node=>node.type==='AssignmentIconPicker'),undefined);assert.ok(f.input('Room'));assert.equal(f.calls.added.length,1);
   assert.match(f.text(),/Room \(required\)/);assert.equal(f.input('Room').props.required,true);assert.equal(f.input('Room').props.value,'','the default server room must not substitute for an explicit choice');
-  assert.equal(f.button('Keep current details'),undefined);assert.equal(f.button('Save details and finish').props.disabled,true);
-  f.input('Device name').props.onChange({target:{value:'Desk panel'}});f.render();f.button('Save details and finish').props.onClick();await f.flush();
+  assert.equal(f.button('Keep current details'),undefined);assert.equal(f.button('Save details and finish'),undefined);assert.equal(f.button('Continue to device details').props.disabled,true);
+  f.button('Continue to device details').props.onClick();await f.flush();
   assert.equal(f.calls.updates.length,0);assert.match(f.text(),/Choose an existing room in this home/);assert.doesNotMatch(f.text(),/Device setup complete/);
-  f.input('Room').props.onChange({target:{value:'room-a'}});f.render();assert.equal(f.button('Save details and finish').props.disabled,false);
-  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,'room-a');assert.equal(f.calls.added[1][1].room_id,'room-a');assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
-  f.button('Open device').props.onClick();assert.equal(f.calls.opened.length,1);assert.equal(f.calls.opened[0].custom_name,'Desk panel');f.unmount();
+  f.input('Room').props.onChange({target:{value:'room-a'}});f.render();assert.equal(f.button('Continue to device details').props.disabled,false);f.button('Continue to device details').props.onClick();f.render();
+  assert.match(f.text(),/Name your device/);assert.equal(f.input('Room'),undefined);assert.ok(f.input('Device name'));assert.match(f.text(),/Bedroom/);
+  const iconPicker=()=>f.nodes().find(node=>node.type==='AssignmentIconPicker');assert.ok(iconPicker());f.input('Device name').props.onChange({target:{value:'Desk panel'}});iconPicker().props.onChange(HARDWARE_ICONS[3]);f.render();
+  f.button('Back to room assignment').props.onClick();f.render();assert.match(f.text(),/Assign to a room/);assert.equal(f.input('Device name'),undefined);assert.equal(f.input('Room').props.value,'room-a');
+  f.button('Continue to device details').props.onClick();f.render();assert.equal(f.input('Device name').props.value,'Desk panel');assert.equal(iconPicker().props.value,HARDWARE_ICONS[3]);assert.equal(f.button('Save details and finish').props.disabled,false);
+  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,'room-a');assert.equal(f.calls.updates[0].icon,HARDWARE_ICONS[3]);assert.equal(f.calls.added[1][1].room_id,'room-a');assert.equal(f.calls.added[1][1].icon,HARDWARE_ICONS[3]);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
+  f.button('Open device').props.onClick();assert.equal(f.calls.opened.length,1);assert.equal(f.calls.opened[0].custom_name,'Desk panel');assert.equal(f.calls.opened[0].icon,HARDWARE_ICONS[3]);f.unmount();
 });
 
 test('TNK setup validates heights before sending and carries tank-only configuration beside the same Wi-Fi and MQTT credentials',async context=>{
@@ -104,7 +109,10 @@ test('TNK setup validates heights before sending and carries tank-only configura
   const body=f.calls.hardware[0].body;assert.equal(body.mqtt_host,'broker.fixture.test');assert.equal(body.wifi_ssid,'Home router');
   assert.equal(body.water_tank_config.vessels.length,1);assert.equal(body.water_tank_config.vessels[0].kind,'tank');assert.equal(body.water_tank_config.vessels[0].height_cm,210);
   assert.equal(body.water_config_id,waterTankConfigId(body.water_tank_config));
-  assert.equal(JSON.stringify(f.calls.registrations[0].waterTankConfig),JSON.stringify(body.water_tank_config));f.unmount();
+  assert.equal(JSON.stringify(f.calls.registrations[0].waterTankConfig),JSON.stringify(body.water_tank_config));await f.advance(1500);
+  assert.match(f.text(),/Name your device/);assert.match(f.text(),/Home only \(no room\)/);assert.equal(f.input('Room'),undefined);assert.equal(f.button('Continue to device details'),undefined);assert.equal(f.button('Keep current details'),undefined);assert.ok(f.input('Device name'));
+  f.input('Device name').props.onChange({target:{value:'Roof tank'}});f.render();f.button('Change room').props.onClick();f.render();assert.equal(f.input('Room').props.required,false);assert.equal(f.input('Room').props.value,'');assert.equal(f.button('Continue to device details').props.disabled,false);
+  f.button('Continue to device details').props.onClick();f.render();assert.equal(f.input('Device name').props.value,'Roof tank');f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].roomId,null);assert.equal(f.calls.updates[0].icon,'');assert.equal(f.calls.added[1][1].icon,null);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);f.unmount();
 });
 
 test('changing the active home during approval cancels the old native setup without registration',async context=>{

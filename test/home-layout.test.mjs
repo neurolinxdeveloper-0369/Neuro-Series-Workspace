@@ -6,13 +6,14 @@ import { transformWithOxc } from 'vite';
 import { isDeviceOnline } from '../src/utils/deviceFreshness.ts';
 import { connectionStatusLabel } from '../src/utils/commandStatus.ts';
 import { HOME_ARTWORK_PATH, getRoomArtworkCandidates } from '../src/utils/roomArtwork.ts';
+const HARDWARE_ICONS = [...(await readFile(new URL('../src/utils/icons.ts', import.meta.url), 'utf8')).matchAll(/"([^"\n]+\.png)"/g)].map(match => match[1]);
 
 const sources=new Map(await Promise.all(['HomeDeviceCard','RoomOverviewCard','SmartHomeOverview','MenuTabContent'].map(async name=>[name,(await transformWithOxc(await readFile(new URL('../src/components/'+name+'.tsx',import.meta.url),'utf8'),name+'.tsx',{jsx:{runtime:'classic',pragma:'fixtureJsx'}})).code.replace(/^import [^\n]*\n/gm,'').replace(/^export /gm,'')])));
 const text=node=>Array.isArray(node)?node.map(text).join(' '):node&&typeof node==='object'?text(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
 function component(name,props){
   let cursor=0,tree;const hooks=[];
   const icons=Object.fromEntries(['ArrowRight','Cpu','House','Sparkles','Zap','Bell','ChevronRight','Grid2X2','Headset','Layers','Power','Settings','UserRound'].map(value=>[value,value]));
-  const context=vm.createContext({...icons,isDeviceOnline,connectionStatusLabel,HOME_ARTWORK_PATH,getRoomArtworkCandidates,getAssetUrl:value=>value,getRoomEmoji:()=>'🏠',Modal:'Modal',useState:initial=>{const index=cursor++;if(!(index in hooks))hooks[index]=typeof initial==='function'?initial():initial;return[hooks[index],value=>{hooks[index]=typeof value==='function'?value(hooks[index]):value;}];},fixtureJsx:(type,props,...children)=>({type,props:{...props,children}})});
+  const context=vm.createContext({...icons,HARDWARE_ICONS,ApplianceIcon:'ApplianceIcon',isDeviceOnline,connectionStatusLabel,HOME_ARTWORK_PATH,getRoomArtworkCandidates,getAssetUrl:value=>value,getRoomEmoji:()=>'🏠',Modal:'Modal',useState:initial=>{const index=cursor++;if(!(index in hooks))hooks[index]=typeof initial==='function'?initial():initial;return[hooks[index],value=>{hooks[index]=typeof value==='function'?value(hooks[index]):value;}];},fixtureJsx:(type,props,...children)=>({type,props:{...props,children}})});
   vm.runInContext(sources.get(name)+'\nglobalThis.Component='+name+';',context);
   const render=()=>{cursor=0;tree=context.Component(props);};
   const nodes=()=>{const result=[];const walk=node=>{if(Array.isArray(node))return node.forEach(walk);if(!node||typeof node!=='object')return;result.push(node);walk(node.props?.children);};walk(tree);return result;};
@@ -47,6 +48,17 @@ test('device cards retain complete names and open offline read-only details with
   let opens=0;const props={device:{...device,can_control:false,last_seen_at:new Date(Date.now()-60000).toISOString()},roomName:'A long upstairs bedroom room name',list:true,onOpen:()=>opens++};
   const f=component('HomeDeviceCard',props);assert.match(f.text(),/Offline/);assert.ok(f.text().includes(props.roomName));assert.ok(f.text().includes(device.custom_name));assert.equal(f.text().includes(device.device_id),false);assert.match(f.text(),/Open device controls/);
   f.nodes().find(node=>node.type==='button').props.onClick();assert.equal(opens,1);f.nodes().find(node=>node.type==='img').props.onError();f.render();assert.equal(f.nodes().some(node=>node.type==='img'),false);assert.ok(f.text().includes(device.custom_name));
+});
+
+test('Home device cards show approved saved artwork and retain model defaults for cleared or untrusted icons',()=>{
+  const props={device:{...device,icon:HARDWARE_ICONS[0]},roomName:'Living room',list:false,onOpen(){}};
+  const f=component('HomeDeviceCard',props);
+  const artwork=f.nodes().find(node=>node.type==='ApplianceIcon');assert.equal(artwork.props.filename,HARDWARE_ICONS[0]);assert.equal(artwork.props.white,false);
+  assert.equal(f.nodes().some(node=>node.type==='img'),false,'the saved device icon replaces the touch-panel picture');
+  for(const invalid of ['', 'https://untrusted.example.test/icon.png', '../outside.png', 'unregistered.png']){
+    props.device={...device,icon:invalid};f.render();assert.equal(f.nodes().some(node=>node.type==='ApplianceIcon'),false);assert.equal(f.nodes().find(node=>node.type==='img').props.src,'8S.png');
+  }
+  props.device={...device,model_code:'EM1',icon:'https://untrusted.example.test/icon.png'};f.render();assert.equal(f.nodes().some(node=>node.type==='img'||node.type==='ApplianceIcon'),false);assert.ok(f.nodes().find(node=>node.type==='Cpu'));
 });
 
 test('Menu routes owners to real management and join flows and asks guests to sign in first',()=>{

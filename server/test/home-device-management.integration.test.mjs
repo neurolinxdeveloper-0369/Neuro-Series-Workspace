@@ -76,6 +76,50 @@ test('owner management preserves home scope and atomically removes cloud registr
       assert.equal(hardwareSends,0);
     });
 
+    await context.test('device icons save, reset and preserve canonical metadata without broadening owner or room access', async () => {
+      const { ICON_ARTWORK } = await import('../dist/config/icon-artwork.js');
+      const [icon, anotherIcon] = Object.keys(ICON_ARTWORK);
+      assert.ok(icon && anotherIcon);
+      const h = await home(owner), anotherHome = await home(owner), foreign = await home(other);
+      const first = await room(h), second = await room(h, 'Office'), foreignRoom = await room(anotherHome);
+      const d = await device(h, first), outsiderDevice = await device(foreign);
+      const { updateOwnedDevice } = await import('../dist/modules/homes/management.service.js');
+      await db.query("INSERT INTO home_members(home_id,user_id,role) VALUES($1,$2,'control'),($1,$3,'view')", [h, controller, viewer]);
+      const path = '/devices/' + d.id;
+      assert.equal((await request(null, path, 'PATCH', { icon })).status, 401);
+      for (const user of [controller, viewer, other]) {
+        assert.equal((await request(user, path, 'PATCH', { icon })).status, 404);
+        await assert.rejects(updateOwnedDevice(user, d.id, { icon }), error => error.status === 404);
+      }
+      assert.equal((await request(owner, '/devices/' + outsiderDevice.id, 'PATCH', { icon })).status, 404);
+
+      let response = await request(owner, path, 'PATCH', { icon });
+      assert.equal(response.status, 200, await response.clone().text());
+      let saved = (await response.json()).device;
+      assert.equal(saved.icon, icon); assert.equal(saved.id, d.id); assert.equal(saved.room_id, first); assert.equal(saved.custom_name, d.custom_name);
+      assert.equal(JSON.stringify(saved).includes('SECRET-'), false);
+      response = await request(owner, '/devices/' + d.device_id, 'PATCH', { name: '  Roof panel  ', roomId: second });
+      assert.equal(response.status, 200); saved = (await response.json()).device;
+      assert.equal(saved.icon, icon); assert.equal(saved.custom_name, 'Roof panel'); assert.equal(saved.room_id, second);
+      await assert.rejects(updateOwnedDevice(owner, d.id, { icon: anotherIcon, roomId: foreignRoom }), error => error.status === 404);
+      let stored = (await db.query('SELECT custom_name,room_id,icon FROM devices WHERE id=$1', [d.id])).rows[0];
+      assert.deepEqual(stored, { custom_name: 'Roof panel', room_id: second, icon });
+      for (const invalid of [null, 4, {}, [], ' ', 'unknown-icon.png', '../' + icon, 'ICONS/' + icon, '\\' + icon, 'https://example.test/' + icon, 'data:image/png;base64,AA', icon + '?v=1', icon + '\n', '__proto__', 'constructor']) {
+        response = await request(owner, path, 'PATCH', { icon: invalid, name: 'Must not save' });
+        assert.equal(response.status, 400, 'Rejected icon ' + JSON.stringify(invalid));
+      }
+      assert.deepEqual((await db.query('SELECT custom_name,room_id,icon FROM devices WHERE id=$1', [d.id])).rows[0], stored);
+      saved = await updateOwnedDevice(owner, d.id, { icon: anotherIcon });
+      assert.equal(saved.icon, anotherIcon); assert.equal(saved.room_id, second);
+      response = await request(owner, path, 'PATCH', { icon: '' }); assert.equal(response.status, 200);
+      saved = (await response.json()).device; assert.equal(saved.icon, '');
+      stored = (await db.query('SELECT icon FROM devices WHERE id=$1', [d.id])).rows[0]; assert.equal(stored.icon, '');
+      await db.query('UPDATE devices SET icon=NULL WHERE id=$1', [d.id]);
+      saved = await updateOwnedDevice(owner, d.id, { name: 'Default panel' }); assert.equal(saved.icon, '');
+      assert.equal((await db.query('SELECT icon FROM devices WHERE id=$1', [d.id])).rows[0].icon, null);
+      assert.equal(hardwareSends, 0);
+    });
+
     await context.test('strict home rename and partial device changes preserve canonical state and owner permissions', async () => {
       const h = await home(owner), another = await home(owner), foreign = await home(other);
       const first = await room(h), second = await room(h, 'Kitchen'), foreignRoom = await room(another);

@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { ProvisioningFailure } from './provisioningFlow';
 import { pairingMatchesEnvironment } from '../utils/connectionEnvironment';
 import { parseWaterTankConfig, type WaterTankConfig, type WaterLevels } from '../../server/src/config/water-tank';
+import { HARDWARE_ICONS } from '../utils/icons';
 
 export type WaterTankConfigResult = CommandReceipt & { config: WaterTankConfig; deviceRecordId: string };
 
@@ -276,13 +277,15 @@ export const deviceApi = {
     return api.get<{ online: boolean; lastSeenAt: string | null }>(path, { timeoutMs: 2500 });
   },
 
-  updateDetails: async (id: string, name: string, roomId: string | null): Promise<ManagedDevice> => {
+  updateDetails: async (id: string, name: string, roomId: string | null, icon?: string): Promise<ManagedDevice> => {
     const trimmed = name.trim();
     if (!trimmed || trimmed.length > 80 || /[\u0000-\u001f\u007f]/.test(trimmed)) throw new Error('Enter a device name of up to 80 characters.');
+    if (icon !== undefined && icon !== '' && !HARDWARE_ICONS.includes(icon)) throw new Error('Choose a device icon from the list.');
     const result = await api.patch<{ success: boolean; device: ManagedDevice }>(
-      `/devices/${encodeURIComponent(id)}`, { name: trimmed, roomId }
+      `/devices/${encodeURIComponent(id)}`, { name: trimmed, roomId, ...(icon !== undefined ? { icon } : {}) }
     );
     if (result.success !== true || !result.device || !(result.device.id === id || result.device.device_id === id) || typeof result.device.id !== 'string' || typeof result.device.device_id !== 'string' || typeof result.device.home_id !== 'string' || typeof result.device.custom_name !== 'string' || !(result.device.room_id === null || typeof result.device.room_id === 'string')) throw new Error('The server did not confirm the updated device. Refresh and try again.');
+    if (icon !== undefined && (result.device.icon ?? '') !== icon) throw new Error('The server did not confirm the device icon. Save again.');
     return result.device;
   },
 
