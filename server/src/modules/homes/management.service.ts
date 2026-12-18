@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { db } from '../../config/database.js';
+import { ICON_ARTWORK } from '../../config/icon-artwork.js';
 import type { UpdateHomeDTO } from './home.types.js';
 
 export class ManagementError extends Error {
@@ -68,17 +69,20 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise
 export async function updateOwnedDevice(ownerId: string, identifier: string, value: unknown) {
   const body = objectBody(value);
   const keys = Object.keys(body);
-  if (!keys.length || keys.some(key => !['name', 'roomId'].includes(key))) throw new ManagementError('Change the device name or choose a room.', 400);
+  if (!keys.length || keys.some(key => !['name', 'roomId', 'icon'].includes(key))) throw new ManagementError('Change the device name, icon or room.', 400);
   const name = 'name' in body ? managementName(body.name, 'Device name', 80) : undefined;
   const roomId = 'roomId' in body ? body.roomId === null ? null : managementId(body.roomId, 'Room') : undefined;
+  const icon = 'icon' in body ? body.icon : undefined;
+  if ('icon' in body && (typeof icon !== 'string' || (icon !== '' && !Object.hasOwn(ICON_ARTWORK, icon)))) throw new ManagementError('Choose an available device icon or reset to the default.', 400);
   return transaction(async client => {
     const device = (await client.query(`SELECT d.id,d.home_id FROM devices d JOIN homes h ON h.id=d.home_id
       WHERE (d.device_id=$1 OR d.id::text=$1) AND h.owner_id=$2 FOR UPDATE OF d FOR KEY SHARE OF h`, [identifier, ownerId])).rows[0];
     if (!device) throw new ManagementError('Device not found.', 404);
     if (roomId !== undefined && roomId !== null && !(await client.query('SELECT 1 FROM rooms WHERE id=$1 AND home_id=$2 FOR KEY SHARE', [roomId, device.home_id])).rowCount) throw new ManagementError('Room not found in this location.', 404);
     const result = await client.query(`UPDATE devices SET custom_name=CASE WHEN $2::boolean THEN $3 ELSE custom_name END,
-      room_id=CASE WHEN $4::boolean THEN $5::uuid ELSE room_id END,updated_at=clock_timestamp() WHERE id=$1
-      RETURNING id,device_id,home_id,room_id,custom_name,updated_at`, [device.id, name !== undefined, name ?? null, roomId !== undefined, roomId ?? null]);
+      room_id=CASE WHEN $4::boolean THEN $5::uuid ELSE room_id END,
+      icon=CASE WHEN $6::boolean THEN $7 ELSE icon END,updated_at=clock_timestamp() WHERE id=$1
+      RETURNING id,device_id,home_id,room_id,custom_name,COALESCE(icon,'') AS icon,updated_at`, [device.id, name !== undefined, name ?? null, roomId !== undefined, roomId ?? null, 'icon' in body, icon ?? null]);
     return result.rows[0];
   });
 }
