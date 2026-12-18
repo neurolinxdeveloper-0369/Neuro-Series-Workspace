@@ -281,7 +281,9 @@ test('history changes hide previous device records synchronously and reject late
 });
 
 test('actual device history separates broker delivery from reported state and treats legacy failure/unknown status conservatively',async()=>{
-  const entries=['sent','observed','failed','unexpected'].map((outcome,index)=>({id:String(index),channel:index+1,target:true,outcome,device:'History '+index,created_at:new Date().toISOString()}));
+  // History is sorted newest first; use a defined order rather than the speed of Date calls.
+  const newest = Date.parse('2026-12-04T12:00:00Z');
+  const entries=['sent','observed','failed','unexpected'].map((outcome,index)=>({id:String(index),channel:index+1,target:true,outcome,device:'History '+index,created_at:new Date(newest-index*1000).toISOString()}));
   const f=fixture('HistoryPanel',{kind:'device',id:'fixture',canManage:true,refreshRevision:0,onClose(){}},{get:async()=>({entries})});
   await settle();f.render();const rows=f.nodes().filter(node=>node.type==='li');
   const content=node=>Array.isArray(node)?node.map(content).join(' '):node&&typeof node==='object'?content(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';

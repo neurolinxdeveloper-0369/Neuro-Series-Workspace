@@ -70,7 +70,7 @@ test('ordinary networks remain in a collapsed reference list and never look like
   f.unmount();
 });
 
-test('actual native screen orders hotspot approval, home Wi-Fi and fresh verification before optional details',async context=>{
+test('actual native screen verifies online status before requiring a touch panel room assignment',async context=>{
   const f=fixture(context);await f.flush();
   const primary=f.nodes().filter(node=>node.type==='button').find(node=>f.button('Find nearby device')===node);assert.ok(primary);primary.props.onClick();f.render();
   assert.match(f.text(),/Choose your device|Finding your device/);f.button('Select NEURO-TP8-ABCD').props.onClick();f.render();
@@ -83,8 +83,12 @@ test('actual native screen orders hotspot approval, home Wi-Fi and fresh verific
   assert.equal(f.calls.added.length,0);assert.doesNotMatch(f.text(),/Device connected|Device setup complete/);
   f.setReport(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.advance(1500);
   assert.match(f.text(),/Device connected/);assert.ok(f.input('Device name'));assert.ok(f.input('Room'));assert.equal(f.calls.added.length,1);
-  f.input('Device name').props.onChange({target:{value:'Desk panel'}});f.render();f.input('Room').props.onChange({target:{value:''}});f.render();
-  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,null);assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
+  assert.match(f.text(),/Room \(required\)/);assert.equal(f.input('Room').props.required,true);assert.equal(f.input('Room').props.value,'','the default server room must not substitute for an explicit choice');
+  assert.equal(f.button('Keep current details'),undefined);assert.equal(f.button('Save details and finish').props.disabled,true);
+  f.input('Device name').props.onChange({target:{value:'Desk panel'}});f.render();f.button('Save details and finish').props.onClick();await f.flush();
+  assert.equal(f.calls.updates.length,0);assert.match(f.text(),/Choose an existing room in this home/);assert.doesNotMatch(f.text(),/Device setup complete/);
+  f.input('Room').props.onChange({target:{value:'room-a'}});f.render();assert.equal(f.button('Save details and finish').props.disabled,false);
+  f.button('Save details and finish').props.onClick();await f.flush();assert.match(f.text(),/Device setup complete/);assert.equal(f.calls.updates[0].name,'Desk panel');assert.equal(f.calls.updates[0].roomId,'room-a');assert.equal(f.calls.added[1][1].room_id,'room-a');assert.equal(f.calls.hardware.length,1);assert.equal(f.calls.registrations.length,1);
   f.button('Open device').props.onClick();assert.equal(f.calls.opened.length,1);assert.equal(f.calls.opened[0].custom_name,'Desk panel');f.unmount();
 });
 

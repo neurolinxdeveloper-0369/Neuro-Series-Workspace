@@ -347,6 +347,9 @@ export const AddDeviceScreen = ({
   const [detailsSaving, setDetailsSaving] = useState(false);
   const [detailsError, setDetailsError] = useState('');
   const detailsBusy = useRef<symbol | null>(null);
+  const detailsRoomRequest = useRef(0);
+  const [newSetupRoomName, setNewSetupRoomName] = useState('');
+  const [roomAction, setRoomAction] = useState<'refresh' | 'create' | null>(null);
   const displayProvisionError = provisionError?.replace(/^API Error \[\d{3}\]:\s*/i, '');
   // Helper to send Device ID, Wi-Fi credentials & MQTT details to hardware at 192.168.4.1/api/wifi/configure
   // The server confirms readiness from a fresh MQTT report after registration.
@@ -1006,19 +1009,21 @@ export const AddDeviceScreen = ({
       leaveNearbySetup();
       setVerifiedDevice(ready);
       setCustomDeviceName(ready.custom_name || activeModel.name);
-      setSelectedRoomId(ready.room_id || '');
-      setSelectedRoomName(rooms.find(room => room.id === ready.room_id)?.name || '');
+      setSelectedRoomId(ready.model_code === 'TNK' ? ready.room_id || '' : '');
+      setSelectedRoomName(ready.model_code === 'TNK' ? rooms.find(room => room.id === ready.room_id)?.name || '' : '');
       setDetailsRooms(rooms);
       setDetailsError('');
+      setNewSetupRoomName(''); setRoomAction(null);
       setCurrentView('device_details');
       onDeviceAdded(rooms.find(room => room.id === ready.room_id)?.name || '', ready);
       const detailsGeneration = setupGeneration.current;
+      const roomRequest = ++detailsRoomRequest.current;
       void homeApi.getRooms(homeId).then(available => {
-        if (!isSetupCurrent(detailsGeneration)) return;
+        if (!isSetupCurrent(detailsGeneration) || detailsRoomRequest.current !== roomRequest) return;
         setDetailsRooms(available);
         for (const room of available) if (!rooms.some(existing => existing.id === room.id)) onRoomAdded(room);
       }).catch(() => {
-        if (isSetupCurrent(detailsGeneration)) setDetailsError('The device is online. The room list could not refresh; keep its current room or try saving later.');
+        if (isSetupCurrent(detailsGeneration) && detailsRoomRequest.current === roomRequest) setDetailsError('The device is online. The room list could not refresh. Refresh rooms or create a room below.');
       });
     } catch (err) {
       if (!current()) return;
@@ -1052,6 +1057,45 @@ export const AddDeviceScreen = ({
     setSetupProgress('Correct the home Wi-Fi details, then rejoin the device setup Wi-Fi before sending again.');
   };
 
+  const manageSetupRooms = async (createName?: string) => {
+    const device = verifiedDevice;
+    const generation = setupGeneration.current;
+    const current = () => isSetupCurrent(generation) && verifiedDeviceRef.current?.id === device?.id;
+    if (!device || detailsBusy.current || !current() || device.home_id !== homeId) return;
+    const name = createName?.trim();
+    if (createName !== undefined && (!name || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name))) {
+      setDetailsError('Enter a room name of up to 100 characters.'); return;
+    }
+    const work = Symbol('setup-rooms');
+    const roomRequest = ++detailsRoomRequest.current;
+    detailsBusy.current = work; setDetailsSaving(true); setDetailsError('');
+    setRoomAction(createName === undefined ? 'refresh' : 'create');
+    try {
+      if (name !== undefined) {
+        const room = await homeApi.createRoom(homeId, name);
+        if (!current() || detailsRoomRequest.current !== roomRequest) return;
+        if (!room.id || room.home_id !== homeId) throw new Error('Invalid room response');
+        setDetailsRooms(existing => [...existing.filter(item => item.id !== room.id), room]);
+        setSelectedRoomId(room.id); setSelectedRoomName(room.name); setNewSetupRoomName('');
+        onRoomAdded(room);
+      } else {
+        const available = await homeApi.getRooms(homeId);
+        if (!current() || detailsRoomRequest.current !== roomRequest) return;
+        setDetailsRooms(available);
+        for (const room of available) if (room.home_id === homeId) onRoomAdded(room);
+      }
+    } catch {
+      if (current()) setDetailsError(createName === undefined
+        ? 'Could not refresh rooms. Try again or create a room.'
+        : 'Could not confirm the new room. Refresh rooms before trying again. Your device remains connected.');
+    } finally {
+      if (detailsBusy.current === work) {
+        detailsBusy.current = null;
+        if (current()) { setDetailsSaving(false); setRoomAction(null); }
+      }
+    }
+  };
+
   const saveDeviceDetails = async () => {
     const device = verifiedDevice;
     const generation = setupGeneration.current;
@@ -1060,13 +1104,13 @@ export const AddDeviceScreen = ({
     const name = customDeviceName.trim();
     if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) { setDetailsError('Enter a device name of up to 80 characters.'); return; }
     const roomId = selectedRoomId || null;
-    if (roomId !== null && roomId !== device.room_id && !detailsRooms.some(room => room.id === roomId && room.home_id === homeId)) { setDetailsError('Choose an existing room in this home.'); return; }
+    if ((device.model_code !== 'TNK' && roomId === null) || (roomId !== null && !detailsRooms.some(room => room.id === roomId && room.home_id === homeId))) { setDetailsError('Choose an existing room in this home.'); return; }
     const work = Symbol('device-details');
     detailsBusy.current = work; setDetailsSaving(true); setDetailsError('');
     try {
       const updated = await deviceApi.updateDetails(device.id, name, roomId);
       if (!current()) return;
-      if (updated.id !== device.id || updated.device_id !== device.device_id || updated.home_id !== homeId) throw new Error('Invalid device details response');
+      if (updated.id !== device.id || updated.device_id !== device.device_id || updated.home_id !== homeId || updated.room_id !== roomId) throw new Error('Invalid device details response');
       const next = { ...device, ...updated };
       setVerifiedDevice(next);
       setCustomDeviceName(updated.custom_name);
@@ -1074,7 +1118,9 @@ export const AddDeviceScreen = ({
       setCurrentView('provision_success');
       onDeviceAdded(detailsRooms.find(room => room.id === updated.room_id)?.name || '', next);
     } catch {
-      if (current()) setDetailsError('Your device setup is complete. The name or room change could not be confirmed. Save again or finish with its current details.');
+      if (current()) setDetailsError(device.model_code === 'TNK'
+        ? 'The name or room change could not be confirmed. Save again or keep the current details.'
+        : 'The name or room change could not be confirmed. Choose a room and save again. Your device remains connected.');
     } finally {
       if (detailsBusy.current === work) {
         detailsBusy.current = null;
@@ -1084,7 +1130,7 @@ export const AddDeviceScreen = ({
   };
 
   const finishDeviceSetup = () => {
-    if (!verifiedDevice || detailsBusy.current || !isSetupCurrent(setupGeneration.current)) return;
+    if (!verifiedDevice || verifiedDevice.model_code !== 'TNK' || verifiedDevice.home_id !== homeId || detailsBusy.current || !isSetupCurrent(setupGeneration.current)) return;
     setCustomDeviceName(verifiedDevice.custom_name || activeModel.name);
     setCurrentView('provision_success');
   };
@@ -1120,6 +1166,7 @@ export const AddDeviceScreen = ({
     setProvisionError(null); setProvisionRecovery(null); setWifiPassword(''); setShowWifiPassword(false);
     setHasLoadedSavedWifi(false); setSavedDbWifi(null);
     setVerifiedDevice(null); setDetailsRooms([]); setDetailsSaving(false); setDetailsError(''); detailsBusy.current = null;
+    detailsRoomRequest.current++; setNewSetupRoomName(''); setRoomAction(null);
     return () => {
       setupGeneration.current++;
       hotspotCheckRequest.current++; provisioningFlow.cancel();
@@ -1661,7 +1708,7 @@ export const AddDeviceScreen = ({
           }}
             className="mb-5 rounded-full bg-white p-2"><ChevronLeft /></button>
           <h1 className="text-2xl font-bold">Set up {activeModel.name}</h1>
-          <p className="mt-2 text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'} · {activeModel.modelCode === 'TNK' ? 'Roof tanks and sumps do not need a room.' : 'Name and room come after setup.'}</p>
+          <p className="mt-2 text-xs text-slate-600">Adding to {activeHome?.name || 'your selected home'} · {activeModel.modelCode === 'TNK' ? 'Roof tanks and sumps do not need a room.' : 'Choose a name and room after the device connects.'}</p>
           <p role="status" className="mb-5 mt-2 text-sm">{isProvisioning ? setupProgress : isJoiningHotspot ? 'Approve the connection on your phone…' : provisioningFlow.attempt ? 'Setup was sent. A fresh device report is needed to finish.' : hotspotReady ? 'Device Wi-Fi connected.' : 'Check the home Wi-Fi details, then join ' + selectedHotspot + ' to continue.'}</p>
           {!provisioningFlow.attempt && !hotspotReady && !isJoiningHotspot && (
             <div className="mb-5 flex flex-wrap gap-4">
@@ -1716,23 +1763,30 @@ export const AddDeviceScreen = ({
       {currentView === 'device_details' && verifiedDevice?.home_id === homeId && <section className="mx-auto w-full max-w-md p-5 pb-12">
         <div className="mb-5 flex items-center gap-3"><Check className="size-8 rounded-full bg-emerald-100 p-1.5 text-emerald-700" /><h1 className="text-xl font-bold">Device connected</h1></div>
         <p className="mb-2 text-sm text-slate-700">A fresh online report was verified for this device in {activeHome?.name || 'your selected home'}.</p>
-        <p className="mb-5 text-sm text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Name your water device, for example Roof water tank. Keep Home only (no room), or choose a room if useful.' : 'Optional: choose a name and room now, or keep its current details and change them later in Devices.'}</p>
+        <p className="mb-5 text-sm text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Name your water device, for example Roof water tank. Keep Home only (no room), or choose a room if useful.' : 'Choose a name and assign this device to a room to finish setup.'}</p>
         <fieldset disabled={detailsSaving} className="space-y-4">
           <label className="block text-sm font-semibold">Device name
             <input value={customDeviceName} maxLength={80} onChange={event => setCustomDeviceName(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
           </label>
-          <label className="block text-sm font-semibold">Room (optional)
-            <select value={selectedRoomId} onChange={event => {setSelectedRoomId(event.target.value);setSelectedRoomName(detailsRooms.find(room=>room.id===event.target.value)?.name || '');}} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
-              <option value="">{verifiedDevice.model_code === 'TNK' ? 'Home only (no room)' : 'Unassigned'}</option>
-              {verifiedDevice.room_id && !detailsRooms.some(room=>room.id===verifiedDevice.room_id) && <option value={verifiedDevice.room_id}>Current room</option>}
+          <label className="block text-sm font-semibold">{verifiedDevice.model_code === 'TNK' ? 'Room (optional)' : 'Room (required)'}
+            <select required={verifiedDevice.model_code !== 'TNK'} value={selectedRoomId} onChange={event => {setSelectedRoomId(event.target.value);setSelectedRoomName(detailsRooms.find(room=>room.id===event.target.value)?.name || '');}} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3">
+              <option value="" disabled={verifiedDevice.model_code !== 'TNK'}>{verifiedDevice.model_code === 'TNK' ? 'Home only (no room)' : 'Choose a room'}</option>
               {detailsRooms.filter(room=>room.home_id===homeId).map(room=><option key={room.id} value={room.id}>{room.name}</option>)}
             </select>
           </label>
-          <p className="text-xs text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Without a room, this device appears in All devices for this home. Tank and sump names describe their locations separately.' : 'Create additional rooms in Home settings. Switch icons can be customized from supported device controls.'}</p>
+          <p className="text-xs text-slate-600">{verifiedDevice.model_code === 'TNK' ? 'Without a room, this device appears in All devices for this home. Tank and sump names describe their locations separately.' : detailsRooms.some(room => room.home_id === homeId) ? 'Select the room where this device is installed, or create a new room below.' : 'No rooms are available. Refresh the list or create a room to continue.'}</p>
+          <button type="button" onClick={() => void manageSetupRooms()} className="min-h-11 rounded-xl border border-sky-200 px-3 text-sm font-semibold text-sky-800">{roomAction === 'refresh' ? 'Refreshing rooms…' : 'Refresh rooms'}</button>
+          <details className="rounded-xl border border-slate-200 bg-white p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-sky-800">Create a room</summary>
+            <label className="mt-3 block text-sm font-semibold">Room name
+              <input value={newSetupRoomName} maxLength={100} onChange={event => setNewSetupRoomName(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3" />
+            </label>
+            <button type="button" disabled={!newSetupRoomName.trim()} onClick={() => void manageSetupRooms(newSetupRoomName)} className="mt-3 min-h-11 rounded-xl bg-sky-50 px-3 text-sm font-semibold text-sky-800 disabled:opacity-50">{roomAction === 'create' ? 'Creating room…' : 'Create and select room'}</button>
+          </details>
         </fieldset>
         {detailsError && <p role="alert" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{detailsError}</p>}
-        <button type="button" disabled={detailsSaving || !customDeviceName.trim()} onClick={() => void saveDeviceDetails()} className="mt-6 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">{detailsSaving ? 'Saving details…' : 'Save details and finish'}</button>
-        <button type="button" disabled={detailsSaving} onClick={finishDeviceSetup} className="mt-3 min-h-11 w-full font-semibold text-sky-800 disabled:opacity-50">Keep current details</button>
+        <button type="button" disabled={detailsSaving || !customDeviceName.trim() || (verifiedDevice.model_code !== 'TNK' && !detailsRooms.some(room => room.id === selectedRoomId && room.home_id === homeId))} onClick={() => void saveDeviceDetails()} className="mt-6 min-h-12 w-full rounded-full bg-sky-700 px-4 font-bold text-white disabled:opacity-50">{detailsSaving && !roomAction ? 'Saving details…' : 'Save details and finish'}</button>
+        {verifiedDevice.model_code === 'TNK' && <button type="button" disabled={detailsSaving} onClick={finishDeviceSetup} className="mt-3 min-h-11 w-full font-semibold text-sky-800 disabled:opacity-50">Keep current details</button>}
       </section>}
 
       {/* ------------------- VIEW 6: PROVISIONING CONFIRMATION & SUCCESS ------------------- */}

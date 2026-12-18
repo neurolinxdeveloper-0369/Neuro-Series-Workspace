@@ -23,29 +23,36 @@ const saved=bodyAfter('onClick={() => {',source.indexOf('/* Quick Saved Wi-Fi Ch
 const scanned=bodyAfter('onClick={() => {',source.indexOf('scanned24GhzNetworks.map'));
 const password=bodyAfter('onChange={event => {',source.indexOf('id="setup-wifi-password"'));
 const acceptSaved=bodyAfter('homeApi.getHomeWifiCredentials(homeId).then((creds) => {');
+const manageRooms=bodyAfter('const manageSetupRooms = async (createName?: string) => {');
 const details=bodyAfter('const saveDeviceDetails = async () => {');
 const finishDetails=bodyAfter('const finishDeviceSetup = () => {');
-const compiled=(await transformWithOxc(`const leaveNearbySetup=()=>{${left}};globalThis.handlers={continue:async()=>{${continued}},edit:()=>{${edited}},saved:()=>{${saved}},scanned:()=>{${scanned}},password:event=>{${password}},acceptSaved:creds=>{${acceptSaved}},details:async()=>{${details}},finish:()=>{${finishDetails}}};`,'actual-provisioning-handlers.ts',{})).code;
+const compiled=(await transformWithOxc(`const leaveNearbySetup=()=>{${left}};globalThis.handlers={continue:async()=>{${continued}},edit:()=>{${edited}},saved:()=>{${saved}},scanned:()=>{${scanned}},password:event=>{${password}},acceptSaved:creds=>{${acceptSaved}},manageRooms:async(createName?:string)=>{${manageRooms}},details:async()=>{${details}},finish:()=>{${finishDetails}}};`,'actual-provisioning-handlers.ts',{})).code;
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fixture(context){
   context.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-04T10:00:00Z')});
-  const state={nativeProvisioning:true,homeId:'home-a',generatedDeviceId:'ntqa-D4C9-GATE',wifiSsid:'NT-01',wifiPassword:'wrong-test-password',hotspotReady:true,selectedHotspot:'NEURO-GATE-D4C9',selectedRoomId:'room-a',selectedRoomName:'Office',isCreatingNewRoom:false,newRoomName:'',activeModel:{modelCode:'GATE',name:'Gate'},mac4:'D4C9',customDeviceName:'Fixture gate',selectedDeviceIcon:'',isProvisioning:false,savedDbWifi:{ssid:'NT-01',password:'stale-db-password'},net:{ssid:'NT-01'}};
-  const refs={setupGeneration:{current:1},hotspotCheckRequest:{current:0},credentialRevision:{current:0},setupInFlight:{current:false},selectedHotspotRef:{current:state.selectedHotspot},pairingConfig:{current:{mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}},setupCache:{current:null},verifiedDeviceRef:{current:null},detailsBusy:{current:false},sentWaterTankConfig:{current:null}};
-  const flow=new ProvisioningFlow(),sent=[],registered=[],status=[],added=[],rooms=[],updates=[];let receipt='accepted',reports=()=>({online:false,lastSeenAt:null}),current=true,unbound=0,save=async(id,name,roomId)=>({...state.verifiedDevice,custom_name:name,room_id:roomId});
-  const setters=Object.fromEntries(['IsProvisioning','ProvisionRecovery','ProvisionError','IsJoiningHotspot','SelectedHotspot','ManualSsidInput','SelectedScanSsid','ScanFeedbackMessage','WifiPassword','ShowWifiPassword','WifiSsid','HotspotReady','SetupProgress','SelectedRoomId','SelectedRoomName','IsCreatingNewRoom','CurrentView','HasLoadedSavedWifi','SavedDbWifi','VerifiedDevice','CustomDeviceName','DetailsRooms','DetailsError','DetailsSaving','WaterTankConfigFrozen'].map(key=>['set'+key,value=>{state[key[0].toLowerCase()+key.slice(1)]=value;if(key==='VerifiedDevice')refs.verifiedDeviceRef.current=value;}]));
+  const state={nativeProvisioning:true,homeId:'home-a',generatedDeviceId:'ntqa-D4C9-GATE',wifiSsid:'NT-01',wifiPassword:'wrong-test-password',hotspotReady:true,selectedHotspot:'NEURO-GATE-D4C9',selectedRoomId:'room-a',selectedRoomName:'Office',isCreatingNewRoom:false,newRoomName:'',newSetupRoomName:'',roomAction:null,activeModel:{modelCode:'GATE',name:'Gate'},mac4:'D4C9',customDeviceName:'Fixture gate',selectedDeviceIcon:'',isProvisioning:false,savedDbWifi:{ssid:'NT-01',password:'stale-db-password'},net:{ssid:'NT-01'}};
+  const refs={setupGeneration:{current:1},hotspotCheckRequest:{current:0},credentialRevision:{current:0},setupInFlight:{current:false},selectedHotspotRef:{current:state.selectedHotspot},pairingConfig:{current:{mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}},setupCache:{current:null},verifiedDeviceRef:{current:null},detailsBusy:{current:false},detailsRoomRequest:{current:0},sentWaterTankConfig:{current:null}};
+  const flow=new ProvisioningFlow(),sent=[],registered=[],status=[],added=[],rooms=[],updates=[],roomAdded=[];let receipt='accepted',reports=()=>({online:false,lastSeenAt:null}),current=true,unbound=0,save=async(id,name,roomId)=>({...state.verifiedDevice,custom_name:name,room_id:roomId}),getRooms=async()=>[{id:'room-default',home_id:'home-a',name:'Living room'},{id:'room-other',home_id:'home-a',name:'Office'}],createRoom=async(_homeId,name)=>({id:'room-created',home_id:'home-a',name});
+  const setters=Object.fromEntries(['IsProvisioning','ProvisionRecovery','ProvisionError','IsJoiningHotspot','SelectedHotspot','ManualSsidInput','SelectedScanSsid','ScanFeedbackMessage','WifiPassword','ShowWifiPassword','WifiSsid','HotspotReady','SetupProgress','SelectedRoomId','SelectedRoomName','IsCreatingNewRoom','CurrentView','HasLoadedSavedWifi','SavedDbWifi','VerifiedDevice','CustomDeviceName','DetailsRooms','DetailsError','DetailsSaving','WaterTankConfigFrozen','NewSetupRoomName','RoomAction'].map(key=>['set'+key,value=>{const name=key[0].toLowerCase()+key.slice(1);state[name]=typeof value==='function'?value(state[name]):value;if(key==='VerifiedDevice')refs.verifiedDeviceRef.current=state[name];}]));
   const render=()=>{
     const generation=refs.setupGeneration.current,revision=refs.credentialRevision.current;
     const environment=vm.createContext({...state,...refs,...setters,createWaterTankDraft,buildWaterTankConfig,rooms:[],generation,revision,Date,setTimeout,ProvisioningFailure,provisioningFlow:flow,
       isSetupCurrent:expected=>current&&expected===refs.setupGeneration.current,
       window:{AndroidWifiBridge:{getSetupConnectionState:()=>state.hotspotReady?'connected':'idle',getConnectedSsid:()=>state.hotspotReady?state.selectedHotspot:'Router',unbindProcessFromNetwork:()=>{unbound++;}}},
       sendConfigToHardware:async payload=>{sent.push({...payload});return{delivery:receipt};},
-      deviceApi:{getPairingConfig:async()=>({mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}),provisionDevice:async payload=>{registered.push({...payload});return{deviceId:payload.deviceId,verificationFrom:new Date().toISOString(),device:{id:'registration-a',device_id:payload.deviceId,home_id:payload.homeId,room_id:'room-default',custom_name:payload.customName,model_code:payload.modelCode},endpoints:[]};},getPairingStatus:async(...args)=>{status.push(args);return reports(...args);},updateDetails:async(...args)=>{updates.push(args);return save(...args);}},
-      homeApi:{getRooms:async()=>[{id:'room-default',home_id:'home-a',name:'Living room'},{id:'room-other',home_id:'home-a',name:'Office'}],createRoom:async()=>{rooms.push(true);throw new Error('Rooms are optional after verification');}},onRoomAdded(){},onDeviceAdded:(...args)=>added.push(args),
+      deviceApi:{getPairingConfig:async()=>({mqttHost:'broker.example.test',mqttPort:1883,mqttUsername:'fixture-only',mqttPassword:'not-real'}),provisionDevice:async payload=>{registered.push({...payload});return{deviceId:payload.deviceId,verificationFrom:new Date().toISOString(),device:{id:'registration-a',device_id:payload.deviceId,home_id:payload.homeId,room_id:payload.modelCode==='TNK'?null:'room-default',custom_name:payload.customName,model_code:payload.modelCode},endpoints:[]};},getPairingStatus:async(...args)=>{status.push(args);return reports(...args);},updateDetails:async(...args)=>{updates.push(args);return save(...args);}},
+      homeApi:{getRooms:(...args)=>getRooms(...args),createRoom:async(...args)=>{rooms.push(args);return createRoom(...args);}},onRoomAdded:(...args)=>roomAdded.push(args),onDeviceAdded:(...args)=>added.push(args),
     });vm.runInContext(compiled,environment);return environment.handlers;
   };
   const finish=async callback=>{let done=false;const work=callback().finally(()=>{done=true;});for(let tick=0;tick<40&&!done;tick++){await settle();if(!done)context.mock.timers.tick(1500);}assert.equal(done,true,'Provisioning must finish within bounded virtual polling');await work;};
-  return{state,refs,flow,sent,registered,status,added,rooms,updates,render,finish,setReceipt:value=>{receipt=value;},setReports:value=>{reports=value;},setSave:value=>{save=value;},invalidate:()=>{current=false;},get unbound(){return unbound;}};
+  return{state,refs,flow,sent,registered,status,added,rooms,updates,roomAdded,render,finish,setReceipt:value=>{receipt=value;},setReports:value=>{reports=value;},setSave:value=>{save=value;},setGetRooms:value=>{getRooms=value;},setCreateRoom:value=>{createRoom=value;},invalidate:()=>{current=false;},get unbound(){return unbound;}};
+}
+
+function useModel(f,modelCode){
+  f.state.activeModel={modelCode,name:modelCode==='TNK'?'Smart tank control (basic)':`${modelCode} fixture`};
+  f.state.generatedDeviceId=`ntqa-D4C9-${modelCode}`;f.state.selectedHotspot=`NEURO-${modelCode}-D4C9`;f.refs.selectedHotspotRef.current=f.state.selectedHotspot;
+  if(modelCode==='TNK')f.state.waterTankDraft=[{id:'tank_1',kind:'tank',name:'Roof tank',heightCm:'200'}];
 }
 
 test('TNK setup freezes six configured containers across Check again and a Wi-Fi-only retry',async context=>{
@@ -72,7 +79,7 @@ test('actual NT-01 scan selection keeps a corrected same-SSID password but clear
   f.state.net={ssid:'Other router'};f.render().scanned();assert.equal(f.state.wifiSsid,'Other router');assert.equal(f.state.wifiPassword,'');
   f.state.savedDbWifi={ssid:'Open router',password:''};f.state.net={ssid:'Open router'};f.state.wifiPassword='another-router-password';f.render().scanned();assert.equal(f.state.wifiPassword,'');
 });
-test('actual setup flow keeps home and device through wrong password retry and defers optional room changes until fresh proof',async context=>{
+test('actual setup flow keeps home and device through wrong password retry and defers room assignment until fresh proof',async context=>{
   const f=fixture(context);await f.finish(f.render().continue);assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);assert.equal(f.added.length,0);assert.equal(f.state.provisionRecovery,'check');
   await f.finish(f.render().continue);assert.equal(f.sent.length,1,'Check again cannot send Wi-Fi again');assert.equal(f.registered.length,1,'Check again cannot create or replace registration');assert.equal(f.added.length,0);
   f.render().edit();assert.equal(f.flow.attempt,null);assert.equal(f.state.hotspotReady,false);assert.equal(f.state.wifiSsid,'NT-01');
@@ -89,18 +96,97 @@ test('an older saved-credential response cannot overwrite a manual password edit
   const f=fixture(context),old=f.render();f.render().password({target:{value:'corrected-test-password'}});old.acceptSaved({ssid:'NT-01',password:'stale-db-password'});assert.equal(f.state.wifiPassword,'corrected-test-password');
 });
 
-test('optional details may be skipped after verification without another setup or metadata request',async context=>{
-  const f=fixture(context);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+test('TNK alone may keep its home-only details after verification without another hardware or metadata request',async context=>{
+  const f=fixture(context);useModel(f,'TNK');f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
   assert.equal(f.state.currentView,'device_details');assert.equal(f.updates.length,0);assert.equal(f.added.length,1);
-  f.state.customDeviceName='Unsaved name';f.render().finish();assert.equal(f.state.currentView,'provision_success');assert.equal(f.state.customDeviceName,'Gate');
+  f.state.customDeviceName='Unsaved name';f.render().finish();assert.equal(f.state.currentView,'provision_success');assert.equal(f.state.customDeviceName,'Smart tank control (basic)');
   assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);assert.equal(f.updates.length,0);
+});
+
+for(const modelCode of ['TP8','EMS1'])test(`${modelCode} requires an explicit current-home room after online verification`,async context=>{
+  const f=fixture(context);useModel(f,modelCode);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  assert.equal(f.state.currentView,'device_details');assert.equal(f.state.selectedRoomId,'','the server default must not substitute for a room choice');assert.equal(f.added.length,1,'the verified registration remains visible while details are incomplete');
+  f.render().finish();assert.equal(f.state.currentView,'device_details');
+  await f.render().details();assert.equal(f.updates.length,0);assert.equal(f.state.currentView,'device_details');assert.match(f.state.detailsError,/room/i);
+  f.state.selectedRoomId='room-other';f.render().finish();assert.equal(f.state.currentView,'device_details','a room choice still has to be saved');assert.equal(f.updates.length,0);
+  f.state.customDeviceName=`Office ${modelCode}`;await f.render().details();
+  assert.equal(f.state.currentView,'provision_success');assert.deepEqual(f.updates[0],['registration-a',`Office ${modelCode}`,'room-other']);assert.equal(f.added.length,2);assert.equal(f.added[1][1].room_id,'room-other');
+  assert.equal(f.sent.length,1);assert.equal(f.registered.length,1,'saving room details must not provision the hardware again');
+});
+
+test('TNK may save a name with no room after online verification',async context=>{
+  const f=fixture(context);useModel(f,'TNK');f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.customDeviceName='Roof water';f.state.selectedRoomId='';await f.render().details();
+  assert.equal(f.state.currentView,'provision_success');assert.deepEqual(f.updates[0],['registration-a','Roof water',null]);assert.equal(f.added[1][1].room_id,null);
+  assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('metadata cannot reuse a current room that is absent from the current-home room list',async context=>{
+  const f=fixture(context);useModel(f,'TP8');f.setGetRooms(async()=>[]);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.selectedRoomId='room-default';await f.render().details();
+  assert.equal(f.updates.length,0);assert.equal(f.state.currentView,'device_details');assert.match(f.state.detailsError,/existing room in this home/);
+  assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);assert.equal(f.added.length,1);
+});
+
+test('a canonical details response with the wrong room cannot report setup success',async context=>{
+  const f=fixture(context);useModel(f,'EMS1');f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.selectedRoomId='room-other';f.state.customDeviceName='Meter';f.setSave(async()=>({...f.state.verifiedDevice,custom_name:'Meter',room_id:'room-default'}));await f.render().details();
+  assert.equal(f.updates.length,1);assert.equal(f.state.currentView,'device_details');assert.equal(f.added.length,1);assert.match(f.state.detailsError,/could not be confirmed/);
+  f.setSave(async(_id,name,roomId)=>({...f.state.verifiedDevice,custom_name:name,room_id:roomId}));await f.render().details();
+  assert.equal(f.state.currentView,'provision_success');assert.equal(f.added.length,2);assert.equal(f.added[1][1].room_id,'room-other');assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('an empty-home setup can create and select a room before saving the already-online touch panel',async context=>{
+  const f=fixture(context);useModel(f,'TP8');f.setGetRooms(async()=>[]);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  assert.equal(f.state.detailsRooms.length,0);assert.equal(f.state.currentView,'device_details');f.state.newSetupRoomName='  Living room  ';
+  await f.render().manageRooms(f.state.newSetupRoomName);
+  assert.deepEqual(f.rooms,[['home-a','Living room']]);assert.equal(f.state.selectedRoomId,'room-created');assert.equal(f.state.selectedRoomName,'Living room');assert.equal(f.state.newSetupRoomName,'');assert.equal(f.roomAdded.length,1);
+  assert.equal(f.state.detailsRooms[0].home_id,'home-a');assert.equal(f.updates.length,0);assert.equal(f.state.currentView,'device_details');
+  await f.render().details();assert.equal(f.state.currentView,'provision_success');assert.equal(f.added[1][1].room_id,'room-created');assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('the setup room list can recover from a failed initial load without repeating hardware setup',async context=>{
+  const f=fixture(context);useModel(f,'EMS1');f.setGetRooms(async()=>{throw Error('private room-list failure');});f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  assert.match(f.state.detailsError,/room list could not refresh/);assert.doesNotMatch(f.state.detailsError,/private/);assert.equal(f.state.currentView,'device_details');
+  f.setGetRooms(async()=>[{id:'room-recovered',home_id:'home-a',name:'Hall'}]);await f.render().manageRooms();
+  assert.equal(f.state.detailsError,'');assert.equal(f.state.detailsRooms[0].id,'room-recovered');assert.equal(f.state.selectedRoomId,'','refreshing must not silently choose a room');
+  f.state.selectedRoomId='room-recovered';await f.render().details();assert.equal(f.state.currentView,'provision_success');assert.equal(f.added[1][1].room_id,'room-recovered');assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('failed room creation retains its draft and serializes metadata work until the request finishes',async context=>{
+  const f=fixture(context);useModel(f,'TP8');f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.selectedRoomId='room-other';f.state.customDeviceName='Hall panel';f.state.newSetupRoomName='Attic';let reject;f.setCreateRoom(()=>new Promise((_yes,no)=>{reject=no;}));
+  const pending=f.render().manageRooms(f.state.newSetupRoomName);await f.render().manageRooms('Duplicate room');await f.render().details();
+  assert.equal(f.rooms.length,1);assert.equal(f.updates.length,0);assert.equal(f.state.roomAction,'create');reject(Error('private room-create failure'));await pending;
+  assert.equal(f.state.newSetupRoomName,'Attic');assert.equal(f.state.customDeviceName,'Hall panel');assert.equal(f.state.selectedRoomId,'room-other');assert.equal(f.state.currentView,'device_details');assert.match(f.state.detailsError,/Refresh rooms before trying again/);assert.doesNotMatch(f.state.detailsError,/private/);
+  assert.equal(f.refs.detailsBusy.current,null);assert.equal(f.state.detailsSaving,false);assert.equal(f.state.roomAction,null);assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('late room creation after sign-out cannot change the verified home selection or notify the parent',async context=>{
+  const f=fixture(context);useModel(f,'TP8');f.setGetRooms(async()=>[]);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.newSetupRoomName='Bedroom';let resolve;f.setCreateRoom(()=>new Promise(yes=>{resolve=yes;}));const pending=f.render().manageRooms('Bedroom');f.invalidate();resolve({id:'late-room',home_id:'home-a',name:'Bedroom'});await pending;
+  assert.equal(f.state.selectedRoomId,'');assert.equal(f.state.detailsRooms.length,0);assert.equal(f.state.newSetupRoomName,'Bedroom');assert.equal(f.roomAdded.length,0);assert.equal(f.added.length,1);assert.equal(f.state.currentView,'device_details');assert.equal(f.updates.length,0);
+});
+
+test('a late initial room list cannot erase a room created from the setup details screen',async context=>{
+  const f=fixture(context);useModel(f,'TP8');let resolveInitial;f.setGetRooms(()=>new Promise(yes=>{resolveInitial=yes;}));f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  await f.render().manageRooms('Office');assert.equal(f.state.selectedRoomId,'room-created');resolveInitial([{id:'room-old',home_id:'home-a',name:'Old room'}]);await settle();
+  assert.equal(f.state.selectedRoomId,'room-created');assert.deepEqual(Array.from(f.state.detailsRooms,room=>room.id),['room-created']);assert.equal(f.roomAdded.length,1);await f.render().details();
+  assert.equal(f.state.currentView,'provision_success');assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);
+});
+
+test('invalid room names and a room returned for another home cannot bypass required-room selection',async context=>{
+  const f=fixture(context);useModel(f,'EMS1');f.setGetRooms(async()=>[]);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  for(const name of ['   ','x'.repeat(101),'Hall\u0001'])await f.render().manageRooms(name);
+  assert.equal(f.rooms.length,0);assert.match(f.state.detailsError,/room name/);f.setCreateRoom(async()=>({id:'foreign-room',home_id:'home-other',name:'Office'}));await f.render().manageRooms('Office');
+  assert.equal(f.rooms.length,1);assert.equal(f.state.detailsRooms.length,0);assert.equal(f.state.selectedRoomId,'');assert.equal(f.roomAdded.length,0);await f.render().details();assert.equal(f.updates.length,0);assert.equal(f.state.currentView,'device_details');assert.equal(f.added.length,1);
 });
 
 test('post-online metadata failure stays recoverable and repeated saving never repeats hardware setup',async context=>{
   const f=fixture(context);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
   f.state.customDeviceName='Office gate';f.state.selectedRoomId='room-other';let reject;f.setSave(()=>new Promise((_resolve,no)=>{reject=no;}));
   const first=f.render().details();await f.render().details();assert.equal(f.updates.length,1);reject(Error('private database details'));await first;
-  assert.equal(f.state.currentView,'device_details');assert.match(f.state.detailsError,/setup is complete/);assert.doesNotMatch(f.state.detailsError,/private/);
+  assert.equal(f.state.currentView,'device_details');assert.match(f.state.detailsError,/device remains connected/);assert.doesNotMatch(f.state.detailsError,/private/);
   f.setSave(async(_id,name,roomId)=>({...f.state.verifiedDevice,custom_name:name,room_id:roomId}));await f.render().details();
   assert.equal(f.state.currentView,'provision_success');assert.equal(f.updates.length,2);assert.equal(f.added.length,2);assert.equal(f.added[1][1].custom_name,'Office gate');assert.equal(f.added[1][1].room_id,'room-other');
   assert.equal(f.sent.length,1);assert.equal(f.registered.length,1);assert.equal(f.flow.attempt,null);
@@ -115,8 +201,9 @@ test('metadata saves remain bound to the verified home and cannot apply a late r
 
 test('an obsolete metadata save cannot unlock a newer save after setup generation changes',async context=>{
   const f=fixture(context);f.setReports(()=>({online:true,lastSeenAt:new Date().toISOString()}));await f.finish(f.render().continue);
+  f.state.selectedRoomId='room-other';
   let resolveOld,resolveNew;f.setSave(()=>new Promise(yes=>{resolveOld=yes;}));const old=f.render().details();
   f.refs.setupGeneration.current++;f.refs.detailsBusy.current=null;f.setSave(()=>new Promise(yes=>{resolveNew=yes;}));const next=f.render().details();
-  resolveOld({...f.state.verifiedDevice,custom_name:'Old name'});await old;assert.ok(f.refs.detailsBusy.current,'the new save remains locked');await f.render().details();assert.equal(f.updates.length,2);
-  resolveNew({...f.state.verifiedDevice,custom_name:'New name'});await next;assert.equal(f.state.currentView,'provision_success');assert.equal(f.state.customDeviceName,'New name');
+  resolveOld({...f.state.verifiedDevice,custom_name:'Old name',room_id:'room-other'});await old;assert.ok(f.refs.detailsBusy.current,'the new save remains locked');await f.render().details();assert.equal(f.updates.length,2);
+  resolveNew({...f.state.verifiedDevice,custom_name:'New name',room_id:'room-other'});await next;assert.equal(f.state.currentView,'provision_success');assert.equal(f.state.customDeviceName,'New name');
 });
